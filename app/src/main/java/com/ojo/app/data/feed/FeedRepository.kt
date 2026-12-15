@@ -154,6 +154,28 @@ class FeedRepository(
     }
 
     /**
+     * Fetches full long text directly from `/statuses/extend` (used on demand for retweeted long posts).
+     */
+    suspend fun fetchLongTextDirect(statusId: String): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val id = statusId.trim()
+            require(id.isNotBlank()) { "微博 ID 为空" }
+            val cached = postDao.getCachedLongText(id)
+            if (!cached.isNullOrBlank()) return@runCatching cached
+
+            val url = "https://m.weibo.cn/statuses/extend".toHttpUrl().newBuilder()
+                .addQueryParameter("id", id)
+                .build()
+                .toString()
+            val root = httpClient.getMobileJson(url)
+            val parsed = WeiboFeedParser.parseLongText(root)
+                ?: error("未能获取到完整全文")
+            postDao.updateLongText(id, parsed.plain, parsed.html)
+            parsed.plain
+        }
+    }
+
+    /**
      * Syncs custom following groups from Weibo (desktop `allGroups` with mobile fallback)
      * while preserving local user-customized `isVisible` and `sortOrder` settings.
      */

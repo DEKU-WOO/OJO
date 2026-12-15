@@ -2,8 +2,11 @@ package com.ojo.app.ui.home
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -48,7 +51,9 @@ import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ContainedLoadingIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -59,9 +64,6 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.pulltorefresh.PullToRefreshBox
-import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
-import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -77,19 +79,23 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -119,11 +125,21 @@ import com.ojo.app.ui.components.OjoModalBottomSheet
 import com.ojo.app.ui.components.OjoParallaxDrawerLayout
 import com.ojo.app.ui.components.rememberOjoParallaxDrawerState
 import com.ojo.app.ui.settings.OjoSettingsScreen
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlin.math.exp
+
+private enum class RefreshRelayPhase {
+    IDLE,
+    PULLING,
+    REFRESHING,
+    INDICATOR_EXITING,
+    CAPSULE_VISIBLE,
+}
 
 private enum class HomeNavTab(
     val label: String,
@@ -140,7 +156,7 @@ private data class PendingAnchorCompensation(
     val anchorScrollOffset: Int,
 )
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun OjoHomeScreen(
     session: WeiboSession,
@@ -164,6 +180,7 @@ fun OjoHomeScreen(
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
     val density = LocalDensity.current
+    val haptic = LocalHapticFeedback.current
 
     var showSettings by rememberSaveable { mutableStateOf(false) }
     var selectedTabIndex by rememberSaveable { mutableIntStateOf(0) }
@@ -178,6 +195,29 @@ fun OjoHomeScreen(
     var pendingCompensation by remember { mutableStateOf<PendingAnchorCompensation?>(null) }
     var anchorRestoredForGroup by remember { mutableStateOf<String?>(null) }
 
+    // Custom pull-to-refresh + symmetric relay state machine
+    var relayPhase by remember { mutableStateOf(RefreshRelayPhase.IDLE) }
+    var rawPullAccumulatorPx by remember { mutableFloatStateOf(0f) }
+    var thresholdHapticFired by remember { mutableStateOf(false) }
+    val pullOffsetAnimatable = remember { Animatable(0f) }
+    val indicatorSlideAnimatable = remember { Animatable(0f) }
+    val capsuleSlideAnimatable = remember { Animatable(0f) }
+    val capsuleAlphaAnimatable = remember { Animatable(0f) }
+    var relayAnimationJob by remember { mutableStateOf<Job?>(null) }
+
+    val maxPullOffsetPx = remember(density) { with(density) { 96.dp.toPx() } }
+    val triggerThresholdPx = remember(density) { with(density) { 64.dp.toPx() } }
+    val indicatorHiddenOffsetPx = remember(density) { with(density) { -64.dp.toPx() } }
+    val capsuleHiddenOffsetPx = remember(density) { with(density) { -56.dp.toPx() } }
+
+    LaunchedEffect(indicatorHiddenOffsetPx, capsuleHiddenOffsetPx) {
+        if (relayPhase == RefreshRelayPhase.IDLE) {
+            indicatorSlideAnimatable.snapTo(indicatorHiddenOffsetPx)
+            capsuleSlideAnimatable.snapTo(capsuleHiddenOffsetPx)
+            capsuleAlphaAnimatable.snapTo(0f)
+        }
+    }
+
     var moreSheetPost by remember { mutableStateOf<PostEntity?>(null) }
     var showKeywordBlockDialog by remember { mutableStateOf(false) }
     var keywordBlockInput by remember { mutableStateOf("") }
@@ -186,7 +226,6 @@ fun OjoHomeScreen(
 
     val listState = rememberLazyListState()
     val groupListState = rememberLazyListState()
-    val pullToRefreshState = rememberPullToRefreshState()
 
     val feedGroups by feedRepository.observeFeedGroups().collectAsStateWithLifecycle(
         initialValue = emptyList(),
@@ -309,14 +348,6 @@ fun OjoHomeScreen(
         if (newIndex >= 0) {
             listState.scrollToItem(newIndex, comp.anchorScrollOffset)
             pendingCompensation = null
-        }
-    }
-
-    // Auto-dismiss refresh pill banner after 2 seconds
-    LaunchedEffect(refreshBannerText) {
-        if (refreshBannerText != null) {
-            delay(2_000L)
-            refreshBannerText = null
         }
     }
 
@@ -443,33 +474,189 @@ fun OjoHomeScreen(
 
     val triggerAnchoredRefresh: () -> Unit = {
         if (!isRefreshing) {
+            relayAnimationJob?.cancel()
             isRefreshing = true
+            relayPhase = RefreshRelayPhase.REFRESHING
             val currentTopIndex = listState.firstVisibleItemIndex
             val currentTopOffset = listState.firstVisibleItemScrollOffset
-            val anchorPostBeforeRefresh = posts
+            val anchorPostBeforeRefresh = latestPosts
                 .drop(currentTopIndex)
                 .firstOrNull { !it.isGapMarker }
 
-            scope.launch {
+            relayAnimationJob = scope.launch {
+                // Spring-rebound list back to 0 while keeping M3 Expressive indicator suspended below top header
+                launch {
+                    pullOffsetAnimatable.animateTo(
+                        targetValue = 0f,
+                        animationSpec = spring(
+                            dampingRatio = Spring.DampingRatioNoBouncy,
+                            stiffness = Spring.StiffnessMediumLow,
+                        ),
+                    )
+                }
+                indicatorSlideAnimatable.animateTo(
+                    targetValue = 0f,
+                    animationSpec = tween(durationMillis = 150, easing = FastOutSlowInEasing),
+                )
+                capsuleSlideAnimatable.snapTo(capsuleHiddenOffsetPx)
+                capsuleAlphaAnimatable.snapTo(0f)
+
                 val outcome = runCatching {
                     feedRepository.refreshGroupFeed(selectedGroupId)
                 }
                 isRefreshing = false
+
+                var bannerMessage: String? = null
                 outcome.onSuccess { result ->
                     if (result.newInsertedCount > 0 && anchorPostBeforeRefresh != null) {
                         pendingCompensation = PendingAnchorCompensation(
                             anchorPostId = anchorPostBeforeRefresh.id,
                             anchorScrollOffset = currentTopOffset,
                         )
-                        refreshBannerText = "↑ 获取了 ${result.newInsertedCount} 条新微博"
-                    } else if (result.newInsertedCount > 0) {
-                        refreshBannerText = "↑ 获取了 ${result.newInsertedCount} 条新微博"
+                    }
+                    bannerMessage = if (result.newInsertedCount > 0) {
+                        "↑ 获取了 ${result.newInsertedCount} 条新微博"
                     } else {
-                        refreshBannerText = "已是最新关注动态"
+                        "已是最新关注动态"
                     }
                 }.onFailure { throwable ->
                     showHint(throwable.message ?: "刷新失败，请检查网络")
                 }
+
+                // Step 1 of symmetric relay: retract M3 Expressive indicator straight back behind top bar (160ms)
+                relayPhase = RefreshRelayPhase.INDICATOR_EXITING
+                indicatorSlideAnimatable.animateTo(
+                    targetValue = indicatorHiddenOffsetPx,
+                    animationSpec = tween(durationMillis = 160, easing = FastOutSlowInEasing),
+                )
+
+                // Step 2 of symmetric relay: slide result capsule down from behind top bar (200ms), hold 2s, retract up (180ms)
+                if (bannerMessage != null) {
+                    refreshBannerText = bannerMessage
+                    relayPhase = RefreshRelayPhase.CAPSULE_VISIBLE
+                    capsuleSlideAnimatable.snapTo(capsuleHiddenOffsetPx)
+                    capsuleAlphaAnimatable.snapTo(0f)
+                    launch {
+                        capsuleAlphaAnimatable.animateTo(1f, tween(durationMillis = 200))
+                    }
+                    capsuleSlideAnimatable.animateTo(
+                        targetValue = 0f,
+                        animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing),
+                    )
+
+                    delay(2_000L)
+
+                    launch {
+                        capsuleAlphaAnimatable.animateTo(0f, tween(durationMillis = 180))
+                    }
+                    capsuleSlideAnimatable.animateTo(
+                        targetValue = capsuleHiddenOffsetPx,
+                        animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
+                    )
+                    refreshBannerText = null
+                }
+
+                relayPhase = RefreshRelayPhase.IDLE
+                rawPullAccumulatorPx = 0f
+                thresholdHapticFired = false
+            }
+        }
+    }
+
+    // Pull-to-refresh NestedScrollConnection:
+    // - Zero interception on normal upward scrolling (dy < 0 when pullOffset == 0)
+    // - Pulls list down with damped travel up to 96.dp; NEVER triggers refresh until finger releases
+    val pullRefreshScrollConnection = remember(maxPullOffsetPx, triggerThresholdPx, indicatorHiddenOffsetPx) {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (source == NestedScrollSource.UserInput &&
+                    relayPhase == RefreshRelayPhase.PULLING &&
+                    available.y < 0f &&
+                    pullOffsetAnimatable.value > 0f
+                ) {
+                    val nextRaw = (rawPullAccumulatorPx + available.y).coerceAtLeast(0f)
+                    rawPullAccumulatorPx = nextRaw
+                    val damped = if (nextRaw <= 0f) {
+                        0f
+                    } else {
+                        maxPullOffsetPx * (1f - exp((-nextRaw / (maxPullOffsetPx * 1.45f)).toDouble()).toFloat())
+                    }
+                    if (damped < triggerThresholdPx) {
+                        thresholdHapticFired = false
+                    }
+                    val fraction = (damped / triggerThresholdPx).coerceIn(0f, 1f)
+                    scope.launch {
+                        pullOffsetAnimatable.snapTo(damped)
+                        indicatorSlideAnimatable.snapTo(indicatorHiddenOffsetPx * (1f - fraction))
+                    }
+                    if (damped <= 0.5f) {
+                        relayPhase = RefreshRelayPhase.IDLE
+                    }
+                    return Offset(0f, available.y)
+                }
+                return Offset.Zero
+            }
+
+            override fun onPostScroll(
+                consumed: Offset,
+                available: Offset,
+                source: NestedScrollSource,
+            ): Offset {
+                if (source == NestedScrollSource.UserInput &&
+                    available.y > 0f &&
+                    (relayPhase == RefreshRelayPhase.IDLE || relayPhase == RefreshRelayPhase.PULLING) &&
+                    !isRefreshing
+                ) {
+                    if (relayPhase == RefreshRelayPhase.IDLE) {
+                        relayPhase = RefreshRelayPhase.PULLING
+                        rawPullAccumulatorPx = 0f
+                        thresholdHapticFired = false
+                    }
+                    rawPullAccumulatorPx += available.y
+                    val damped = maxPullOffsetPx *
+                        (1f - exp((-rawPullAccumulatorPx / (maxPullOffsetPx * 1.45f)).toDouble()).toFloat())
+                    if (damped >= triggerThresholdPx && !thresholdHapticFired) {
+                        thresholdHapticFired = true
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    }
+                    val fraction = (damped / triggerThresholdPx).coerceIn(0f, 1f)
+                    scope.launch {
+                        pullOffsetAnimatable.snapTo(damped)
+                        indicatorSlideAnimatable.snapTo(indicatorHiddenOffsetPx * (1f - fraction))
+                    }
+                    return Offset(0f, available.y)
+                }
+                return Offset.Zero
+            }
+
+            override suspend fun onPreFling(available: Velocity): Velocity {
+                if (relayPhase == RefreshRelayPhase.PULLING && pullOffsetAnimatable.value > 0f) {
+                    val shouldTrigger = pullOffsetAnimatable.value >= triggerThresholdPx
+                    rawPullAccumulatorPx = 0f
+                    thresholdHapticFired = false
+                    if (shouldTrigger) {
+                        triggerAnchoredRefresh()
+                    } else {
+                        scope.launch {
+                            launch {
+                                indicatorSlideAnimatable.animateTo(
+                                    targetValue = indicatorHiddenOffsetPx,
+                                    animationSpec = tween(durationMillis = 160, easing = FastOutSlowInEasing),
+                                )
+                            }
+                            pullOffsetAnimatable.animateTo(
+                                targetValue = 0f,
+                                animationSpec = spring(
+                                    dampingRatio = Spring.DampingRatioNoBouncy,
+                                    stiffness = Spring.StiffnessMediumLow,
+                                ),
+                            )
+                            relayPhase = RefreshRelayPhase.IDLE
+                        }
+                    }
+                    return available
+                }
+                return Velocity.Zero
             }
         }
     }
@@ -526,22 +713,10 @@ fun OjoHomeScreen(
                     ) {
                         when (HomeNavTab.entries[selectedTabIndex]) {
                             HomeNavTab.FEED -> {
-                                PullToRefreshBox(
-                                    isRefreshing = isRefreshing,
-                                    onRefresh = triggerAnchoredRefresh,
-                                    state = pullToRefreshState,
-                                    modifier = Modifier.fillMaxSize(),
-                                    indicator = {
-                                        PullToRefreshDefaults.Indicator(
-                                            state = pullToRefreshState,
-                                            isRefreshing = isRefreshing,
-                                            modifier = Modifier
-                                                .align(Alignment.TopCenter)
-                                                .padding(top = feedTopPadding),
-                                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                            color = MaterialTheme.colorScheme.primary,
-                                        )
-                                    },
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .nestedScroll(pullRefreshScrollConnection),
                                 ) {
                                     if (posts.isEmpty() && !isRefreshing) {
                                         EmptyFeedPlaceholder(
@@ -552,7 +727,11 @@ fun OjoHomeScreen(
                                     } else {
                                         LazyColumn(
                                             state = listState,
-                                            modifier = Modifier.fillMaxSize(),
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .graphicsLayer {
+                                                    translationY = pullOffsetAnimatable.value
+                                                },
                                             contentPadding = PaddingValues(
                                                 top = feedTopPadding,
                                                 bottom = feedBottomPadding,
@@ -588,6 +767,9 @@ fun OjoHomeScreen(
                                                         onRequestLongText = { postId ->
                                                             feedRepository.longTextPreloader.enqueuePostIds(listOf(postId))
                                                         },
+                                                        onFetchRetweetLongText = { rtId ->
+                                                            feedRepository.fetchLongTextDirect(rtId)
+                                                        },
                                                         onMoreClick = { moreSheetPost = post },
                                                     )
                                                 }
@@ -619,36 +801,80 @@ fun OjoHomeScreen(
                                         }
                                     }
 
-                                    // Morphing refresh result pill below top header (stays 2s then fades out)
-                                    AnimatedVisibility(
-                                        visible = refreshBannerText != null,
-                                        enter = fadeIn(tween(180)),
-                                        exit = fadeOut(tween(240)),
+                                    // Clipped top-bar exit/entry track directly beneath the collapsible header
+                                    Box(
                                         modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(top = feedTopPadding)
+                                            .height(92.dp)
                                             .align(Alignment.TopCenter)
-                                            .padding(top = feedTopPadding + 10.dp),
+                                            .clipToBounds(),
+                                        contentAlignment = Alignment.TopCenter,
                                     ) {
-                                        Surface(
-                                            shape = RoundedCornerShape(20.dp),
-                                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.96f),
-                                            tonalElevation = 2.dp,
-                                            modifier = Modifier
-                                                .animateContentSize()
-                                                .clip(RoundedCornerShape(20.dp))
-                                                .clickable {
-                                                    refreshBannerText = null
-                                                    headerOffsetPx = 0f
-                                                    bottomBarVisible = true
-                                                    scope.launch { listState.animateScrollToItem(0) }
-                                                },
+                                        // 1) Official M3 Expressive morphing polygon ContainedLoadingIndicator
+                                        if (
+                                            relayPhase == RefreshRelayPhase.PULLING ||
+                                            relayPhase == RefreshRelayPhase.REFRESHING ||
+                                            relayPhase == RefreshRelayPhase.INDICATOR_EXITING
                                         ) {
-                                            Text(
-                                                text = refreshBannerText.orEmpty(),
-                                                style = MaterialTheme.typography.labelLarge,
-                                                color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                                fontWeight = FontWeight.Medium,
-                                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-                                            )
+                                            val pullProgress = (pullOffsetAnimatable.value / triggerThresholdPx).coerceIn(0f, 1f)
+                                            Box(
+                                                modifier = Modifier
+                                                    .padding(top = 12.dp)
+                                                    .graphicsLayer {
+                                                        translationY = indicatorSlideAnimatable.value
+                                                    },
+                                            ) {
+                                                if (relayPhase == RefreshRelayPhase.PULLING) {
+                                                    ContainedLoadingIndicator(
+                                                        progress = { pullProgress },
+                                                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                                        indicatorColor = MaterialTheme.colorScheme.primary,
+                                                    )
+                                                } else {
+                                                    ContainedLoadingIndicator(
+                                                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                                        indicatorColor = MaterialTheme.colorScheme.primary,
+                                                    )
+                                                }
+                                            }
+                                        }
+
+                                        // 2) Incremental result capsule emerging symmetrically after indicator retracts
+                                        if (relayPhase == RefreshRelayPhase.CAPSULE_VISIBLE && refreshBannerText != null) {
+                                            Surface(
+                                                shape = RoundedCornerShape(20.dp),
+                                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.96f),
+                                                tonalElevation = 2.dp,
+                                                modifier = Modifier
+                                                    .padding(top = 12.dp)
+                                                    .graphicsLayer {
+                                                        translationY = capsuleSlideAnimatable.value
+                                                        alpha = capsuleAlphaAnimatable.value
+                                                    }
+                                                    .animateContentSize()
+                                                    .clip(RoundedCornerShape(20.dp))
+                                                    .clickable {
+                                                        relayAnimationJob?.cancel()
+                                                        scope.launch {
+                                                            capsuleAlphaAnimatable.animateTo(0f, tween(140))
+                                                            capsuleSlideAnimatable.snapTo(capsuleHiddenOffsetPx)
+                                                            refreshBannerText = null
+                                                            relayPhase = RefreshRelayPhase.IDLE
+                                                            headerOffsetPx = 0f
+                                                            bottomBarVisible = true
+                                                            listState.animateScrollToItem(0)
+                                                        }
+                                                    },
+                                            ) {
+                                                Text(
+                                                    text = refreshBannerText.orEmpty(),
+                                                    style = MaterialTheme.typography.labelLarge,
+                                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                    fontWeight = FontWeight.Medium,
+                                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                                                )
+                                            }
                                         }
                                     }
                                 }

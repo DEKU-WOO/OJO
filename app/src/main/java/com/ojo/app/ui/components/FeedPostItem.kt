@@ -39,6 +39,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -60,6 +61,8 @@ import com.ojo.app.data.db.entity.PostEntity
 import com.ojo.app.data.db.model.MediaType
 import com.ojo.app.data.db.model.PostMediaItem
 import com.ojo.app.data.db.model.RetweetedPostPayload
+import com.ojo.app.data.feed.WeiboFeedParser
+import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
 import java.time.Instant
 import java.time.ZoneId
@@ -87,17 +90,18 @@ fun FeedPostItem(
     onPostClick: () -> Unit,
     onActionClick: (String) -> Unit,
     onRequestLongText: (String) -> Unit,
+    onFetchRetweetLongText: suspend (String) -> Result<String>,
     onMoreClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val accentColor = MaterialTheme.colorScheme.primary
     var isLongTextExpanded by remember(post.id) { mutableStateOf(false) }
 
-    val displayBody = remember(post.textPlain, post.longText, isLongTextExpanded) {
+    val displayBody = remember(post.textPlain, post.longText, post.isLongText, isLongTextExpanded) {
         if (isLongTextExpanded && !post.longText.isNullOrBlank()) {
             post.longText
         } else {
-            post.textPlain
+            WeiboFeedParser.stripTrailingFullTextSuffix(post.textPlain, post.isLongText)
         }
     }
     val annotatedBody = remember(displayBody, accentColor) {
@@ -164,38 +168,45 @@ fun FeedPostItem(
             Spacer(modifier = Modifier.width(14.dp))
 
             Column(modifier = Modifier.weight(1f)) {
-                // Author line (top-right kept clean until Phase 4 AI assistant)
+                // Header row: Author + Verified badge on left, Dango AI icon on top-right
                 Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.Top,
+                    horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    Text(
-                        text = post.authorName,
-                        style = MaterialTheme.typography.titleSmall,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    if (post.authorVerified) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            Text(
+                                text = post.authorName,
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false),
+                            )
+                            if (post.authorVerified) {
+                                OjoVerifiedBadge(size = 15.5.dp)
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(2.dp))
+
                         Text(
-                            text = "V",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.primary,
+                            text = timeAndSource,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
+
+                    OjoDangoAiIcon(
+                        onClick = { onActionClick("AI 助手功能将在后续版本正式上线") },
+                    )
                 }
-
-                Spacer(modifier = Modifier.height(2.dp))
-
-                Text(
-                    text = timeAndSource,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
 
                 if (displayBody.isNotBlank()) {
                     Spacer(modifier = Modifier.height(8.dp))
@@ -233,7 +244,11 @@ fun FeedPostItem(
 
                 if (retweeted != null) {
                     Spacer(modifier = Modifier.height(10.dp))
-                    RepostBlock(repost = retweeted)
+                    RepostBlock(
+                        repost = retweeted,
+                        onFetchLongText = onFetchRetweetLongText,
+                        onActionClick = onActionClick,
+                    )
                 }
 
                 if (videoItem != null) {
@@ -382,17 +397,29 @@ fun FeedGapItem(
 }
 
 @Composable
-private fun RepostBlock(repost: RetweetedPostPayload) {
+private fun RepostBlock(
+    repost: RetweetedPostPayload,
+    onFetchLongText: suspend (String) -> Result<String>,
+    onActionClick: (String) -> Unit,
+) {
     val accentColor = MaterialTheme.colorScheme.primary
-    val bodyText = repost.longText?.takeIf { it.isNotBlank() } ?: repost.textPlain
-    val annotated = remember(repost.authorName, bodyText, accentColor) {
-        buildAnnotatedString {
-            pushStyle(SpanStyle(color = accentColor, fontWeight = FontWeight.Medium))
-            append("@${repost.authorName}")
-            pop()
-            append("：")
-            append(highlightWeiboText(bodyText, accentColor))
+    val scope = rememberCoroutineScope()
+    var isExpanded by remember(repost.id) { mutableStateOf(false) }
+    var isLoadingLongText by remember(repost.id) { mutableStateOf(false) }
+    var fetchedLongText by remember(repost.id) { mutableStateOf(repost.longText) }
+
+    val cleanedShort = remember(repost.textPlain, repost.isLongText) {
+        WeiboFeedParser.stripTrailingFullTextSuffix(repost.textPlain, repost.isLongText)
+    }
+    val effectiveBody = remember(cleanedShort, fetchedLongText, isExpanded) {
+        if (isExpanded && !fetchedLongText.isNullOrBlank()) {
+            fetchedLongText.orEmpty()
+        } else {
+            cleanedShort
         }
+    }
+    val annotatedBody = remember(effectiveBody, accentColor) {
+        highlightWeiboText(effectiveBody, accentColor)
     }
     val repostImages = remember(repost.media) {
         repost.media.filter { it.type != MediaType.VIDEO }
@@ -405,11 +432,81 @@ private fun RepostBlock(repost: RetweetedPostPayload) {
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                Text(
+                    text = "@${repost.authorName}",
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Medium,
+                    color = accentColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                if (repost.authorVerified) {
+                    OjoVerifiedBadge(size = 14.5.dp)
+                }
+            }
+
+            Spacer(modifier = Modifier.height(4.dp))
+
             Text(
-                text = annotated,
+                text = annotatedBody,
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurface,
             )
+
+            if (repost.isLongText) {
+                Spacer(modifier = Modifier.height(6.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .clickable(enabled = !isLoadingLongText) {
+                            if (isExpanded) {
+                                isExpanded = false
+                            } else if (!fetchedLongText.isNullOrBlank()) {
+                                isExpanded = true
+                            } else if (repost.id.isNotBlank()) {
+                                isLoadingLongText = true
+                                scope.launch {
+                                    onFetchLongText(repost.id)
+                                        .onSuccess { full ->
+                                            fetchedLongText = full
+                                            isExpanded = true
+                                        }
+                                        .onFailure { t ->
+                                            onActionClick(t.message ?: "原博全文拉取失败")
+                                        }
+                                    isLoadingLongText = false
+                                }
+                            }
+                        }
+                        .padding(vertical = 2.dp, horizontal = 2.dp),
+                ) {
+                    if (isLoadingLongText) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(13.dp),
+                            strokeWidth = 1.8.dp,
+                            color = accentColor,
+                        )
+                    }
+                    Text(
+                        text = when {
+                            isLoadingLongText -> "正在加载全文…"
+                            isExpanded -> "收起全文"
+                            else -> "查看全文"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.Medium,
+                        color = accentColor,
+                    )
+                }
+            }
+
             if (repostImages.isNotEmpty()) {
                 Spacer(modifier = Modifier.height(8.dp))
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {

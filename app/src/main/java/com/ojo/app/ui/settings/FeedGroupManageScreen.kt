@@ -4,7 +4,9 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.drag
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -49,7 +51,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -59,6 +63,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.ojo.app.data.db.entity.FeedGroupEntity
 import com.ojo.app.data.feed.FeedRepository
 import kotlinx.coroutines.launch
+
+private const val DRAG_LONG_PRESS_THRESHOLD_MS = 300L
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -170,7 +176,7 @@ fun FeedGroupManageScreen(
         )
 
         Text(
-            text = "按住左侧 ≡ 手柄上下拖拽即可调整顺序，右侧开关控制是否在主页顶栏显示。",
+            text = "长按左侧 ≡ 手柄约 0.3 秒震动抓起后即可上下拖拽排序，右侧开关控制是否在主页顶栏显示。",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(horizontal = 24.dp, vertical = 6.dp),
@@ -226,55 +232,84 @@ fun FeedGroupManageScreen(
 
                 val dragHandleModifier = if (!group.isDefault) {
                     Modifier.pointerInput(group.gid) {
-                        detectDragGestures(
-                            onDragStart = {
-                                draggingGroupId = group.gid
-                                draggingOffsetY = 0f
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            },
-                            onDrag = { change, dragAmount ->
-                                change.consume()
-                                draggingOffsetY += dragAmount.y
+                        val touchSlop = viewConfiguration.touchSlop
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            var abortedBeforeLongPress = false
 
-                                val currentIdx = displayGroups.indexOfFirst { it.gid == group.gid }
-                                if (currentIdx <= 0) return@detectDragGestures
-
-                                val visibleItems = lazyListState.layoutInfo.visibleItemsInfo
-                                val draggedInfo = visibleItems.firstOrNull { it.key == group.gid }
-                                    ?: return@detectDragGestures
-                                val draggedCenterY = draggedInfo.offset + draggingOffsetY + (draggedInfo.size / 2f)
-
-                                if (draggingOffsetY < 0f && currentIdx > 1) {
-                                    val prevItem = displayGroups[currentIdx - 1]
-                                    val prevInfo = visibleItems.firstOrNull { it.key == prevItem.gid }
-                                    if (prevInfo != null) {
-                                        val prevMidY = prevInfo.offset + (prevInfo.size / 2f)
-                                        if (draggedCenterY < prevMidY) {
-                                            swapItemsAndCompensate(
-                                                fromIndex = currentIdx,
-                                                toIndex = currentIdx - 1,
-                                                offsetDelta = prevInfo.size.toFloat(),
-                                            )
-                                        }
+                            // Wait up to 300ms without consuming events so normal LazyColumn scrolling passes straight through
+                            val earlyEvent = withTimeoutOrNull(DRAG_LONG_PRESS_THRESHOLD_MS) {
+                                while (true) {
+                                    val event = awaitPointerEvent(PointerEventPass.Main)
+                                    val change = event.changes.firstOrNull { it.id == down.id }
+                                    if (change == null || !change.pressed || change.isConsumed) {
+                                        abortedBeforeLongPress = true
+                                        return@withTimeoutOrNull true
                                     }
-                                } else if (draggingOffsetY > 0f && currentIdx < displayGroups.lastIndex) {
-                                    val nextItem = displayGroups[currentIdx + 1]
-                                    val nextInfo = visibleItems.firstOrNull { it.key == nextItem.gid }
-                                    if (nextInfo != null) {
-                                        val nextMidY = nextInfo.offset + (nextInfo.size / 2f)
-                                        if (draggedCenterY > nextMidY) {
-                                            swapItemsAndCompensate(
-                                                fromIndex = currentIdx,
-                                                toIndex = currentIdx + 1,
-                                                offsetDelta = -nextInfo.size.toFloat(),
-                                            )
+                                    val distance = (change.position - down.position).getDistance()
+                                    if (distance > touchSlop) {
+                                        abortedBeforeLongPress = true
+                                        return@withTimeoutOrNull true
+                                    }
+                                }
+                            }
+
+                            if (earlyEvent != null || abortedBeforeLongPress) {
+                                return@awaitEachGesture
+                            }
+
+                            // 300ms long-press threshold reached: engage drag mode with distinct LongPress haptic
+                            draggingGroupId = group.gid
+                            draggingOffsetY = 0f
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+
+                            try {
+                                drag(down.id) { change ->
+                                    val dy = change.positionChange().y
+                                    change.consume()
+                                    if (dy == 0f) return@drag
+                                    draggingOffsetY += dy
+
+                                    val currentIdx = displayGroups.indexOfFirst { it.gid == group.gid }
+                                    if (currentIdx <= 0) return@drag
+
+                                    val visibleItems = lazyListState.layoutInfo.visibleItemsInfo
+                                    val draggedInfo = visibleItems.firstOrNull { it.key == group.gid }
+                                        ?: return@drag
+                                    val draggedCenterY = draggedInfo.offset + draggingOffsetY + (draggedInfo.size / 2f)
+
+                                    if (draggingOffsetY < 0f && currentIdx > 1) {
+                                        val prevItem = displayGroups[currentIdx - 1]
+                                        val prevInfo = visibleItems.firstOrNull { it.key == prevItem.gid }
+                                        if (prevInfo != null) {
+                                            val prevMidY = prevInfo.offset + (prevInfo.size / 2f)
+                                            if (draggedCenterY < prevMidY) {
+                                                swapItemsAndCompensate(
+                                                    fromIndex = currentIdx,
+                                                    toIndex = currentIdx - 1,
+                                                    offsetDelta = prevInfo.size.toFloat(),
+                                                )
+                                            }
+                                        }
+                                    } else if (draggingOffsetY > 0f && currentIdx < displayGroups.lastIndex) {
+                                        val nextItem = displayGroups[currentIdx + 1]
+                                        val nextInfo = visibleItems.firstOrNull { it.key == nextItem.gid }
+                                        if (nextInfo != null) {
+                                            val nextMidY = nextInfo.offset + (nextInfo.size / 2f)
+                                            if (draggedCenterY > nextMidY) {
+                                                swapItemsAndCompensate(
+                                                    fromIndex = currentIdx,
+                                                    toIndex = currentIdx + 1,
+                                                    offsetDelta = -nextInfo.size.toFloat(),
+                                                )
+                                            }
                                         }
                                     }
                                 }
-                            },
-                            onDragEnd = { finishDraggingAndPersist() },
-                            onDragCancel = { finishDraggingAndPersist() },
-                        )
+                            } finally {
+                                finishDraggingAndPersist()
+                            }
+                        }
                     }
                 } else {
                     Modifier

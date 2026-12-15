@@ -482,17 +482,17 @@ object WeiboFeedParser {
         val authorVerifiedReason = user.str("verified_reason", "verifiedReason")
 
         val textHtml = raw.str("text").ifBlank { raw.str("text_raw") }
-        val textPlain = raw.str("text_raw").takeIf { it.isNotBlank() }
-            ?: htmlToPlainText(textHtml)
+        val rawPlain = raw.str("text_raw")
+        val explicitLongText = raw.boolValue("isLongText", "is_long_text") == true
+        val (textPlain, isLongText) = cleanWeiboBody(
+            rawHtml = textHtml,
+            rawText = rawPlain,
+            explicitLongText = explicitLongText,
+        )
 
         val createdAtRaw = raw.str("created_at", "createdAt")
         val createdAtMillis = parseCreatedAtMillis(createdAtRaw)
         val source = htmlToPlainText(raw.str("source"))
-
-        val explicitLongText = raw.boolValue("isLongText", "is_long_text") == true
-        val heuristicLongText = textHtml.contains("全文</a>") ||
-            (textPlain.length >= 135 && textPlain.endsWith("全文"))
-        val isLongText = explicitLongText || heuristicLongText
 
         val mediaList = parseMediaList(raw)
         val retweetedPayload = (raw["retweeted_status"] as? JsonObject)?.let(::parseRetweeted)
@@ -540,8 +540,16 @@ object WeiboFeedParser {
         val user = raw["user"] as? JsonObject
         val authorName = user?.str("screen_name", "name")?.trim().orEmpty().ifBlank { "原微博作者" }
         val textHtml = raw.str("text").ifBlank { raw.str("text_raw") }
-        val textPlain = raw.str("text_raw").takeIf { it.isNotBlank() }
-            ?: htmlToPlainText(textHtml)
+        val rawPlain = raw.str("text_raw")
+        val explicitLongText = raw.boolValue("isLongText", "is_long_text") == true
+        val (cleanedPlain, isLongText) = cleanWeiboBody(
+            rawHtml = textHtml,
+            rawText = rawPlain,
+            explicitLongText = explicitLongText,
+        )
+        val verifiedType = user?.intValue("verified_type") ?: -1
+        val authorVerified = (user?.boolValue("verified") == true) ||
+            (verifiedType >= 0 && verifiedType != 220)
         val createdAtRaw = raw.str("created_at", "createdAt")
         val bid = raw.str("bid", "mblogid")
         val webUrl = raw.str("scheme", "url")
@@ -556,13 +564,13 @@ object WeiboFeedParser {
             authorAvatarUrl = normalizeUrl(
                 user?.str("avatar_hd", "avatar_large", "profile_image_url").orEmpty(),
             ),
-            authorVerified = user?.boolValue("verified") == true,
+            authorVerified = authorVerified,
             createdAtMillis = parseCreatedAtMillis(createdAtRaw),
             createdAtRaw = createdAtRaw,
             source = htmlToPlainText(raw.str("source")),
             textHtml = textHtml,
-            textPlain = textPlain.ifBlank { "原微博已不可见" },
-            isLongText = raw.boolValue("isLongText", "is_long_text") == true,
+            textPlain = cleanedPlain.ifBlank { "原微博已不可见" },
+            isLongText = isLongText,
             longText = null,
             media = parseMediaList(raw),
             repostsCount = raw.intValue("reposts_count") ?: 0,
@@ -684,6 +692,46 @@ object WeiboFeedParser {
             videoDurationSeconds = duration,
             videoVariants = sortedVariants,
         )
+    }
+
+    private val fullTextAnchorRegex = Regex("(?i)<a[^>]*>\\s*(?:展开)?全文\\s*</a>")
+    private val trailingFullTextRegex = Regex("(?:[\\s\\u200B]*(?:\\.{2,}|…+)[\\s\\u200B]*)*(?:展开)?全文[\\s\\u200B]*$")
+    private val trailingMultiEllipsisRegex = Regex("(?:[\\s\\u200B]*(?:\\.{3,}|…+))+[\\s\\u200B]*$")
+
+    /**
+     * Strips Weibo's trailing `<a href="...">全文</a>` / `...全文` suffix and collapses stacked
+     * ellipses (`…… ...全文` -> single clean `…`) while accurately preserving long-text flag.
+     */
+    fun cleanWeiboBody(
+        rawHtml: String,
+        rawText: String,
+        explicitLongText: Boolean,
+    ): Pair<String, Boolean> {
+        val htmlHadFullTextLink = fullTextAnchorRegex.containsMatchIn(rawHtml)
+        val basePlain = if (rawText.isNotBlank()) {
+            rawText.trim()
+        } else {
+            val strippedHtml = fullTextAnchorRegex.replace(rawHtml, "")
+            htmlToPlainText(strippedHtml)
+        }
+        val plainHadFullTextSuffix = trailingFullTextRegex.containsMatchIn(basePlain)
+        val isLongText = explicitLongText || htmlHadFullTextLink || plainHadFullTextSuffix
+
+        val cleaned = stripTrailingFullTextSuffix(basePlain, isLongText)
+        return cleaned to isLongText
+    }
+
+    fun stripTrailingFullTextSuffix(text: String, isLongText: Boolean): String {
+        if (text.isBlank()) return ""
+        val withoutFullText = trailingFullTextRegex.replace(text, "").trimEnd()
+        val hadEllipsis = withoutFullText.length < text.length ||
+            trailingMultiEllipsisRegex.containsMatchIn(withoutFullText)
+        return if (isLongText && hadEllipsis) {
+            val core = trailingMultiEllipsisRegex.replace(withoutFullText, "").trimEnd()
+            if (core.isNotEmpty()) "$core…" else ""
+        } else {
+            trailingMultiEllipsisRegex.replace(withoutFullText, "…").trimEnd()
+        }
     }
 
     fun htmlToPlainText(raw: String): String {
