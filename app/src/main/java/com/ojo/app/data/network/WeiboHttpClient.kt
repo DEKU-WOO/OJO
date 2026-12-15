@@ -282,8 +282,7 @@ class WeiboHttpClient(
         allowCaptchaRetry: Boolean,
         buildRequest: () -> Request,
     ): JsonElement = withContext(Dispatchers.IO) {
-        var attempt = 0
-        while (true) {
+        for (attempt in 0..1) {
             val request = buildRequest()
             val startMs = SystemClock.elapsedRealtime()
             val response = try {
@@ -308,7 +307,6 @@ class WeiboHttpClient(
                 OjoAppLogger.w("HTTP", "命中风控状态码 HTTP $statusCode (${costMs}ms) ${shortUrl(url)}")
                 if (allowCaptchaRetry && attempt == 0) {
                     handleCaptchaAndRetry(captchaUrl, url, "触发微博频率/风控拦截 (HTTP $statusCode)")
-                    attempt++
                     continue
                 }
                 throw WeiboCaptchaRequiredException(captchaUrl, "触发微博风控拦截 (HTTP $statusCode)")
@@ -327,7 +325,6 @@ class WeiboHttpClient(
                 OjoAppLogger.w("HTTP", "返回非 JSON 网页内容 (${costMs}ms) ${shortUrl(url)} captcha=$isCaptchaHtml")
                 if (isCaptchaHtml && allowCaptchaRetry && attempt == 0) {
                     handleCaptchaAndRetry(url, url, "接口返回安全验证页面")
-                    attempt++
                     continue
                 }
                 if (isCaptchaHtml) {
@@ -361,7 +358,6 @@ class WeiboHttpClient(
                         triggerUrl = url,
                         message = msg.ifBlank { "触发微博安全验证 (ok=$ok)" },
                     )
-                    attempt++
                     continue
                 }
                 throw WeiboCaptchaRequiredException(targetCaptchaUrl, msg.ifBlank { "需要完成微博安全验证" })
@@ -377,6 +373,7 @@ class WeiboHttpClient(
             OjoAppLogger.d("HTTP", "${request.method} ${shortUrl(url)} -> $statusCode (${costMs}ms)")
             return@withContext element
         }
+        throw WeiboApiException(-1, "请求重试已达上限")
     }
 
     private suspend fun handleCaptchaAndRetry(
