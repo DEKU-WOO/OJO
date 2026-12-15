@@ -2,6 +2,7 @@ package com.ojo.app.data.feed
 
 import com.ojo.app.data.db.entity.FeedGroupEntity
 import com.ojo.app.data.db.entity.PostEntity
+import com.ojo.app.data.db.model.ExternalLinkCard
 import com.ojo.app.data.db.model.MediaType
 import com.ojo.app.data.db.model.PostMediaItem
 import com.ojo.app.data.db.model.RetweetedPostPayload
@@ -573,6 +574,7 @@ object WeiboFeedParser {
             isLongText = isLongText,
             longText = null,
             media = parseMediaList(raw),
+            linkCard = parseExternalLinkCard(raw),
             repostsCount = raw.intValue("reposts_count") ?: 0,
             commentsCount = raw.intValue("comments_count") ?: 0,
             attitudesCount = raw.intValue("attitudes_count", "likes_count") ?: 0,
@@ -678,9 +680,12 @@ object WeiboFeedParser {
         if (variants.isEmpty()) return null
 
         val sortedVariants = variants.sortedByDescending { it.height }
+        val picInfo = pageInfo["pic_info"] as? JsonObject
         val coverUrl = normalizeUrl(
             (pageInfo["page_pic"] as? JsonObject)?.str("url").orEmpty()
-                .ifBlank { pageInfo.str("page_pic") },
+                .ifBlank { pageInfo.str("page_pic") }
+                .ifBlank { (picInfo?.get("pic_big") as? JsonObject)?.str("url").orEmpty() }
+                .ifBlank { (picInfo?.get("pic_middle") as? JsonObject)?.str("url").orEmpty() },
         )
         val duration = mediaInfo?.intValue("duration") ?: 0
 
@@ -692,6 +697,59 @@ object WeiboFeedParser {
             videoDurationSeconds = duration,
             videoVariants = sortedVariants,
         )
+    }
+
+    private fun parseExternalLinkCard(raw: JsonObject): ExternalLinkCard? {
+        val pageInfo = raw["page_info"] as? JsonObject
+        if (pageInfo != null) {
+            val type = pageInfo.str("type", "object_type").lowercase()
+            val hasVideo = type == "video" || pageInfo["media_info"] is JsonObject
+            if (!hasVideo) {
+                val url = normalizeUrl(pageInfo.str("page_url", "scheme", "url"))
+                val title = pageInfo.str("page_title", "title", "content1").trim()
+                val subtitle = pageInfo.str("content2", "content1", "page_desc")
+                    .trim()
+                    .takeIf { it != title }
+                    .orEmpty()
+                val coverUrl = normalizeUrl(
+                    (pageInfo["page_pic"] as? JsonObject)?.str("url").orEmpty()
+                        .ifBlank { pageInfo.str("page_pic") },
+                )
+                if (url.startsWith("http") && title.isNotBlank()) {
+                    val typeLabel = when {
+                        type.contains("article") -> "微博文章"
+                        type.contains("topic") -> "微博话题"
+                        type.contains("place") -> "地点卡片"
+                        else -> "网页链接"
+                    }
+                    return ExternalLinkCard(
+                        title = title,
+                        subtitle = subtitle,
+                        url = url,
+                        coverUrl = coverUrl,
+                        typeLabel = typeLabel,
+                    )
+                }
+            }
+        }
+
+        // Fallback: parse first valid webpage link from `url_struct`
+        val urlStruct = raw["url_struct"] as? JsonArray
+        urlStruct?.forEach { el ->
+            val obj = el as? JsonObject ?: return@forEach
+            val url = normalizeUrl(obj.str("ori_url", "long_url", "short_url"))
+            val title = obj.str("url_title").trim()
+            if (url.startsWith("http") && title.isNotBlank() && !title.contains("查看图片") && !title.contains("微博视频")) {
+                return ExternalLinkCard(
+                    title = title,
+                    subtitle = url.removePrefix("https://").removePrefix("http://").substringBefore("/"),
+                    url = url,
+                    coverUrl = normalizeUrl(obj.str("url_type_pic")),
+                    typeLabel = "网页链接",
+                )
+            }
+        }
+        return null
     }
 
     private val fullTextAnchorRegex = Regex("(?i)<a[^>]*>\\s*(?:展开)?全文\\s*</a>")

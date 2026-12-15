@@ -19,13 +19,13 @@ import kotlin.math.cos
 import kotlin.math.sin
 
 /**
- * Verified badge (X-style scalloped purple rosette + bold pure-white geometric "V").
- * Renders sharply on both light and dark Dreamy Purple surfaces.
+ * Verified badge (plump X-style 8-lobe mooncake scalloped purple rosette + bold pure-white "V").
+ * Trough radius sits at 0.90f of maxRadius so the edge reads soft and full without sharp spikes.
  */
 @Composable
 fun OjoVerifiedBadge(
     modifier: Modifier = Modifier,
-    size: Dp = 15.5.dp,
+    size: Dp = 14.dp,
     badgeColor: Color = MaterialTheme.colorScheme.primary,
 ) {
     Canvas(
@@ -39,11 +39,11 @@ fun OjoVerifiedBadge(
         val cy = h / 2f
         val maxRadius = minOf(w, h) / 2f
 
-        // Smooth 8-lobe scalloped rosette contour
+        // Plump 8-lobe shallow scalloped circle: peak = 1.00f, trough = 0.90f (smooth mooncake silhouette)
         val lobes = 8
-        val baseRadius = maxRadius * 0.89f
-        val waveAmp = maxRadius * 0.11f
-        val steps = 96
+        val baseRadius = maxRadius * 0.95f
+        val waveAmp = maxRadius * 0.05f
+        val steps = 128
 
         val badgePath = Path().apply {
             for (i in 0..steps) {
@@ -57,11 +57,11 @@ fun OjoVerifiedBadge(
         }
         drawPath(path = badgePath, color = badgeColor)
 
-        // Bold crisp pure-white "V" centered optically inside the rosette
+        // Bold pure-white geometric "V" optically centered inside the rosette
         val vPath = Path().apply {
-            moveTo(cx - maxRadius * 0.34f, cy - maxRadius * 0.24f)
+            moveTo(cx - maxRadius * 0.34f, cy - maxRadius * 0.22f)
             lineTo(cx, cy + maxRadius * 0.34f)
-            lineTo(cx + maxRadius * 0.34f, cy - maxRadius * 0.24f)
+            lineTo(cx + maxRadius * 0.34f, cy - maxRadius * 0.22f)
         }
         drawPath(
             path = vPath,

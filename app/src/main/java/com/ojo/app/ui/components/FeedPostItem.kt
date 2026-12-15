@@ -1,5 +1,7 @@
 package com.ojo.app.ui.components
 
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -23,6 +25,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.FavoriteBorder
+import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Repeat
 import androidx.compose.material.icons.outlined.UnfoldMore
@@ -48,16 +51,19 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.ojo.app.data.db.entity.PostEntity
+import com.ojo.app.data.db.model.ExternalLinkCard
 import com.ojo.app.data.db.model.MediaType
 import com.ojo.app.data.db.model.PostMediaItem
 import com.ojo.app.data.db.model.RetweetedPostPayload
@@ -168,45 +174,53 @@ fun FeedPostItem(
             Spacer(modifier = Modifier.width(14.dp))
 
             Column(modifier = Modifier.weight(1f)) {
-                // Header row: Author + Verified badge on left, Dango AI icon on top-right
+                // Author line (15.sp SemiBold) + 14.dp mooncake verified badge, with Dango AI icon bottom-aligned to author line
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.Top,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
-                        ) {
-                            Text(
-                                text = post.authorName,
-                                style = MaterialTheme.typography.titleSmall,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f, fill = false),
-                            )
-                            if (post.authorVerified) {
-                                OjoVerifiedBadge(size = 15.5.dp)
-                            }
-                        }
-
-                        Spacer(modifier = Modifier.height(2.dp))
-
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .align(Alignment.Bottom),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
                         Text(
-                            text = timeAndSource,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            text = post.authorName,
+                            fontSize = 15.sp,
+                            lineHeight = 20.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
                         )
+                        if (post.authorVerified) {
+                            OjoVerifiedBadge(size = 14.dp)
+                        }
                     }
+
+                    Spacer(modifier = Modifier.width(6.dp))
 
                     OjoDangoAiIcon(
                         onClick = { onActionClick("AI 助手功能将在后续版本正式上线") },
+                        iconSize = 19.dp,
+                        touchTargetSize = 26.dp,
+                        modifier = Modifier.align(Alignment.Bottom),
                     )
                 }
+
+                Spacer(modifier = Modifier.height(2.dp))
+
+                Text(
+                    text = timeAndSource,
+                    fontSize = 12.sp,
+                    lineHeight = 16.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
 
                 if (displayBody.isNotBlank()) {
                     Spacer(modifier = Modifier.height(8.dp))
@@ -424,6 +438,10 @@ private fun RepostBlock(
     val repostImages = remember(repost.media) {
         repost.media.filter { it.type != MediaType.VIDEO }
     }
+    val repostVideo = remember(repost.media) {
+        repost.media.firstOrNull { it.type == MediaType.VIDEO }
+    }
+    val context = LocalContext.current
 
     Surface(
         shape = RoundedCornerShape(12.dp),
@@ -438,15 +456,16 @@ private fun RepostBlock(
             ) {
                 Text(
                     text = "@${repost.authorName}",
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.Medium,
+                    fontSize = 14.sp,
+                    lineHeight = 19.sp,
+                    fontWeight = FontWeight.SemiBold,
                     color = accentColor,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f, fill = false),
                 )
                 if (repost.authorVerified) {
-                    OjoVerifiedBadge(size = 14.5.dp)
+                    OjoVerifiedBadge(size = 13.dp)
                 }
             }
 
@@ -507,31 +526,132 @@ private fun RepostBlock(
                 }
             }
 
+            // Large horizontal image gallery inside repost (~85% of main post gallery scale, 178.dp height)
             if (repostImages.isNotEmpty()) {
-                Spacer(modifier = Modifier.height(8.dp))
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Spacer(modifier = Modifier.height(10.dp))
+                LazyRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                     itemsIndexed(
-                        items = repostImages.take(4),
+                        items = repostImages,
                         key = { idx, item -> "rt_${repost.id}_${idx}_${item.bmiddleUrl}" },
                     ) { _, img ->
-                        AsyncImage(
-                            model = img.bmiddleUrl,
-                            contentDescription = "原博配图",
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier
-                                .size(92.dp)
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(MaterialTheme.colorScheme.surfaceContainer),
+                        PostMediaCard(
+                            media = img,
+                            isSingle = repostImages.size == 1,
+                            onDownloadClick = { onActionClick("原图下载 · Phase 2 接入 MediaStore") },
+                            cardHeightOverride = 178.dp,
+                            cornerRadius = 10.dp,
                         )
                     }
                 }
             }
+
+            // Retweeted inline video card
+            if (repostVideo != null) {
+                Spacer(modifier = Modifier.height(10.dp))
+                InlineVideoCard(
+                    video = repostVideo,
+                    onActionClick = onActionClick,
+                )
+            }
+
+            // Retweeted external webpage / article summary card
+            val linkCard = repost.linkCard
+            if (linkCard != null && repostVideo == null) {
+                Spacer(modifier = Modifier.height(10.dp))
+                ExternalLinkSummaryCard(
+                    card = linkCard,
+                    onClick = {
+                        val opened = runCatching {
+                            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(linkCard.url)).apply {
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                            context.startActivity(intent)
+                        }.isSuccess
+                        if (!opened) {
+                            onActionClick("无法打开链接：${linkCard.url}")
+                        }
+                    },
+                )
+            }
+
             if (repost.createdAtMillis > 0L || repost.createdAtRaw.isNotBlank()) {
-                Spacer(modifier = Modifier.height(6.dp))
+                Spacer(modifier = Modifier.height(8.dp))
                 Text(
                     text = formatRelativeTime(repost.createdAtMillis, repost.createdAtRaw),
-                    style = MaterialTheme.typography.labelSmall,
+                    fontSize = 11.5.sp,
+                    lineHeight = 15.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ExternalLinkSummaryCard(
+    card: ExternalLinkCard,
+    onClick: () -> Unit,
+) {
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        tonalElevation = 0.dp,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(48.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (card.coverUrl.isNotBlank()) {
+                    AsyncImage(
+                        model = card.coverUrl,
+                        contentDescription = card.title,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Outlined.Link,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(22.dp),
+                    )
+                }
+            }
+
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = card.title,
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.Medium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = card.subtitle.ifBlank { card.typeLabel },
+                    fontSize = 11.sp,
+                    lineHeight = 14.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }
@@ -543,15 +663,26 @@ private fun PostMediaCard(
     media: PostMediaItem,
     isSingle: Boolean,
     onDownloadClick: () -> Unit,
+    cardHeightOverride: Dp? = null,
+    cornerRadius: Dp = 12.dp,
 ) {
-    val cardWidth = if (isSingle) 248.dp else 196.dp
-    val cardHeight = if (isSingle) 176.dp else 156.dp
+    val cardHeight = cardHeightOverride ?: if (isSingle) 212.dp else 206.dp
+    val cardWidth = remember(media.width, media.height, isSingle, cardHeight) {
+        if (media.width > 0 && media.height > 0) {
+            val ratio = (media.width.toFloat() / media.height.toFloat()).coerceIn(0.68f, 1.48f)
+            (cardHeight.value * ratio).dp
+        } else if (cardHeightOverride != null) {
+            if (isSingle) 226.dp else 182.dp
+        } else {
+            if (isSingle) 256.dp else 208.dp
+        }
+    }
 
     Box(
         modifier = Modifier
             .width(cardWidth)
             .height(cardHeight)
-            .clip(RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(cornerRadius))
             .background(MaterialTheme.colorScheme.surfaceContainer),
     ) {
         AsyncImage(

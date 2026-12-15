@@ -35,6 +35,15 @@ data class PostMediaItem(
 }
 
 @Serializable
+data class ExternalLinkCard(
+    val title: String = "",
+    val subtitle: String = "",
+    val url: String = "",
+    val coverUrl: String = "",
+    val typeLabel: String = "网页链接",
+)
+
+@Serializable
 data class RetweetedPostPayload(
     val id: String = "",
     val mid: String = "",
@@ -50,6 +59,7 @@ data class RetweetedPostPayload(
     val isLongText: Boolean = false,
     val longText: String? = null,
     val media: List<PostMediaItem> = emptyList(),
+    val linkCard: ExternalLinkCard? = null,
     val repostsCount: Int = 0,
     val commentsCount: Int = 0,
     val attitudesCount: Int = 0,
