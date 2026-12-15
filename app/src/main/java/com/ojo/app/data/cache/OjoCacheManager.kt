@@ -12,9 +12,11 @@ import coil.request.ErrorResult
 import coil.request.ImageRequest
 import coil.request.SuccessResult
 import com.ojo.app.data.db.OjoDatabase
+import com.ojo.app.data.network.WeiboHttpClient
 import com.ojo.app.diagnostics.OjoAppLogger
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
 import java.io.File
 import java.time.Instant
 import java.time.ZoneId
@@ -93,7 +95,17 @@ object OjoCacheManager {
     ): ImageLoader {
         val appContext = context.applicationContext
         val imageCacheDir = File(appContext.cacheDir, IMAGE_CACHE_DIR)
+        val imageHttpClient = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request().newBuilder()
+                    .header("Referer", WeiboHttpClient.MOBILE_ORIGIN_REFERER)
+                    .header("User-Agent", WeiboHttpClient.MOBILE_USER_AGENT)
+                    .build()
+                chain.proceed(req)
+            }
+            .build()
         return ImageLoader.Builder(appContext)
+            .okHttpClient(imageHttpClient)
             .memoryCache {
                 MemoryCache.Builder(appContext)
                     .maxSizePercent(0.20)

@@ -28,19 +28,23 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.Logout
 import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.FilterAlt
 import androidx.compose.material.icons.outlined.PersonOutline
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -55,13 +59,18 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.input.pointer.util.VelocityTracker
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
 import com.ojo.app.BuildConfig
+import com.ojo.app.data.session.UserProfile
 import kotlinx.coroutines.launch
+import java.util.Locale
 import kotlin.math.abs
 
 private const val DRAWER_OPEN_WIDTH_FRACTION = 0.83f
@@ -292,9 +301,13 @@ fun OjoParallaxDrawerLayout(
  */
 @Composable
 fun OjoDrawerContent(
+    userProfile: UserProfile,
     onMenuClick: (String) -> Unit,
     onSettingsClick: () -> Unit,
+    onSignOutClick: () -> Unit,
 ) {
+    var showSignOutConfirm by remember { mutableStateOf(false) }
+
     Column(
         modifier = Modifier
             .fillMaxHeight()
@@ -308,7 +321,7 @@ fun OjoDrawerContent(
                 .verticalScroll(rememberScrollState())
                 .padding(top = 16.dp, bottom = 12.dp),
         ) {
-            // Top profile header
+            // Top profile header backed by real SessionStorage UserProfile
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -321,34 +334,49 @@ fun OjoDrawerContent(
                         .background(MaterialTheme.colorScheme.primaryContainer),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text(
-                        text = "眼",
-                        style = MaterialTheme.typography.titleLarge,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer,
-                        fontWeight = FontWeight.Bold,
-                    )
+                    if (userProfile.avatarUrl.isNotBlank()) {
+                        AsyncImage(
+                            model = userProfile.avatarUrl,
+                            contentDescription = userProfile.screenName,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    } else {
+                        Text(
+                            text = userProfile.screenName.firstOrNull()?.toString() ?: "眼",
+                            style = MaterialTheme.typography.titleLarge,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
                 }
 
                 Spacer(modifier = Modifier.height(14.dp))
 
                 Text(
-                    text = "大眼仔体验号",
+                    text = userProfile.screenName.ifBlank { "微博用户" },
                     style = MaterialTheme.typography.titleMedium,
                     color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(
-                    text = "Phase 0 紫调视觉空壳 · 离线预览",
+                    text = userProfile.description.ifBlank { "UID ${userProfile.uid}" },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
                 )
 
                 Spacer(modifier = Modifier.height(12.dp))
 
                 Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                    ProfileStat(count = "128", label = "关注")
-                    ProfileStat(count = "42", label = "粉丝")
-                    ProfileStat(count = "8", label = "本地缓存")
+                    ProfileStat(count = formatCompactStat(userProfile.followingCount), label = "关注")
+                    ProfileStat(count = formatCompactStat(userProfile.followersCount), label = "粉丝")
+                    if (userProfile.statusesCount > 0L) {
+                        ProfileStat(count = formatCompactStat(userProfile.statusesCount), label = "微博")
+                    }
                 }
             }
 
@@ -379,7 +407,12 @@ fun OjoDrawerContent(
             DrawerPrimaryItem(
                 icon = Icons.Outlined.FilterAlt,
                 title = "屏蔽词与降噪",
-                onClick = { onMenuClick("本地屏蔽词库 · Phase 1 接入") },
+                onClick = { onMenuClick("请在微博右下角「更多 ⋮」添加屏蔽博主或关键词") },
+            )
+            DrawerPrimaryItem(
+                icon = Icons.AutoMirrored.Outlined.Logout,
+                title = "退出登录 / 切换账号",
+                onClick = { showSignOutConfirm = true },
             )
         }
 
@@ -426,6 +459,42 @@ fun OjoDrawerContent(
             )
         }
     }
+
+    if (showSignOutConfirm) {
+        AlertDialog(
+            onDismissRequest = { showSignOutConfirm = false },
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            title = { Text("退出当前账号？") },
+            text = {
+                Text(
+                    text = "仅清除 Android Keystore 中的加密登录凭证，本地已缓存的微博时间线与阅读位置锚点将完整保留。",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showSignOutConfirm = false
+                        onSignOutClick()
+                    },
+                ) {
+                    Text("安全退出")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showSignOutConfirm = false }) {
+                    Text("取消")
+                }
+            },
+        )
+    }
+}
+
+private fun formatCompactStat(value: Long): String = when {
+    value >= 100_000_000L -> String.format(Locale.US, "%.1f亿", value / 100_000_000.0)
+    value >= 10_000L -> String.format(Locale.US, "%.1f万", value / 10_000.0)
+    else -> value.toString()
 }
 
 @Composable

@@ -9,13 +9,14 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -24,22 +25,28 @@ import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Repeat
+import androidx.compose.material.icons.outlined.UnfoldMore
 import androidx.compose.material.icons.outlined.VolumeOff
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -48,15 +55,27 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.ojo.app.ui.mock.MockMediaItem
-import com.ojo.app.ui.mock.MockRepost
-import com.ojo.app.ui.mock.MockVideoPreview
-import com.ojo.app.ui.mock.MockWeiboPost
+import coil.compose.AsyncImage
+import com.ojo.app.data.db.entity.PostEntity
+import com.ojo.app.data.db.model.MediaType
+import com.ojo.app.data.db.model.PostMediaItem
+import com.ojo.app.data.db.model.RetweetedPostPayload
+import kotlinx.serialization.json.Json
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 
 private val HighlightTokenRegex = Regex("(#[^#\\s]+#|@[\\u4e00-\\u9fa5A-Za-z0-9_-]+)")
+private val FeedJson = Json {
+    ignoreUnknownKeys = true
+    isLenient = true
+}
+private val ShortDateTimeFormatter: DateTimeFormatter =
+    DateTimeFormatter.ofPattern("MM-dd HH:mm").withZone(ZoneId.systemDefault())
 
 /**
- * Read You borderless airy feed item:
+ * Read You borderless airy feed item backed by real Room [PostEntity]:
  * - Horizontal margin: 20.dp
  * - Avatar (40.dp) + gap (14.dp) => content left edge at 74.dp
  * - Vertical padding: 16.dp top & bottom
@@ -64,15 +83,45 @@ private val HighlightTokenRegex = Regex("(#[^#\\s]+#|@[\\u4e00-\\u9fa5A-Za-z0-9_
  */
 @Composable
 fun FeedPostItem(
-    post: MockWeiboPost,
+    post: PostEntity,
     onPostClick: () -> Unit,
     onActionClick: (String) -> Unit,
-    onMoreClick: () -> Unit = { onActionClick("更多操作（屏蔽 / 保存全部原图）") },
+    onRequestLongText: (String) -> Unit,
+    onMoreClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val accentColor = MaterialTheme.colorScheme.primary
-    val annotatedBody = remember(post.content, accentColor) {
-        highlightWeiboText(post.content, accentColor)
+    var isLongTextExpanded by remember(post.id) { mutableStateOf(false) }
+
+    val displayBody = remember(post.textPlain, post.longText, isLongTextExpanded) {
+        if (isLongTextExpanded && !post.longText.isNullOrBlank()) {
+            post.longText
+        } else {
+            post.textPlain
+        }
+    }
+    val annotatedBody = remember(displayBody, accentColor) {
+        highlightWeiboText(displayBody, accentColor)
+    }
+
+    val mediaItems = remember(post.mediaJson) {
+        runCatching { FeedJson.decodeFromString<List<PostMediaItem>>(post.mediaJson) }
+            .getOrDefault(emptyList())
+    }
+    val imageItems = remember(mediaItems) {
+        mediaItems.filter { it.type != MediaType.VIDEO }
+    }
+    val videoItem = remember(mediaItems) {
+        mediaItems.firstOrNull { it.type == MediaType.VIDEO }
+    }
+    val retweeted = remember(post.retweetedJson) {
+        post.retweetedJson?.takeIf { it.isNotBlank() }?.let { raw ->
+            runCatching { FeedJson.decodeFromString<RetweetedPostPayload>(raw) }.getOrNull()
+        }
+    }
+    val timeAndSource = remember(post.createdAtMillis, post.createdAtRaw, post.source) {
+        val timeText = formatRelativeTime(post.createdAtMillis, post.createdAtRaw)
+        if (post.source.isNotBlank()) "$timeText · ${post.source}" else timeText
     }
 
     Column(
@@ -81,33 +130,41 @@ fun FeedPostItem(
             .clickable(onClick = onPostClick)
             .padding(vertical = 16.dp),
     ) {
-        // Header + Body row with 20.dp horizontal padding and 14.dp avatar spacing
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 20.dp),
             verticalAlignment = Alignment.Top,
         ) {
-            // Avatar (40.dp)
+            // Avatar (40.dp) loaded via Coil with initial fallback
             Box(
                 modifier = Modifier
                     .size(40.dp)
                     .clip(CircleShape)
-                    .background(post.avatarColor),
+                    .background(MaterialTheme.colorScheme.primaryContainer),
                 contentAlignment = Alignment.Center,
             ) {
-                Text(
-                    text = post.authorInitial,
-                    color = Color.White,
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
-                )
+                if (post.authorAvatarUrl.isNotBlank()) {
+                    AsyncImage(
+                        model = post.authorAvatarUrl,
+                        contentDescription = post.authorName,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                } else {
+                    Text(
+                        text = post.authorName.firstOrNull()?.toString() ?: "微",
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
             }
 
             Spacer(modifier = Modifier.width(14.dp))
 
             Column(modifier = Modifier.weight(1f)) {
-                // Author line (top-right intentionally kept clean until Phase 4 AI assistant)
+                // Author line (top-right kept clean until Phase 4 AI assistant)
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -119,10 +176,11 @@ fun FeedPostItem(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    if (post.verifiedBadge != null) {
+                    if (post.authorVerified) {
                         Text(
-                            text = post.verifiedBadge,
+                            text = "V",
                             style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.primary,
                             maxLines = 1,
                         )
@@ -131,64 +189,79 @@ fun FeedPostItem(
 
                 Spacer(modifier = Modifier.height(2.dp))
 
-                // Timestamp + Source (13.sp)
                 Text(
-                    text = "${post.timeAgo} · ${post.source}",
+                    text = timeAndSource,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
 
-                Spacer(modifier = Modifier.height(8.dp))
-
-                // Main body (14.5.sp / 22.sp lineHeight / 0.4.sp letterSpacing)
-                Text(
-                    text = annotatedBody,
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
-
-                if (post.isLongText) {
-                    Spacer(modifier = Modifier.height(6.dp))
+                if (displayBody.isNotBlank()) {
+                    Spacer(modifier = Modifier.height(8.dp))
                     Text(
-                        text = "查看全文",
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.Medium,
-                        color = MaterialTheme.colorScheme.primary,
+                        text = annotatedBody,
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.onSurface,
                     )
                 }
 
-                // Repost block: surfaceContainerLow + 12.dp rounded corners, borderless
-                if (post.repost != null) {
-                    Spacer(modifier = Modifier.height(10.dp))
-                    RepostBlock(repost = post.repost)
+                if (post.isLongText) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    val hasCachedLongText = !post.longText.isNullOrBlank()
+                    Text(
+                        text = when {
+                            isLongTextExpanded -> "收起全文"
+                            hasCachedLongText -> "查看全文"
+                            else -> "查看全文"
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable {
+                                if (!isLongTextExpanded && !hasCachedLongText) {
+                                    onRequestLongText(post.id)
+                                    onActionClick("正在拉取完整长文…")
+                                }
+                                isLongTextExpanded = !isLongTextExpanded
+                            }
+                            .padding(vertical = 2.dp, horizontal = 2.dp),
+                    )
                 }
 
-                // Inline video placeholder
-                if (post.videoPreview != null) {
+                if (retweeted != null) {
                     Spacer(modifier = Modifier.height(10.dp))
-                    InlineVideoPlaceholder(
-                        video = post.videoPreview,
+                    RepostBlock(repost = retweeted)
+                }
+
+                if (videoItem != null) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    InlineVideoCard(
+                        video = videoItem,
                         onActionClick = onActionClick,
                     )
                 }
             }
         }
 
-        // Full-bleed horizontal media gallery aligned to content left edge (20 + 40 + 14 = 74.dp)
-        if (post.mediaItems.isNotEmpty()) {
+        // Full-bleed horizontal media gallery aligned to content left edge (74.dp)
+        if (imageItems.isNotEmpty()) {
             Spacer(modifier = Modifier.height(10.dp))
             LazyRow(
                 modifier = Modifier.fillMaxWidth(),
                 contentPadding = PaddingValues(start = 74.dp, end = 20.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                items(items = post.mediaItems, key = { it.id }) { media ->
-                    MockMediaCard(
+                itemsIndexed(
+                    items = imageItems,
+                    key = { index, item -> "${post.id}_img_${index}_${item.bmiddleUrl}" },
+                ) { _, media ->
+                    PostMediaCard(
                         media = media,
-                        isSingle = post.mediaItems.size == 1,
-                        onDownloadClick = { onActionClick("已预留原图下载：${media.label}") },
+                        isSingle = imageItems.size == 1,
+                        onDownloadClick = { onActionClick("原图下载 · Phase 2 接入 MediaStore") },
                     )
                 }
             }
@@ -196,7 +269,7 @@ fun FeedPostItem(
 
         Spacer(modifier = Modifier.height(12.dp))
 
-        // Bottom action bar aligned with content left edge (74.dp) and "More" anchored at right
+        // Bottom action bar aligned with content left edge (74.dp)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -206,20 +279,20 @@ fun FeedPostItem(
         ) {
             FeedActionButton(
                 icon = Icons.Outlined.Repeat,
-                count = post.repostCount,
+                count = post.repostsCount,
                 contentDescription = "转发",
                 onClick = { onActionClick("转发 · Phase 2 接入") },
             )
             FeedActionButton(
                 icon = Icons.Outlined.ChatBubbleOutline,
-                count = post.commentCount,
+                count = post.commentsCount,
                 contentDescription = "评论",
                 onClick = { onActionClick("评论 · Phase 2 接入") },
             )
             FeedActionButton(
-                icon = if (post.isLiked) Icons.Rounded.Favorite else Icons.Outlined.FavoriteBorder,
-                count = post.likeCount,
-                tint = if (post.isLiked) {
+                icon = if (post.liked) Icons.Rounded.Favorite else Icons.Outlined.FavoriteBorder,
+                count = post.attitudesCount,
+                tint = if (post.liked) {
                     MaterialTheme.colorScheme.primary
                 } else {
                     MaterialTheme.colorScheme.onSurfaceVariant
@@ -250,17 +323,79 @@ fun FeedPostItem(
     )
 }
 
+/**
+ * Clickable timeline gap divider for Gap Loading when pull-to-refresh detects missing posts.
+ */
 @Composable
-private fun RepostBlock(repost: MockRepost) {
+fun FeedGapItem(
+    isLoading: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        tonalElevation = 0.dp,
+        modifier = modifier
+            .fillMaxWidth()
+            .clickable(enabled = !isLoading, onClick = onClick),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp, vertical = 14.dp),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (isLoading) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(15.dp),
+                    strokeWidth = 2.dp,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = "正在补齐未读断层微博…",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            } else {
+                Icon(
+                    imageVector = Icons.Outlined.UnfoldMore,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(18.dp),
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = "还有更多未读微博，点击向下加载",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary,
+                    fontWeight = FontWeight.Medium,
+                )
+            }
+        }
+    }
+    HorizontalDivider(
+        thickness = 0.5.dp,
+        color = MaterialTheme.colorScheme.outlineVariant,
+    )
+}
+
+@Composable
+private fun RepostBlock(repost: RetweetedPostPayload) {
     val accentColor = MaterialTheme.colorScheme.primary
-    val annotated = remember(repost.authorName, repost.content, accentColor) {
+    val bodyText = repost.longText?.takeIf { it.isNotBlank() } ?: repost.textPlain
+    val annotated = remember(repost.authorName, bodyText, accentColor) {
         buildAnnotatedString {
             pushStyle(SpanStyle(color = accentColor, fontWeight = FontWeight.Medium))
             append("@${repost.authorName}")
             pop()
             append("：")
-            append(highlightWeiboText(repost.content, accentColor))
+            append(highlightWeiboText(bodyText, accentColor))
         }
+    }
+    val repostImages = remember(repost.media) {
+        repost.media.filter { it.type != MediaType.VIDEO }
     }
 
     Surface(
@@ -275,19 +410,40 @@ private fun RepostBlock(repost: MockRepost) {
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurface,
             )
-            Spacer(modifier = Modifier.height(6.dp))
-            Text(
-                text = repost.timeAgo,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            if (repostImages.isNotEmpty()) {
+                Spacer(modifier = Modifier.height(8.dp))
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    itemsIndexed(
+                        items = repostImages.take(4),
+                        key = { idx, item -> "rt_${repost.id}_${idx}_${item.bmiddleUrl}" },
+                    ) { _, img ->
+                        AsyncImage(
+                            model = img.bmiddleUrl,
+                            contentDescription = "原博配图",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .size(92.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(MaterialTheme.colorScheme.surfaceContainer),
+                        )
+                    }
+                }
+            }
+            if (repost.createdAtMillis > 0L || repost.createdAtRaw.isNotBlank()) {
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = formatRelativeTime(repost.createdAtMillis, repost.createdAtRaw),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
         }
     }
 }
 
 @Composable
-private fun MockMediaCard(
-    media: MockMediaItem,
+private fun PostMediaCard(
+    media: PostMediaItem,
     isSingle: Boolean,
     onDownloadClick: () -> Unit,
 ) {
@@ -299,25 +455,15 @@ private fun MockMediaCard(
             .width(cardWidth)
             .height(cardHeight)
             .clip(RoundedCornerShape(12.dp))
-            .background(
-                Brush.linearGradient(
-                    colors = listOf(
-                        media.accentColor,
-                        media.accentColor.copy(alpha = 0.72f),
-                    ),
-                ),
-            ),
+            .background(MaterialTheme.colorScheme.surfaceContainer),
     ) {
-        Text(
-            text = media.label,
-            style = MaterialTheme.typography.labelMedium,
-            color = Color.White.copy(alpha = 0.92f),
-            modifier = Modifier
-                .align(Alignment.TopStart)
-                .padding(12.dp),
+        AsyncImage(
+            model = media.bmiddleUrl,
+            contentDescription = "微博配图",
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.fillMaxSize(),
         )
 
-        // Subtle bottom-right scrim for crisp white icon contrast
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -330,21 +476,26 @@ private fun MockMediaCard(
                 ),
         )
 
-        if (media.isLivePhoto || media.isLongImage) {
+        val badgeLabel = when {
+            media.type == MediaType.LIVE_PHOTO -> "LIVE"
+            media.type == MediaType.GIF -> "GIF"
+            media.isUltraLongImage -> "长图"
+            else -> null
+        }
+        if (badgeLabel != null) {
             Text(
-                text = if (media.isLivePhoto) "LIVE" else "长图",
+                text = badgeLabel,
                 style = MaterialTheme.typography.labelSmall,
                 color = Color.White,
                 modifier = Modifier
                     .align(Alignment.BottomStart)
                     .padding(10.dp)
                     .clip(RoundedCornerShape(6.dp))
-                    .background(Color.Black.copy(alpha = 0.38f))
+                    .background(Color.Black.copy(alpha = 0.42f))
                     .padding(horizontal = 6.dp, vertical = 2.dp),
             )
         }
 
-        // Borderless white linear download icon at bottom-right
         Box(
             modifier = Modifier
                 .align(Alignment.BottomEnd)
@@ -364,39 +515,39 @@ private fun MockMediaCard(
 }
 
 @Composable
-private fun InlineVideoPlaceholder(
-    video: MockVideoPreview,
+private fun InlineVideoCard(
+    video: PostMediaItem,
     onActionClick: (String) -> Unit,
 ) {
+    val durationText = remember(video.videoDurationSeconds) {
+        val total = video.videoDurationSeconds.coerceAtLeast(0)
+        val mins = total / 60
+        val secs = total % 60
+        String.format(Locale.US, "%02d:%02d", mins, secs)
+    }
+
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .aspectRatio(16f / 9f)
             .clip(RoundedCornerShape(12.dp))
-            .background(
-                Brush.linearGradient(
-                    colors = listOf(
-                        video.accentColor,
-                        video.accentColor.copy(alpha = 0.80f),
-                    ),
-                ),
-            ),
+            .background(MaterialTheme.colorScheme.surfaceContainerHigh),
     ) {
-        Text(
-            text = video.title,
-            style = MaterialTheme.typography.labelMedium,
-            color = Color.White.copy(alpha = 0.88f),
-            modifier = Modifier
-                .align(Alignment.TopStart)
-                .padding(12.dp),
-        )
+        if (video.bmiddleUrl.isNotBlank()) {
+            AsyncImage(
+                model = video.bmiddleUrl,
+                contentDescription = "视频封面",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
 
         Box(
             modifier = Modifier
                 .size(44.dp)
                 .align(Alignment.Center)
                 .clip(CircleShape)
-                .background(Color.Black.copy(alpha = 0.32f)),
+                .background(Color.Black.copy(alpha = 0.36f)),
             contentAlignment = Alignment.Center,
         ) {
             Icon(
@@ -407,7 +558,6 @@ private fun InlineVideoPlaceholder(
             )
         }
 
-        // Bottom scrim for countdown + mute + download icons
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -415,14 +565,13 @@ private fun InlineVideoPlaceholder(
                 .align(Alignment.BottomCenter)
                 .background(
                     Brush.verticalGradient(
-                        colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.38f)),
+                        colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.40f)),
                     ),
                 ),
         )
 
-        // Monospace countdown at bottom-left
         Text(
-            text = video.durationText,
+            text = durationText,
             fontFamily = FontFamily.Monospace,
             fontSize = 12.sp,
             fontWeight = FontWeight.Medium,
@@ -432,7 +581,6 @@ private fun InlineVideoPlaceholder(
                 .padding(horizontal = 12.dp, vertical = 10.dp),
         )
 
-        // Mute & highest-quality download icons at bottom-right
         Row(
             modifier = Modifier
                 .align(Alignment.BottomEnd)
@@ -443,7 +591,7 @@ private fun InlineVideoPlaceholder(
             Box(
                 modifier = Modifier
                     .clip(CircleShape)
-                    .clickable { onActionClick("静音开关 · Phase 1 接入 Media3") }
+                    .clickable { onActionClick("内联静音播放 · 下一步接入 Media3") }
                     .padding(6.dp),
             ) {
                 Icon(
@@ -501,8 +649,19 @@ private fun FeedActionButton(
 }
 
 private fun formatCount(count: Int): String = when {
-    count >= 10_000 -> String.format(java.util.Locale.US, "%.1f万", count / 10_000f)
+    count >= 10_000 -> String.format(Locale.US, "%.1f万", count / 10_000f)
     else -> count.toString()
+}
+
+private fun formatRelativeTime(createdAtMillis: Long, rawFallback: String): String {
+    if (createdAtMillis <= 0L) return rawFallback.ifBlank { "刚刚" }
+    val diffSec = (System.currentTimeMillis() - createdAtMillis) / 1000L
+    return when {
+        diffSec < 60L -> "刚刚"
+        diffSec < 3_600L -> "${diffSec / 60L}分钟前"
+        diffSec < 86_400L -> "${diffSec / 3_600L}小时前"
+        else -> ShortDateTimeFormatter.format(Instant.ofEpochMilli(createdAtMillis))
+    }
 }
 
 private fun highlightWeiboText(text: String, accentColor: Color): AnnotatedString =

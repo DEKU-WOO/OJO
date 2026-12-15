@@ -1,6 +1,7 @@
 package com.ojo.app.ui.home
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -43,17 +44,19 @@ import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Notifications
-import androidx.compose.material3.Badge
-import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
@@ -65,8 +68,10 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -78,27 +83,38 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import coil.compose.AsyncImage
 import com.ojo.app.data.cache.AutoCleanDays
 import com.ojo.app.data.cache.CacheConfig
 import com.ojo.app.data.cache.MediaDiskCacheLimit
 import com.ojo.app.data.cache.TimelineMaxCount
+import com.ojo.app.data.db.entity.BlockRuleEntity
+import com.ojo.app.data.db.entity.BlockRuleType
+import com.ojo.app.data.db.entity.FeedGroupEntity
+import com.ojo.app.data.db.entity.PostEntity
+import com.ojo.app.data.feed.FeedRepository
 import com.ojo.app.data.preferences.ThemeMode
+import com.ojo.app.data.session.WeiboSession
 import com.ojo.app.diagnostics.OjoAppLogger
+import com.ojo.app.ui.components.FeedGapItem
 import com.ojo.app.ui.components.FeedPostItem
 import com.ojo.app.ui.components.OjoDrawerContent
 import com.ojo.app.ui.components.OjoModalBottomSheet
 import com.ojo.app.ui.components.OjoParallaxDrawerLayout
 import com.ojo.app.ui.components.rememberOjoParallaxDrawerState
-import com.ojo.app.ui.mock.MockWeiboData
-import com.ojo.app.ui.mock.MockWeiboPost
 import com.ojo.app.ui.settings.OjoSettingsScreen
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 private enum class HomeNavTab(
@@ -111,15 +127,23 @@ private enum class HomeNavTab(
     MESSAGES("消息", Icons.Rounded.Notifications, Icons.Outlined.Notifications),
 }
 
+private data class PendingAnchorCompensation(
+    val anchorPostId: String,
+    val anchorScrollOffset: Int,
+)
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun OjoHomeScreen(
+    session: WeiboSession,
+    feedRepository: FeedRepository,
     themeMode: ThemeMode,
     cacheConfig: CacheConfig,
     onSelectThemeMode: (ThemeMode) -> Unit,
     onSelectAutoCleanDays: (AutoCleanDays) -> Unit,
     onSelectTimelineMaxCount: (TimelineMaxCount) -> Unit,
     onSelectMediaDiskCacheLimit: (MediaDiskCacheLimit) -> Unit,
+    onSignOutSafely: () -> Unit,
 ) {
     val drawerState = rememberOjoParallaxDrawerState()
     val scope = rememberCoroutineScope()
@@ -128,12 +152,39 @@ fun OjoHomeScreen(
 
     var showSettings by rememberSaveable { mutableStateOf(false) }
     var selectedTabIndex by rememberSaveable { mutableIntStateOf(0) }
-    var selectedGroup by rememberSaveable { mutableStateOf(MockWeiboData.feedGroups.first()) }
+    var selectedGroupId by rememberSaveable { mutableStateOf(PostEntity.GROUP_ALL_FOLLOWING) }
+
     var isRefreshing by remember { mutableStateOf(false) }
-    var moreSheetPost by remember { mutableStateOf<MockWeiboPost?>(null) }
+    var isLoadingMore by remember { mutableStateOf(false) }
+    var loadingGapId by remember { mutableStateOf<String?>(null) }
+    var refreshBannerText by remember { mutableStateOf<String?>(null) }
+    var pendingCompensation by remember { mutableStateOf<PendingAnchorCompensation?>(null) }
+    var anchorRestoredForGroup by remember { mutableStateOf<String?>(null) }
+
+    var moreSheetPost by remember { mutableStateOf<PostEntity?>(null) }
+    var showKeywordBlockDialog by remember { mutableStateOf(false) }
+    var keywordBlockInput by remember { mutableStateOf("") }
 
     val listState = rememberLazyListState()
     val pullToRefreshState = rememberPullToRefreshState()
+
+    val feedGroups by feedRepository.observeFeedGroups().collectAsStateWithLifecycle(
+        initialValue = listOf(FeedGroupEntity.defaultAllGroup()),
+    )
+    val effectiveGroups = remember(feedGroups) {
+        if (feedGroups.isEmpty()) listOf(FeedGroupEntity.defaultAllGroup()) else feedGroups
+    }
+
+    val posts by remember(selectedGroupId) {
+        feedRepository.observeGroupFeed(selectedGroupId)
+    }.collectAsStateWithLifecycle(initialValue = emptyList())
+    val latestPosts by rememberUpdatedState(posts)
+
+    // Sync custom following groups on startup
+    LaunchedEffect(session.userProfile.uid) {
+        runCatching { feedRepository.syncFeedGroups() }
+            .onFailure { t -> OjoAppLogger.w("Feed", "同步关注分组失败: ${t.message}") }
+    }
 
     LaunchedEffect(showSettings, selectedTabIndex) {
         if (!showSettings) {
@@ -146,7 +197,100 @@ fun OjoHomeScreen(
         }
     }
 
-    // Unified collapsible top header (status bar space + CenterAlignedTopAppBar + FeedGroupBar + divider)
+    // Restore reading anchor when entering or switching group; auto-fetch if local group cache is empty
+    LaunchedEffect(selectedGroupId) {
+        anchorRestoredForGroup = null
+        val anchor = feedRepository.getReadingAnchor(selectedGroupId)
+        val currentPosts = feedRepository.observeGroupFeed(selectedGroupId).first()
+        if (currentPosts.isNotEmpty() && anchor != null) {
+            val targetIdx = currentPosts.indexOfFirst { it.id == anchor.anchorPostId }
+                .takeIf { it >= 0 }
+                ?: anchor.firstVisibleItemIndex.coerceIn(0, currentPosts.lastIndex)
+            listState.scrollToItem(targetIdx, anchor.firstVisibleItemScrollOffset)
+            OjoAppLogger.d("Anchor", "已恢复分组($selectedGroupId)阅读锚点 idx=$targetIdx id=${anchor.anchorPostId}")
+        } else {
+            listState.scrollToItem(0, 0)
+        }
+        anchorRestoredForGroup = selectedGroupId
+
+        if (currentPosts.isEmpty() && !isRefreshing) {
+            isRefreshing = true
+            runCatching { feedRepository.refreshGroupFeed(selectedGroupId) }
+                .onFailure { t ->
+                    OjoAppLogger.w("Feed", "首次拉取分组($selectedGroupId)失败: ${t.message}")
+                    snackbarHostState.showSnackbar(t.message ?: "刷新失败，请稍后重试")
+                }
+            isRefreshing = false
+        }
+    }
+
+    // In-place anchored refresh compensation: keep exact top visible post locked after new items prepend
+    LaunchedEffect(posts, pendingCompensation) {
+        val comp = pendingCompensation ?: return@LaunchedEffect
+        val newIndex = posts.indexOfFirst { it.id == comp.anchorPostId }
+        if (newIndex >= 0) {
+            listState.scrollToItem(newIndex, comp.anchorScrollOffset)
+            pendingCompensation = null
+        }
+    }
+
+    // Auto-dismiss refresh pill banner after 2 seconds
+    LaunchedEffect(refreshBannerText) {
+        if (refreshBannerText != null) {
+            delay(2_000L)
+            refreshBannerText = null
+        }
+    }
+
+    // Persist reading anchor & trigger 4-valve LongTextPreloader whenever feed scrolling settles
+    LaunchedEffect(selectedGroupId, listState) {
+        snapshotFlow { listState.isScrollInProgress }
+            .distinctUntilChanged()
+            .filter { !it }
+            .collect {
+                if (anchorRestoredForGroup != selectedGroupId) return@collect
+                val visible = listState.layoutInfo.visibleItemsInfo
+                val currentPosts = latestPosts
+                if (visible.isEmpty() || currentPosts.isEmpty()) return@collect
+
+                val firstRealIndex = visible
+                    .map { it.index }
+                    .firstOrNull { idx -> idx in currentPosts.indices && !currentPosts[idx].isGapMarker }
+                if (firstRealIndex != null) {
+                    val anchorPost = currentPosts[firstRealIndex]
+                    feedRepository.saveReadingAnchor(
+                        groupId = selectedGroupId,
+                        anchorPostId = anchorPost.id,
+                        firstVisibleItemIndex = listState.firstVisibleItemIndex,
+                        firstVisibleItemScrollOffset = listState.firstVisibleItemScrollOffset,
+                    )
+                }
+
+                val minIdx = (visible.first().index - 1).coerceAtLeast(0)
+                val maxIdx = (visible.last().index + 2).coerceAtMost(currentPosts.lastIndex)
+                val windowPosts = currentPosts.subList(minIdx, maxIdx + 1)
+                feedRepository.longTextPreloader.onVisiblePostsChanged(windowPosts)
+            }
+    }
+
+    // Load older posts automatically when nearing the bottom of the list
+    LaunchedEffect(selectedGroupId, listState, posts.size) {
+        snapshotFlow {
+            val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
+            lastVisible to posts.size
+        }
+            .distinctUntilChanged()
+            .collect { (lastVisible, total) ->
+                if (total >= 6 && lastVisible >= total - 3 && !isLoadingMore && !isRefreshing) {
+                    isLoadingMore = true
+                    runCatching { feedRepository.loadMoreOlder(selectedGroupId) }
+                        .onFailure { t -> OjoAppLogger.w("Feed", "加载历史微博失败: ${t.message}") }
+                    isLoadingMore = false
+                }
+            }
+    }
+
+    // Unified collapsible top header (status bar space + CenterAlignedTopAppBar + FeedGroupBar)
     var headerHeightPx by remember { mutableFloatStateOf(0f) }
     var headerOffsetPx by remember { mutableFloatStateOf(0f) }
 
@@ -154,11 +298,9 @@ fun OjoHomeScreen(
     var bottomBarVisible by remember { mutableStateOf(true) }
     var bottomBarHeightPx by remember { mutableFloatStateOf(0f) }
 
-    // Unified translucent purple surface shared by top and bottom bars (borderless, zero flicker, 120Hz)
     val backgroundColor = MaterialTheme.colorScheme.background
     val barSurfaceColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f)
 
-    // Persistent top status bar smooth 3-segment gradient scrim (exact statusBars height, 0.92f -> 0.68f -> 0.36f -> Transparent)
     val statusBarScrimBrush = remember(backgroundColor) {
         Brush.verticalGradient(
             0.0f to backgroundColor.copy(alpha = 0.92f),
@@ -170,10 +312,7 @@ fun OjoHomeScreen(
 
     val bottomBarTriggerThresholdPx = remember(density) { with(density) { 16.dp.toPx() } }
 
-    // Zero-interception NestedScrollConnection:
-    // onPreScroll is intentionally untouched so upward scrolling (dy < 0) goes straight to LazyColumn
-    // from pixel 1 with zero touchSlop swallowing.
-    // Top header tracks consumed.y 1:1; bottom bar uses a 16.dp directional accumulation threshold.
+    // Zero-interception NestedScrollConnection (locked 120Hz)
     val feedChromeScrollConnection = remember(bottomBarTriggerThresholdPx) {
         object : NestedScrollConnection {
             private var accumulatedDy = 0f
@@ -217,18 +356,43 @@ fun OjoHomeScreen(
         label = "bottomBarTranslationY",
     )
 
-    val filteredPosts = remember(selectedGroup) {
-        if (selectedGroup == MockWeiboData.feedGroups.first()) {
-            MockWeiboData.posts
-        } else {
-            MockWeiboData.posts.filter { it.group == selectedGroup }
-        }
-    }
-
     val showHint: (String) -> Unit = { message ->
         scope.launch {
             snackbarHostState.currentSnackbarData?.dismiss()
             snackbarHostState.showSnackbar(message)
+        }
+    }
+
+    val triggerAnchoredRefresh: () -> Unit = {
+        if (!isRefreshing) {
+            isRefreshing = true
+            val currentTopIndex = listState.firstVisibleItemIndex
+            val currentTopOffset = listState.firstVisibleItemScrollOffset
+            val anchorPostBeforeRefresh = posts
+                .drop(currentTopIndex)
+                .firstOrNull { !it.isGapMarker }
+
+            scope.launch {
+                val outcome = runCatching {
+                    feedRepository.refreshGroupFeed(selectedGroupId)
+                }
+                isRefreshing = false
+                outcome.onSuccess { result ->
+                    if (result.newInsertedCount > 0 && anchorPostBeforeRefresh != null) {
+                        pendingCompensation = PendingAnchorCompensation(
+                            anchorPostId = anchorPostBeforeRefresh.id,
+                            anchorScrollOffset = currentTopOffset,
+                        )
+                        refreshBannerText = "↑ 获取了 ${result.newInsertedCount} 条新微博"
+                    } else if (result.newInsertedCount > 0) {
+                        refreshBannerText = "↑ 获取了 ${result.newInsertedCount} 条新微博"
+                    } else {
+                        refreshBannerText = "已是最新关注动态"
+                    }
+                }.onFailure { throwable ->
+                    showHint(throwable.message ?: "刷新失败，请检查网络")
+                }
+            }
         }
     }
 
@@ -244,6 +408,7 @@ fun OjoHomeScreen(
             gesturesEnabled = !showSettings,
             drawerContent = {
                 OjoDrawerContent(
+                    userProfile = session.userProfile,
                     onMenuClick = { msg ->
                         scope.launch { drawerState.close() }
                         showHint(msg)
@@ -251,6 +416,10 @@ fun OjoHomeScreen(
                     onSettingsClick = {
                         showSettings = true
                         scope.launch { drawerState.close() }
+                    },
+                    onSignOutClick = {
+                        scope.launch { drawerState.close() }
+                        onSignOutSafely()
                     },
                 )
             },
@@ -272,7 +441,6 @@ fun OjoHomeScreen(
                         .padding(innerPadding)
                         .nestedScroll(feedChromeScrollConnection),
                 ) {
-                    // Full-bleed feed content passing behind translucent top & bottom bars
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
@@ -282,16 +450,7 @@ fun OjoHomeScreen(
                             HomeNavTab.FEED -> {
                                 PullToRefreshBox(
                                     isRefreshing = isRefreshing,
-                                    onRefresh = {
-                                        if (!isRefreshing) {
-                                            isRefreshing = true
-                                            scope.launch {
-                                                delay(900L)
-                                                isRefreshing = false
-                                                showHint("原地锚定刷新 · Phase 1 接入真实关注流")
-                                            }
-                                        }
-                                    },
+                                    onRefresh = triggerAnchoredRefresh,
                                     state = pullToRefreshState,
                                     modifier = Modifier.fillMaxSize(),
                                     indicator = {
@@ -306,23 +465,111 @@ fun OjoHomeScreen(
                                         )
                                     },
                                 ) {
-                                    LazyColumn(
-                                        state = listState,
-                                        modifier = Modifier.fillMaxSize(),
-                                        contentPadding = PaddingValues(
-                                            top = feedTopPadding,
-                                            bottom = feedBottomPadding,
-                                        ),
+                                    if (posts.isEmpty() && !isRefreshing) {
+                                        EmptyFeedPlaceholder(
+                                            topPadding = feedTopPadding,
+                                            bottomPadding = feedBottomPadding,
+                                            onRetry = triggerAnchoredRefresh,
+                                        )
+                                    } else {
+                                        LazyColumn(
+                                            state = listState,
+                                            modifier = Modifier.fillMaxSize(),
+                                            contentPadding = PaddingValues(
+                                                top = feedTopPadding,
+                                                bottom = feedBottomPadding,
+                                            ),
+                                        ) {
+                                            items(
+                                                items = posts,
+                                                key = { "${it.groupId}_${it.id}" },
+                                                contentType = { if (it.isGapMarker) "gap" else "post" },
+                                            ) { post ->
+                                                if (post.isGapMarker) {
+                                                    FeedGapItem(
+                                                        isLoading = loadingGapId == post.id,
+                                                        onClick = {
+                                                            if (loadingGapId == null) {
+                                                                loadingGapId = post.id
+                                                                scope.launch {
+                                                                    runCatching {
+                                                                        feedRepository.loadGap(selectedGroupId, post)
+                                                                    }.onFailure { t ->
+                                                                        showHint(t.message ?: "补齐断层失败")
+                                                                    }
+                                                                    loadingGapId = null
+                                                                }
+                                                            }
+                                                        },
+                                                    )
+                                                } else {
+                                                    FeedPostItem(
+                                                        post = post,
+                                                        onPostClick = { showHint("微博正文详情页 · Phase 2 接入") },
+                                                        onActionClick = showHint,
+                                                        onRequestLongText = { postId ->
+                                                            feedRepository.longTextPreloader.enqueuePostIds(listOf(postId))
+                                                        },
+                                                        onMoreClick = { moreSheetPost = post },
+                                                    )
+                                                }
+                                            }
+
+                                            if (isLoadingMore) {
+                                                item(key = "loading_more_footer") {
+                                                    Row(
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .padding(vertical = 18.dp),
+                                                        horizontalArrangement = Arrangement.Center,
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                    ) {
+                                                        CircularProgressIndicator(
+                                                            modifier = Modifier.size(16.dp),
+                                                            strokeWidth = 2.dp,
+                                                            color = MaterialTheme.colorScheme.primary,
+                                                        )
+                                                        Spacer(modifier = Modifier.width(8.dp))
+                                                        Text(
+                                                            text = "正在加载更早的关注动态…",
+                                                            style = MaterialTheme.typography.bodySmall,
+                                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    // Morphing refresh result pill below top header (stays 2s then fades out)
+                                    AnimatedVisibility(
+                                        visible = refreshBannerText != null,
+                                        enter = fadeIn(tween(180)),
+                                        exit = fadeOut(tween(240)),
+                                        modifier = Modifier
+                                            .align(Alignment.TopCenter)
+                                            .padding(top = feedTopPadding + 10.dp),
                                     ) {
-                                        items(
-                                            items = filteredPosts,
-                                            key = { it.id },
-                                        ) { post ->
-                                            FeedPostItem(
-                                                post = post,
-                                                onPostClick = { showHint("微博正文详情页 · Phase 2 接入") },
-                                                onActionClick = showHint,
-                                                onMoreClick = { moreSheetPost = post },
+                                        Surface(
+                                            shape = RoundedCornerShape(20.dp),
+                                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.96f),
+                                            tonalElevation = 2.dp,
+                                            modifier = Modifier
+                                                .animateContentSize()
+                                                .clip(RoundedCornerShape(20.dp))
+                                                .clickable {
+                                                    refreshBannerText = null
+                                                    headerOffsetPx = 0f
+                                                    bottomBarVisible = true
+                                                    scope.launch { listState.animateScrollToItem(0) }
+                                                },
+                                        ) {
+                                            Text(
+                                                text = refreshBannerText.orEmpty(),
+                                                style = MaterialTheme.typography.labelLarge,
+                                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                fontWeight = FontWeight.Medium,
+                                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                                             )
                                         }
                                     }
@@ -349,8 +596,7 @@ fun OjoHomeScreen(
                         }
                     }
 
-                    // Single rigid collapsible top header (statusBarsPadding + 56.dp OJO bar + group bar + divider).
-                    // Moves as one indivisible rigid body via lightweight GPU graphicsLayer translationY (1:1).
+                    // Single rigid collapsible top header (statusBarsPadding + 56.dp OJO bar + group bar)
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -366,7 +612,6 @@ fun OjoHomeScreen(
                             .background(barSurfaceColor)
                             .statusBarsPadding(),
                     ) {
-                        // Fixed-height centered OJO bar (56.dp)
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -384,12 +629,21 @@ fun OjoHomeScreen(
                                         .background(MaterialTheme.colorScheme.primaryContainer),
                                     contentAlignment = Alignment.Center,
                                 ) {
-                                    Text(
-                                        text = "眼",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                        fontWeight = FontWeight.Bold,
-                                    )
+                                    if (session.userProfile.avatarUrl.isNotBlank()) {
+                                        AsyncImage(
+                                            model = session.userProfile.avatarUrl,
+                                            contentDescription = "个人菜单",
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier.fillMaxSize(),
+                                        )
+                                    } else {
+                                        Text(
+                                            text = session.userProfile.screenName.firstOrNull()?.toString() ?: "眼",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                            fontWeight = FontWeight.Bold,
+                                        )
+                                    }
                                 }
                             }
 
@@ -414,19 +668,22 @@ fun OjoHomeScreen(
 
                         if (HomeNavTab.entries[selectedTabIndex] == HomeNavTab.FEED) {
                             FeedGroupBar(
-                                groups = MockWeiboData.feedGroups,
-                                selectedGroup = selectedGroup,
+                                groups = effectiveGroups,
+                                selectedGroupId = selectedGroupId,
                                 onSelectGroup = { group ->
-                                    selectedGroup = group
-                                    headerOffsetPx = 0f
-                                    bottomBarVisible = true
-                                    scope.launch { listState.scrollToItem(0) }
+                                    if (group.gid != selectedGroupId) {
+                                        selectedGroupId = group.gid
+                                        headerOffsetPx = 0f
+                                        bottomBarVisible = true
+                                    } else {
+                                        scope.launch { listState.animateScrollToItem(0) }
+                                    }
                                 },
                             )
                         }
                     }
 
-                    // Persistent top status bar vertical gradient scrim aligned strictly to WindowInsets.statusBars
+                    // Persistent top status bar vertical gradient scrim
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -435,7 +692,7 @@ fun OjoHomeScreen(
                             .background(statusBarScrimBrush),
                     )
 
-                    // Unified translucent bottom navigation bar with lightweight GPU graphicsLayer translationY
+                    // Unified translucent bottom navigation bar
                     OjoBottomNavigationBar(
                         selectedTabIndex = selectedTabIndex,
                         onSelectTab = { index ->
@@ -457,7 +714,6 @@ fun OjoHomeScreen(
             }
         }
 
-        // Standalone Settings secondary page overlaid cleanly while preserving feed scroll state
         AnimatedVisibility(
             visible = showSettings,
             enter = slideInHorizontally(initialOffsetX = { it / 3 }) + fadeIn(),
@@ -507,8 +763,27 @@ fun OjoHomeScreen(
                     title = "屏蔽博主 @${activePost.authorName}",
                     subtitle = "加入本地用户黑名单，立即从关注流隐藏",
                     onClick = {
+                        val targetUid = activePost.authorId
+                        val targetName = activePost.authorName
                         moreSheetPost = null
-                        showHint("本地屏蔽博主 · Phase 1 接入")
+                        scope.launch {
+                            if (targetUid.isNotBlank()) {
+                                feedRepository.addBlockRule(
+                                    BlockRuleEntity(
+                                        type = BlockRuleType.USER_UID,
+                                        value = targetUid,
+                                    ),
+                                )
+                            } else if (targetName.isNotBlank()) {
+                                feedRepository.addBlockRule(
+                                    BlockRuleEntity(
+                                        type = BlockRuleType.USER_NAME,
+                                        value = targetName,
+                                    ),
+                                )
+                            }
+                            showHint("已屏蔽 @$targetName")
+                        }
                     },
                 )
                 SheetActionRow(
@@ -517,10 +792,85 @@ fun OjoHomeScreen(
                     subtitle = "在入库与渲染前前置降噪过滤",
                     onClick = {
                         moreSheetPost = null
-                        showHint("关键词屏蔽词库 · Phase 1 接入")
+                        keywordBlockInput = ""
+                        showKeywordBlockDialog = true
                     },
                 )
             }
+        }
+    }
+
+    if (showKeywordBlockDialog) {
+        AlertDialog(
+            onDismissRequest = { showKeywordBlockDialog = false },
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            title = { Text("添加本地屏蔽关键词") },
+            text = {
+                OutlinedTextField(
+                    value = keywordBlockInput,
+                    onValueChange = { keywordBlockInput = it },
+                    label = { Text("关键词") },
+                    placeholder = { Text("例如：抽奖、广告词") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = keywordBlockInput.trim().isNotEmpty(),
+                    onClick = {
+                        val kw = keywordBlockInput.trim()
+                        showKeywordBlockDialog = false
+                        scope.launch {
+                            feedRepository.addBlockRule(
+                                BlockRuleEntity(
+                                    type = BlockRuleType.KEYWORD,
+                                    value = kw,
+                                ),
+                            )
+                            showHint("已添加屏蔽词：$kw")
+                        }
+                    },
+                ) {
+                    Text("确定屏蔽")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showKeywordBlockDialog = false }) {
+                    Text("取消")
+                }
+            },
+        )
+    }
+}
+
+@Composable
+private fun EmptyFeedPlaceholder(
+    topPadding: Dp,
+    bottomPadding: Dp,
+    onRetry: () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(top = topPadding, start = 32.dp, end = 32.dp, bottom = bottomPadding),
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Text(
+            text = "暂无关注动态",
+            style = MaterialTheme.typography.titleMedium,
+            color = MaterialTheme.colorScheme.onSurface,
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+        Text(
+            text = "下拉或点击下方按钮拉取最新微博关注时间线",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Spacer(modifier = Modifier.height(16.dp))
+        TextButton(onClick = onRetry) {
+            Text("立即刷新")
         }
     }
 }
@@ -564,9 +914,9 @@ private fun SheetActionRow(
 
 @Composable
 private fun FeedGroupBar(
-    groups: List<String>,
-    selectedGroup: String,
-    onSelectGroup: (String) -> Unit,
+    groups: List<FeedGroupEntity>,
+    selectedGroupId: String,
+    onSelectGroup: (FeedGroupEntity) -> Unit,
 ) {
     LazyRow(
         modifier = Modifier
@@ -575,8 +925,8 @@ private fun FeedGroupBar(
         contentPadding = PaddingValues(horizontal = 20.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        items(groups, key = { it }) { group ->
-            val selected = group == selectedGroup
+        items(groups, key = { it.gid }) { group ->
+            val selected = group.gid == selectedGroupId
             Surface(
                 shape = RoundedCornerShape(18.dp),
                 color = if (selected) {
@@ -589,7 +939,7 @@ private fun FeedGroupBar(
                     .clickable { onSelectGroup(group) },
             ) {
                 Text(
-                    text = group,
+                    text = group.title,
                     style = MaterialTheme.typography.labelLarge,
                     color = if (selected) {
                         MaterialTheme.colorScheme.onPrimaryContainer
@@ -624,49 +974,29 @@ private fun OjoBottomNavigationBar(
             horizontalArrangement = Arrangement.SpaceEvenly,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-                HomeNavTab.entries.forEachIndexed { index, tab ->
-                    val selected = index == selectedTabIndex
-                    val tint = if (selected) {
-                        MaterialTheme.colorScheme.primary
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    }
+            HomeNavTab.entries.forEachIndexed { index, tab ->
+                val selected = index == selectedTabIndex
+                val tint = if (selected) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                }
 
-                    Column(
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(12.dp))
-                            .clickable { onSelectTab(index) }
-                            .padding(vertical = 6.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center,
-                    ) {
-                        if (tab == HomeNavTab.MESSAGES) {
-                            BadgedBox(
-                                badge = {
-                                    Badge(
-                                        containerColor = MaterialTheme.colorScheme.primary,
-                                        contentColor = MaterialTheme.colorScheme.onPrimary,
-                                    ) {
-                                        Text("3")
-                                    }
-                                },
-                            ) {
-                                Icon(
-                                    imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
-                                    contentDescription = tab.label,
-                                    tint = tint,
-                                    modifier = Modifier.size(22.dp),
-                                )
-                            }
-                        } else {
-                            Icon(
-                                imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
-                                contentDescription = tab.label,
-                                tint = tint,
-                                modifier = Modifier.size(22.dp),
-                            )
-                        }
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable { onSelectTab(index) }
+                        .padding(vertical = 6.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
+                ) {
+                    Icon(
+                        imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
+                        contentDescription = tab.label,
+                        tint = tint,
+                        modifier = Modifier.size(22.dp),
+                    )
                     Spacer(modifier = Modifier.height(2.dp))
                     Text(
                         text = tab.label,
