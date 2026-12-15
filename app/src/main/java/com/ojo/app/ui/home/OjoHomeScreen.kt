@@ -29,8 +29,10 @@ import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -101,6 +103,7 @@ import com.ojo.app.data.db.entity.BlockRuleType
 import com.ojo.app.data.db.entity.FeedGroupEntity
 import com.ojo.app.data.db.entity.PostEntity
 import com.ojo.app.data.feed.FeedRepository
+import com.ojo.app.data.preferences.FeedPreferencesRepository
 import com.ojo.app.data.preferences.ThemeMode
 import com.ojo.app.data.session.WeiboSession
 import com.ojo.app.diagnostics.OjoAppLogger
@@ -137,6 +140,7 @@ private data class PendingAnchorCompensation(
 fun OjoHomeScreen(
     session: WeiboSession,
     feedRepository: FeedRepository,
+    feedPreferences: FeedPreferencesRepository,
     themeMode: ThemeMode,
     cacheConfig: CacheConfig,
     onSelectThemeMode: (ThemeMode) -> Unit,
@@ -153,6 +157,8 @@ fun OjoHomeScreen(
     var showSettings by rememberSaveable { mutableStateOf(false) }
     var selectedTabIndex by rememberSaveable { mutableIntStateOf(0) }
     var selectedGroupId by rememberSaveable { mutableStateOf(PostEntity.GROUP_ALL_FOLLOWING) }
+    var initialGroupLoaded by remember { mutableStateOf(false) }
+    var initialGroupBarScrolled by remember { mutableStateOf(false) }
 
     var isRefreshing by remember { mutableStateOf(false) }
     var isLoadingMore by remember { mutableStateOf(false) }
@@ -166,10 +172,11 @@ fun OjoHomeScreen(
     var keywordBlockInput by remember { mutableStateOf("") }
 
     val listState = rememberLazyListState()
+    val groupListState = rememberLazyListState()
     val pullToRefreshState = rememberPullToRefreshState()
 
     val feedGroups by feedRepository.observeFeedGroups().collectAsStateWithLifecycle(
-        initialValue = listOf(FeedGroupEntity.defaultAllGroup()),
+        initialValue = emptyList(),
     )
     val effectiveGroups = remember(feedGroups) {
         if (feedGroups.isEmpty()) listOf(FeedGroupEntity.defaultAllGroup()) else feedGroups
@@ -180,7 +187,38 @@ fun OjoHomeScreen(
     }.collectAsStateWithLifecycle(initialValue = emptyList())
     val latestPosts by rememberUpdatedState(posts)
 
-    // Sync custom following groups on startup
+    // Restore persisted lastSelectedGroupId once on startup
+    LaunchedEffect(Unit) {
+        val savedGroupId = runCatching { feedPreferences.getLastSelectedGroupId() }
+            .getOrDefault(PostEntity.GROUP_ALL_FOLLOWING)
+        selectedGroupId = savedGroupId
+        initialGroupLoaded = true
+        OjoAppLogger.d("FeedGroup", "恢复上次选中的关注分组: $savedGroupId")
+    }
+
+    // Fallback to "全部关注" if selected group is hidden or removed, and auto-scroll group bar on startup
+    LaunchedEffect(initialGroupLoaded, feedGroups, selectedGroupId) {
+        if (!initialGroupLoaded || feedGroups.isEmpty()) return@LaunchedEffect
+        val selectedIndex = feedGroups.indexOfFirst { it.gid == selectedGroupId }
+        if (selectedIndex < 0) {
+            selectedGroupId = PostEntity.GROUP_ALL_FOLLOWING
+            feedPreferences.setLastSelectedGroupId(PostEntity.GROUP_ALL_FOLLOWING)
+            groupListState.scrollToItem(0)
+            OjoAppLogger.i("FeedGroup", "上次选中的分组已隐藏或不存在，回退至全部关注")
+        } else if (!initialGroupBarScrolled) {
+            initialGroupBarScrolled = true
+            val visibleInfo = groupListState.layoutInfo
+            val targetItem = visibleInfo.visibleItemsInfo.firstOrNull { it.index == selectedIndex }
+            val isFullyVisible = targetItem != null &&
+                targetItem.offset >= visibleInfo.viewportStartOffset &&
+                (targetItem.offset + targetItem.size) <= visibleInfo.viewportEndOffset
+            if (!isFullyVisible) {
+                groupListState.scrollToItem(selectedIndex)
+            }
+        }
+    }
+
+    // Sync custom following groups in background on startup (preserves user visibility & sortOrder)
     LaunchedEffect(session.userProfile.uid) {
         runCatching { feedRepository.syncFeedGroups() }
             .onFailure { t -> OjoAppLogger.w("Feed", "同步关注分组失败: ${t.message}") }
@@ -197,23 +235,12 @@ fun OjoHomeScreen(
         }
     }
 
-    // Restore reading anchor when entering or switching group; auto-fetch if local group cache is empty
-    LaunchedEffect(selectedGroupId) {
+    // Reset anchor restoration gate whenever selected group changes; fetch only if local cache is empty
+    LaunchedEffect(initialGroupLoaded, selectedGroupId) {
+        if (!initialGroupLoaded) return@LaunchedEffect
         anchorRestoredForGroup = null
-        val anchor = feedRepository.getReadingAnchor(selectedGroupId)
-        val currentPosts = feedRepository.observeGroupFeed(selectedGroupId).first()
-        if (currentPosts.isNotEmpty() && anchor != null) {
-            val targetIdx = currentPosts.indexOfFirst { it.id == anchor.anchorPostId }
-                .takeIf { it >= 0 }
-                ?: anchor.firstVisibleItemIndex.coerceIn(0, currentPosts.lastIndex)
-            listState.scrollToItem(targetIdx, anchor.firstVisibleItemScrollOffset)
-            OjoAppLogger.d("Anchor", "已恢复分组($selectedGroupId)阅读锚点 idx=$targetIdx id=${anchor.anchorPostId}")
-        } else {
-            listState.scrollToItem(0, 0)
-        }
-        anchorRestoredForGroup = selectedGroupId
-
-        if (currentPosts.isEmpty() && !isRefreshing) {
+        val cachedPosts = feedRepository.observeGroupFeed(selectedGroupId).first()
+        if (cachedPosts.isEmpty() && !isRefreshing) {
             isRefreshing = true
             runCatching { feedRepository.refreshGroupFeed(selectedGroupId) }
                 .onFailure { t ->
@@ -222,6 +249,27 @@ fun OjoHomeScreen(
                 }
             isRefreshing = false
         }
+    }
+
+    // Restore reading anchor ONLY AFTER Room posts for the selected group have been composed non-empty
+    LaunchedEffect(initialGroupLoaded, selectedGroupId, posts.isNotEmpty()) {
+        if (!initialGroupLoaded || anchorRestoredForGroup == selectedGroupId || posts.isEmpty()) {
+            return@LaunchedEffect
+        }
+        val anchor = feedRepository.getReadingAnchor(selectedGroupId)
+        if (anchor != null) {
+            val targetIdx = posts.indexOfFirst { it.id == anchor.anchorPostId }
+                .takeIf { it >= 0 }
+                ?: anchor.firstVisibleItemIndex.coerceIn(0, posts.lastIndex)
+            listState.scrollToItem(targetIdx, anchor.firstVisibleItemScrollOffset)
+            OjoAppLogger.i(
+                "Anchor",
+                "已恢复分组($selectedGroupId)阅读锚点 idx=$targetIdx offset=${anchor.firstVisibleItemScrollOffset} id=${anchor.anchorPostId}",
+            )
+        } else {
+            listState.scrollToItem(0, 0)
+        }
+        anchorRestoredForGroup = selectedGroupId
     }
 
     // In-place anchored refresh compensation: keep exact top visible post locked after new items prepend
@@ -670,13 +718,26 @@ fun OjoHomeScreen(
                             FeedGroupBar(
                                 groups = effectiveGroups,
                                 selectedGroupId = selectedGroupId,
-                                onSelectGroup = { group ->
+                                listState = groupListState,
+                                onSelectGroup = { group, index ->
                                     if (group.gid != selectedGroupId) {
                                         selectedGroupId = group.gid
                                         headerOffsetPx = 0f
                                         bottomBarVisible = true
+                                        scope.launch {
+                                            feedPreferences.setLastSelectedGroupId(group.gid)
+                                        }
                                     } else {
                                         scope.launch { listState.animateScrollToItem(0) }
+                                    }
+                                    // Smoothly reveal selected group pill if partially clipped at viewport edge
+                                    val layoutInfo = groupListState.layoutInfo
+                                    val itemInfo = layoutInfo.visibleItemsInfo.firstOrNull { it.index == index }
+                                    val fullyVisible = itemInfo != null &&
+                                        itemInfo.offset >= layoutInfo.viewportStartOffset &&
+                                        (itemInfo.offset + itemInfo.size) <= layoutInfo.viewportEndOffset
+                                    if (!fullyVisible) {
+                                        scope.launch { groupListState.animateScrollToItem(index) }
                                     }
                                 },
                             )
@@ -720,6 +781,7 @@ fun OjoHomeScreen(
             exit = slideOutHorizontally(targetOffsetX = { it / 3 }) + fadeOut(),
         ) {
             OjoSettingsScreen(
+                feedRepository = feedRepository,
                 themeMode = themeMode,
                 cacheConfig = cacheConfig,
                 onSelectThemeMode = onSelectThemeMode,
@@ -916,16 +978,18 @@ private fun SheetActionRow(
 private fun FeedGroupBar(
     groups: List<FeedGroupEntity>,
     selectedGroupId: String,
-    onSelectGroup: (FeedGroupEntity) -> Unit,
+    listState: LazyListState,
+    onSelectGroup: (FeedGroupEntity, Int) -> Unit,
 ) {
     LazyRow(
+        state = listState,
         modifier = Modifier
             .fillMaxWidth()
             .padding(vertical = 8.dp),
         contentPadding = PaddingValues(horizontal = 20.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        items(groups, key = { it.gid }) { group ->
+        itemsIndexed(groups, key = { _, item -> item.gid }) { index, group ->
             val selected = group.gid == selectedGroupId
             Surface(
                 shape = RoundedCornerShape(18.dp),
@@ -936,7 +1000,7 @@ private fun FeedGroupBar(
                 },
                 modifier = Modifier
                     .clip(RoundedCornerShape(18.dp))
-                    .clickable { onSelectGroup(group) },
+                    .clickable { onSelectGroup(group, index) },
             ) {
                 Text(
                     text = group.title,

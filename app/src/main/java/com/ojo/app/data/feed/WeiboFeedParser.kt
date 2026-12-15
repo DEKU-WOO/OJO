@@ -118,27 +118,40 @@ object WeiboFeedParser {
 
         val rootObj = root as? JsonObject ?: return result
         val seen = HashSet<String>().apply { add(PostEntity.GROUP_ALL_FOLLOWING) }
-        var order = 1
+        val parsedItems = mutableListOf<FeedGroupEntity>()
 
-        // 1) weibo.com/ajax/feed/allGroups format: { groups: [ { group: [ { gid, title, containerid } ] } ] }
+        // 1) weibo.com/ajax/feed/allGroups format: { groups: [ { title, group: [ { gid, title, containerid, sysgroup, uid, type } ] } ] }
         val desktopGroups = rootObj["groups"] as? JsonArray
         if (desktopGroups != null) {
             desktopGroups.forEach { sectionEl ->
                 val section = sectionEl as? JsonObject ?: return@forEach
+                val sectionTitle = section.str("title", "name").trim()
                 val items = section["group"] as? JsonArray ?: return@forEach
                 items.forEach { groupEl ->
                     val g = groupEl as? JsonObject ?: return@forEach
                     val gid = g.str("gid", "list_id", "id")
                     val title = g.str("title", "name").trim()
                     if (gid.isBlank() || title.isBlank() || !seen.add(gid)) return@forEach
-                    // Skip built-in "全部关注" / "最新微博" duplicates if gid represents all-feed
                     if (title == "全部关注" || title == "全部微博") return@forEach
-                    result += FeedGroupEntity(
+
+                    val classification = classifyWeiboGroup(
                         gid = gid,
                         title = title,
                         containerId = g.str("containerid"),
-                        sortOrder = order++,
+                        sectionTitle = sectionTitle,
+                        sysGroup = g.intValue("sysgroup", "sys_group"),
+                        ownerUid = g.str("uid"),
+                        groupType = g.str("type"),
+                    )
+                    parsedItems += FeedGroupEntity(
+                        gid = gid,
+                        title = title,
+                        containerId = g.str("containerid"),
+                        sortOrder = 0,
                         isDefault = false,
+                        isCustom = classification.isCustom,
+                        isVisible = classification.defaultVisible,
+                        userCustomized = false,
                         updatedAtMillis = System.currentTimeMillis(),
                     )
                 }
@@ -159,19 +172,81 @@ object WeiboFeedParser {
                 if (cardGroup != null) {
                     cardGroup.forEach { subEl ->
                         val sub = subEl as? JsonObject ?: return@forEach
-                        extractMobileGroup(sub, seen)?.let {
-                            result += it.copy(sortOrder = order++)
-                        }
+                        extractMobileGroup(sub, seen)?.let(parsedItems::add)
                     }
                 } else {
-                    extractMobileGroup(obj, seen)?.let {
-                        result += it.copy(sortOrder = order++)
-                    }
+                    extractMobileGroup(obj, seen)?.let(parsedItems::add)
                 }
             }
         }
 
+        // Order: 特别关注 -> user custom groups -> system filters & public channels
+        val specialGroups = parsedItems.filter { isSpecialFollowingGroup(it.title, it.gid) }
+        val customGroups = parsedItems.filter { it.isCustom && !isSpecialFollowingGroup(it.title, it.gid) }
+        val systemGroups = parsedItems.filter { !it.isCustom && !isSpecialFollowingGroup(it.title, it.gid) }
+
+        var order = 1
+        (specialGroups + customGroups + systemGroups).forEach { group ->
+            result += group.copy(sortOrder = order++)
+        }
+
         return result
+    }
+
+    private data class GroupClassification(
+        val isCustom: Boolean,
+        val defaultVisible: Boolean,
+    )
+
+    private fun isSpecialFollowingGroup(title: String, gid: String): Boolean =
+        title == "特别关注" || gid.endsWith("0003") && title.contains("特别关注")
+
+    /**
+     * Dynamically distinguishes user-created custom groups from Weibo built-in filters & public channels
+     * without hardcoding any user group names.
+     */
+    private fun classifyWeiboGroup(
+        gid: String,
+        title: String,
+        containerId: String,
+        sectionTitle: String,
+        sysGroup: Int?,
+        ownerUid: String,
+        groupType: String,
+    ): GroupClassification {
+        if (isSpecialFollowingGroup(title, gid)) {
+            return GroupClassification(isCustom = false, defaultVisible = true)
+        }
+
+        val isPublicChannelSection = sectionTitle.contains("热门") ||
+            sectionTitle.contains("推荐") ||
+            sectionTitle.contains("频道") ||
+            sectionTitle.contains("榜单") ||
+            sectionTitle.contains("同城")
+
+        val isBuiltInSystemFilter = title in BUILT_IN_HIDDEN_SYSTEM_TITLES ||
+            containerId.startsWith("102803") ||
+            containerId.contains("_-_") ||
+            groupType.equals("hot", ignoreCase = true) ||
+            groupType.equals("channel", ignoreCase = true)
+
+        val isExplicitSystem = (sysGroup != null && sysGroup != 0) || isPublicChannelSection || isBuiltInSystemFilter
+
+        // User-created custom groups in Weibo have sysgroup == 0 (or absent), belong to user's own list (uid present or long numeric gid),
+        // or sit in the "自定义分组" / "我的分组" section and are not system built-in filters.
+        val isLongUserGid = gid.length >= 14 && gid.all { it.isDigit() }
+        val isCustomSection = sectionTitle.contains("自定义") || sectionTitle.contains("我的分组")
+        val isCustom = !isExplicitSystem && (
+            sysGroup == 0 ||
+                ownerUid.isNotBlank() ||
+                isCustomSection ||
+                isLongUserGid
+            )
+
+        return GroupClassification(
+            isCustom = isCustom,
+            defaultVisible = isCustom,
+        )
     }
 
     fun parseLongText(root: JsonElement): ParsedLongText? {
@@ -198,15 +273,49 @@ object WeiboFeedParser {
         if (resolvedId.isBlank() || title.isBlank()) return null
         if (title == "全部关注" || title == "全部微博") return null
         if (!seen.add(resolvedId)) return null
+
+        val classification = classifyWeiboGroup(
+            gid = resolvedId,
+            title = title,
+            containerId = containerId,
+            sectionTitle = "",
+            sysGroup = obj.intValue("sysgroup", "sys_group"),
+            ownerUid = obj.str("uid"),
+            groupType = obj.str("type"),
+        )
         return FeedGroupEntity(
             gid = resolvedId,
             title = title,
             containerId = containerId,
             sortOrder = 0,
             isDefault = false,
+            isCustom = classification.isCustom,
+            isVisible = classification.defaultVisible,
+            userCustomized = false,
             updatedAtMillis = System.currentTimeMillis(),
         )
     }
+
+    private val BUILT_IN_HIDDEN_SYSTEM_TITLES = setOf(
+        "最新微博",
+        "互相关注",
+        "好友圈",
+        "原创",
+        "原创微博",
+        "视频",
+        "V+微博",
+        "群微博",
+        "悄悄关注",
+        "热门",
+        "热门微博",
+        "同城",
+        "实时",
+        "榜单",
+        "热搜",
+        "推荐",
+        "图片",
+        "超话",
+    )
 
     private fun collectCards(
         element: JsonElement?,

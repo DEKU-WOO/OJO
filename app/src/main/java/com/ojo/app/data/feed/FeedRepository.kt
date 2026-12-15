@@ -61,7 +61,37 @@ class FeedRepository(
         }
     }
 
-    fun observeFeedGroups(): Flow<List<FeedGroupEntity>> = groupDao.observeGroups()
+    fun observeFeedGroups(): Flow<List<FeedGroupEntity>> = groupDao.observeVisibleGroups()
+
+    fun observeAllFeedGroups(): Flow<List<FeedGroupEntity>> = groupDao.observeGroups()
+
+    suspend fun setGroupVisibility(gid: String, isVisible: Boolean) = withContext(Dispatchers.IO) {
+        if (gid == PostEntity.GROUP_ALL_FOLLOWING) return@withContext
+        groupDao.updateVisibility(gid = gid, isVisible = isVisible)
+        OjoAppLogger.i("FeedGroup", "更新分组显隐: gid=$gid -> visible=$isVisible")
+    }
+
+    suspend fun moveGroupOrder(gid: String, moveUp: Boolean) = withContext(Dispatchers.IO) {
+        val current = groupDao.getGroups().toMutableList()
+        val index = current.indexOfFirst { it.gid == gid }
+        if (index < 0) return@withContext
+        // Keep "全部关注" locked at index 0
+        val targetIndex = if (moveUp) index - 1 else index + 1
+        if (targetIndex <= 0 || targetIndex !in current.indices || current[index].isDefault) {
+            return@withContext
+        }
+        val item = current.removeAt(index)
+        current.add(targetIndex, item)
+        val reordered = current.mapIndexed { idx, group ->
+            group.copy(
+                sortOrder = idx,
+                userCustomized = if (group.isDefault) false else true,
+                updatedAtMillis = System.currentTimeMillis(),
+            )
+        }
+        groupDao.upsertAll(reordered)
+        OjoAppLogger.i("FeedGroup", "调整分组排序: ${item.title} -> 位置 #$targetIndex")
+    }
 
     /**
      * Observes Room posts for [groupId] with live pre-render [BlockFilter] applied on [Dispatchers.Default].
@@ -112,10 +142,13 @@ class FeedRepository(
 
     /**
      * Syncs custom following groups from Weibo (desktop `allGroups` with mobile fallback)
-     * while always preserving the default "全部关注" group at sortOrder 0.
+     * while preserving local user-customized `isVisible` and `sortOrder` settings.
      */
     suspend fun syncFeedGroups(): List<FeedGroupEntity> = withContext(Dispatchers.IO) {
         ensureDefaultGroup()
+        val existingByGid = groupDao.getGroups().associateBy { it.gid }
+        val maxExistingOrder = existingByGid.values.maxOfOrNull { it.sortOrder } ?: 0
+
         val parsed = runCatching {
             val desktopRoot = httpClient.getDesktopJson(
                 "https://weibo.com/ajax/feed/allGroups?is_new_segment=1&fetch_hot=1",
@@ -131,16 +164,41 @@ class FeedRepository(
             }.getOrDefault(listOf(FeedGroupEntity.defaultAllGroup()))
         }
 
-        val groups = if (parsed.isEmpty()) listOf(FeedGroupEntity.defaultAllGroup()) else parsed
-        groupDao.upsertAll(groups)
-        val customIds = groups.filter { !it.isDefault }.map { it.gid }
-        if (customIds.isEmpty()) {
+        val remoteGroups = if (parsed.isEmpty()) listOf(FeedGroupEntity.defaultAllGroup()) else parsed
+        var nextAppendOrder = maxExistingOrder + 1
+        val merged = remoteGroups.map { remote ->
+            if (remote.isDefault) {
+                FeedGroupEntity.defaultAllGroup()
+            } else {
+                val local = existingByGid[remote.gid]
+                if (local != null && local.userCustomized) {
+                    remote.copy(
+                        isVisible = local.isVisible,
+                        sortOrder = local.sortOrder,
+                        userCustomized = true,
+                    )
+                } else if (existingByGid.values.any { it.userCustomized }) {
+                    // Preserve user's custom ordering when appending newly discovered groups
+                    remote.copy(
+                        sortOrder = local?.sortOrder ?: nextAppendOrder++,
+                        userCustomized = false,
+                    )
+                } else {
+                    remote
+                }
+            }
+        }
+
+        groupDao.upsertAll(merged)
+        val nonDefaultIds = merged.filter { !it.isDefault }.map { it.gid }
+        if (nonDefaultIds.isEmpty()) {
             groupDao.deleteAllCustomGroups()
         } else {
-            groupDao.deleteCustomGroupsNotIn(customIds)
+            groupDao.deleteCustomGroupsNotIn(nonDefaultIds)
         }
-        OjoAppLogger.i("Feed", "已同步关注分组列表，共 ${groups.size} 个分组")
-        groups
+        val visibleCount = merged.count { it.isVisible }
+        OjoAppLogger.i("Feed", "已同步关注分组列表，共 ${merged.size} 个（当前显示 $visibleCount 个）")
+        merged
     }
 
     /**

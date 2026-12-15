@@ -2,6 +2,7 @@ package com.ojo.app.ui.login
 
 import android.annotation.SuppressLint
 import android.graphics.Bitmap
+import android.os.Message
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
@@ -158,7 +159,11 @@ fun LoginScreen(
         if (!url.contains("m.weibo.cn", ignoreCase = true) && !url.contains("weibo.com", ignoreCase = true)) {
             return
         }
-        if (url.contains("passport.weibo", ignoreCase = true)) {
+        if (
+            url.contains("passport.weibo", ignoreCase = true) ||
+            url.contains("login.sina.com.cn", ignoreCase = true) ||
+            url.contains("/signin/", ignoreCase = true)
+        ) {
             return
         }
         val cookieManager = CookieManager.getInstance()
@@ -260,6 +265,8 @@ fun LoginScreen(
                         settings.javaScriptEnabled = true
                         settings.domStorageEnabled = true
                         settings.databaseEnabled = true
+                        settings.javaScriptCanOpenWindowsAutomatically = true
+                        settings.setSupportMultipleWindows(true)
                         settings.useWideViewPort = true
                         settings.loadWithOverviewMode = true
                         settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
@@ -268,6 +275,42 @@ fun LoginScreen(
                         webChromeClient = object : WebChromeClient() {
                             override fun onProgressChanged(view: WebView?, newProgress: Int) {
                                 loadProgress = newProgress
+                            }
+
+                            override fun onCreateWindow(
+                                view: WebView?,
+                                isDialog: Boolean,
+                                isUserGesture: Boolean,
+                                resultMsg: Message?,
+                            ): Boolean {
+                                val hostView = view ?: return false
+                                val directHref = hostView.hitTestResult.extra
+                                if (!directHref.isNullOrBlank() &&
+                                    (directHref.startsWith("http://") || directHref.startsWith("https://"))
+                                ) {
+                                    hostView.loadUrl(directHref)
+                                    return false
+                                }
+                                val transport = resultMsg?.obj as? WebView.WebViewTransport ?: return false
+                                val tempWebView = WebView(hostView.context).apply {
+                                    settings.javaScriptEnabled = true
+                                    webViewClient = object : WebViewClient() {
+                                        override fun shouldOverrideUrlLoading(
+                                            popupView: WebView?,
+                                            request: WebResourceRequest?,
+                                        ): Boolean {
+                                            val popupUrl = request?.url?.toString().orEmpty()
+                                            if (popupUrl.startsWith("http://") || popupUrl.startsWith("https://")) {
+                                                hostView.loadUrl(popupUrl)
+                                            }
+                                            popupView?.destroy()
+                                            return true
+                                        }
+                                    }
+                                }
+                                transport.webView = tempWebView
+                                resultMsg.sendToTarget()
+                                return true
                             }
                         }
 
@@ -282,12 +325,24 @@ fun LoginScreen(
                                 request: WebResourceRequest?,
                             ): Boolean {
                                 val targetUrl = request?.url?.toString().orEmpty()
-                                if (targetUrl.startsWith("http://") || targetUrl.startsWith("https://")) {
-                                    tryHarvestDualDomainCookies(targetUrl)
+                                val scheme = request?.url?.scheme?.lowercase().orEmpty()
+                                // Only block external app-launch schemes; allow all http/https including subframes & redirects
+                                if (scheme == "http" || scheme == "https") {
+                                    if (request?.isForMainFrame != false) {
+                                        tryHarvestDualDomainCookies(targetUrl)
+                                    }
                                     return false
                                 }
-                                // Block external sinaweibo:// app jump schemes so login stays inside WebView
-                                return true
+                                if (
+                                    scheme == "sinaweibo" ||
+                                    scheme == "intent" ||
+                                    scheme == "market" ||
+                                    scheme.isNotBlank()
+                                ) {
+                                    OjoAppLogger.d("Login", "已拦截外部协议跳转: $scheme://")
+                                    return true
+                                }
+                                return false
                             }
 
                             override fun onPageFinished(view: WebView?, url: String?) {

@@ -33,6 +33,7 @@ class MainActivity : ComponentActivity() {
         val app = application as OjoApplication
         val themePreferences = app.themePreferences
         val cachePreferences = app.cachePreferences
+        val feedPreferences = app.feedPreferences
         val sessionStorage = app.sessionStorage
         val captchaManager = app.captchaManager
         val weiboHttpClient = app.weiboHttpClient
@@ -75,6 +76,7 @@ class MainActivity : ComponentActivity() {
                             OjoHomeScreen(
                                 session = state.session,
                                 feedRepository = feedRepository,
+                                feedPreferences = feedPreferences,
                                 themeMode = themeMode,
                                 cacheConfig = cacheConfig,
                                 onSelectThemeMode = { mode ->

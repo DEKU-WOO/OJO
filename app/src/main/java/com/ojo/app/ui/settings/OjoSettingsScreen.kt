@@ -39,6 +39,7 @@ import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
@@ -78,6 +79,7 @@ import com.ojo.app.data.cache.CacheStatsSnapshot
 import com.ojo.app.data.cache.MediaDiskCacheLimit
 import com.ojo.app.data.cache.OjoCacheManager
 import com.ojo.app.data.cache.TimelineMaxCount
+import com.ojo.app.data.feed.FeedRepository
 import com.ojo.app.data.preferences.ThemeMode
 import com.ojo.app.diagnostics.CrashReportInfo
 import com.ojo.app.diagnostics.LogLevel
@@ -90,6 +92,7 @@ private enum class SettingsPage(
 ) {
     MAIN("设置", "settings/main"),
     APPEARANCE("外观与主题", "settings/appearance"),
+    FEED_GROUPS("关注分组管理", "settings/feed_groups"),
     BACKUP("备份与恢复", "settings/backup"),
     DEVELOPER("开发者选项", "settings/developer"),
 }
@@ -99,6 +102,7 @@ private enum class SettingsPage(
  */
 @Composable
 fun OjoSettingsScreen(
+    feedRepository: FeedRepository,
     themeMode: ThemeMode,
     cacheConfig: CacheConfig,
     onSelectThemeMode: (ThemeMode) -> Unit,
@@ -170,6 +174,14 @@ fun OjoSettingsScreen(
                     SettingsAppearancePage(
                         themeMode = themeMode,
                         onSelectThemeMode = onSelectThemeMode,
+                        onShowHint = showHint,
+                        onBack = handleBack,
+                    )
+                }
+
+                SettingsPage.FEED_GROUPS -> {
+                    FeedGroupManageScreen(
+                        feedRepository = feedRepository,
                         onShowHint = showHint,
                         onBack = handleBack,
                     )
@@ -249,6 +261,13 @@ private fun SettingsMainPage(
             title = "外观与主题",
             subtitle = "深浅色模式、梦幻紫双色板说明",
             onClick = { onOpenPage(SettingsPage.APPEARANCE) },
+        )
+
+        SettingsCategoryRow(
+            icon = Icons.Outlined.Tune,
+            title = "关注分组管理",
+            subtitle = "自定义主页显示的关注分组与顺序",
+            onClick = { onOpenPage(SettingsPage.FEED_GROUPS) },
         )
 
         SettingsCategoryRow(

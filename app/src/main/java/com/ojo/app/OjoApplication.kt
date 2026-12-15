@@ -13,6 +13,7 @@ import com.ojo.app.data.feed.LongTextPreloader
 import com.ojo.app.data.network.CaptchaManager
 import com.ojo.app.data.network.PostChangeBus
 import com.ojo.app.data.network.WeiboHttpClient
+import com.ojo.app.data.preferences.FeedPreferencesRepository
 import com.ojo.app.data.preferences.ThemePreferencesRepository
 import com.ojo.app.data.session.SessionStorage
 import com.ojo.app.diagnostics.OjoAppLogger
@@ -28,6 +29,9 @@ class OjoApplication : Application(), ImageLoaderFactory {
         private set
 
     lateinit var cachePreferences: CachePreferencesRepository
+        private set
+
+    lateinit var feedPreferences: FeedPreferencesRepository
         private set
 
     lateinit var sessionStorage: SessionStorage
@@ -60,6 +64,7 @@ class OjoApplication : Application(), ImageLoaderFactory {
 
         themePreferences = ThemePreferencesRepository(this)
         cachePreferences = CachePreferencesRepository(this)
+        feedPreferences = FeedPreferencesRepository(this)
 
         sessionStorage = SessionStorage(this)
         captchaManager = CaptchaManager()

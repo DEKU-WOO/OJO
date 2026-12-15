@@ -11,6 +11,9 @@ data class FeedGroupEntity(
     val containerId: String = "",
     val sortOrder: Int = 0,
     val isDefault: Boolean = false,
+    val isCustom: Boolean = false,
+    val isVisible: Boolean = true,
+    val userCustomized: Boolean = false,
     val updatedAtMillis: Long = System.currentTimeMillis(),
 ) {
     companion object {
@@ -20,6 +23,9 @@ data class FeedGroupEntity(
             containerId = "",
             sortOrder = 0,
             isDefault = true,
+            isCustom = false,
+            isVisible = true,
+            userCustomized = false,
             updatedAtMillis = System.currentTimeMillis(),
         )
     }
