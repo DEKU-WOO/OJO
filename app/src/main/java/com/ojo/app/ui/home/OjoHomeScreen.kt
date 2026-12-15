@@ -25,8 +25,8 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.windowInsetsTopHeight
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -72,8 +72,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -144,31 +144,25 @@ fun OjoHomeScreen(
     var bottomBarHeightPx by remember { mutableFloatStateOf(0f) }
 
     // Shared real-time frosted glass style for both top header and bottom navigation bar
+    // Explicitly locks backgroundColor = background & noiseFactor = 0f to eliminate edge flicker
+    val backgroundColor = MaterialTheme.colorScheme.background
     val surfaceColor = MaterialTheme.colorScheme.surface
-    val barHazeStyle = remember(surfaceColor) {
+    val barHazeStyle = remember(backgroundColor, surfaceColor) {
         HazeStyle(
-            backgroundColor = surfaceColor,
+            backgroundColor = backgroundColor,
             tint = HazeTint(surfaceColor.copy(alpha = 0.72f)),
             blurRadius = 22.dp,
             noiseFactor = 0f,
         )
     }
 
-    // Persistent top status bar progressive blur + soft vertical fade (zero solid forehead)
-    val statusBarHazeStyle = remember(surfaceColor) {
+    // Persistent top status bar progressive blur (smoothly decays to 0 over 24.dp with no hard seam)
+    val statusBarHazeStyle = remember(backgroundColor) {
         HazeStyle(
-            backgroundColor = Color.Transparent,
-            tint = HazeTint(Color.Transparent),
-            blurRadius = 20.dp,
+            backgroundColor = backgroundColor,
+            blurRadius = 18.dp,
+            tint = HazeTint(backgroundColor.copy(alpha = 0.68f)),
             noiseFactor = 0f,
-        )
-    }
-    val statusBarFadeBrush = remember(surfaceColor) {
-        Brush.verticalGradient(
-            colors = listOf(
-                surfaceColor.copy(alpha = 0.85f),
-                Color.Transparent,
-            ),
         )
     }
 
@@ -225,7 +219,7 @@ fun OjoHomeScreen(
     val statusBarTopDp = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val headerHeightDp = with(density) { headerHeightPx.toDp() }
     val bottomBarHeightDp = with(density) { bottomBarHeightPx.toDp() }
-    val feedTopPadding = if (headerHeightPx > 0f) headerHeightDp else statusBarTopDp + 104.dp
+    val feedTopPadding = statusBarTopDp + if (headerHeightPx > 0f) headerHeightDp else 104.dp
     val feedBottomPadding = if (bottomBarHeightPx > 0f) bottomBarHeightDp + 12.dp else 88.dp
 
     Box(modifier = Modifier.fillMaxSize()) {
@@ -262,10 +256,11 @@ fun OjoHomeScreen(
                         .padding(innerPadding)
                         .nestedScroll(feedChromeScrollConnection),
                 ) {
-                    // Full-bleed Haze source content passing cleanly behind both status/top bar and bottom bar
+                    // Full-bleed Haze source content with opaque canvas background to prevent edge alpha jitter
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
+                            .background(backgroundColor)
                             .hazeSource(state = hazeState),
                     ) {
                         when (HomeNavTab.entries[selectedTabIndex]) {
@@ -339,112 +334,116 @@ fun OjoHomeScreen(
                         }
                     }
 
-                    // Unified frosted-glass top header (status bar spacer + CenterAligned OJO + FeedGroupBar + divider)
-                    // Translates completely off-screen on upward scroll leaving zero solid forehead
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .align(Alignment.TopCenter)
-                            .onSizeChanged { size ->
-                                val nextHeight = size.height.toFloat()
-                                headerHeightPx = nextHeight
-                                headerOffsetPx = headerOffsetPx.coerceIn(-nextHeight, 0f)
-                            }
-                            .graphicsLayer {
-                                translationY = headerOffsetPx
-                            }
-                            .hazeEffect(
-                                state = hazeState,
-                                style = barHazeStyle,
-                            ),
-                    ) {
-                        Spacer(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .windowInsetsTopHeight(WindowInsets.statusBars),
-                        )
-
-                        CenterAlignedTopAppBar(
-                            windowInsets = WindowInsets(0, 0, 0, 0),
-                            title = {
-                                val currentTab = HomeNavTab.entries[selectedTabIndex]
-                                Text(
-                                    text = when (currentTab) {
-                                        HomeNavTab.FEED -> "OJO"
-                                        HomeNavTab.DISCOVER -> "发现"
-                                        HomeNavTab.MESSAGES -> "消息"
-                                    },
-                                    style = MaterialTheme.typography.titleLarge,
-                                    fontWeight = if (currentTab == HomeNavTab.FEED) {
-                                        FontWeight.Bold
-                                    } else {
-                                        FontWeight.SemiBold
-                                    },
-                                    letterSpacing = if (currentTab == HomeNavTab.FEED) 1.sp else 0.sp,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                )
-                            },
-                            navigationIcon = {
-                                IconButton(
-                                    onClick = { scope.launch { drawerState.open() } },
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(30.dp)
-                                            .clip(CircleShape)
-                                            .background(MaterialTheme.colorScheme.primaryContainer),
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        Text(
-                                            text = "眼",
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                            fontWeight = FontWeight.Bold,
-                                        )
-                                    }
-                                }
-                            },
-                            colors = TopAppBarDefaults.centerAlignedTopAppBarColors(
-                                containerColor = Color.Transparent,
-                                scrolledContainerColor = Color.Transparent,
-                            ),
-                        )
-
-                        if (HomeNavTab.entries[selectedTabIndex] == HomeNavTab.FEED) {
-                            FeedGroupBar(
-                                groups = MockWeiboData.feedGroups,
-                                selectedGroup = selectedGroup,
-                                onSelectGroup = { group ->
-                                    selectedGroup = group
-                                    headerOffsetPx = 0f
-                                    bottomBarVisible = true
-                                    scope.launch { listState.scrollToItem(0) }
-                                },
-                            )
-                        }
-
-                        HorizontalDivider(
-                            thickness = 0.5.dp,
-                            color = MaterialTheme.colorScheme.outlineVariant,
-                        )
-                    }
-
-                    // Persistent progressive status bar blur scrim (statusBars + 12.dp fade transition)
+                    // Rigid collapsible top header strictly clipped below the status bar bottom edge
+                    // Translates upward and fades smoothly without ever overlapping status bar time/cutout
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(statusBarTopDp + 12.dp)
                             .align(Alignment.TopCenter)
-                            .hazeEffect(
-                                state = hazeState,
-                                style = statusBarHazeStyle,
-                            ) {
+                            .statusBarsPadding()
+                            .clipToBounds(),
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .onSizeChanged { size ->
+                                    val nextHeight = size.height.toFloat()
+                                    headerHeightPx = nextHeight
+                                    headerOffsetPx = headerOffsetPx.coerceIn(-nextHeight, 0f)
+                                }
+                                .graphicsLayer {
+                                    translationY = headerOffsetPx
+                                    val collapseProgress = if (headerHeightPx > 0f) {
+                                        (-headerOffsetPx / headerHeightPx).coerceIn(0f, 1f)
+                                    } else {
+                                        0f
+                                    }
+                                    alpha = (1f - collapseProgress).coerceIn(0f, 1f)
+                                }
+                                .hazeEffect(
+                                    state = hazeState,
+                                    style = barHazeStyle,
+                                ),
+                        ) {
+                            CenterAlignedTopAppBar(
+                                windowInsets = WindowInsets(0, 0, 0, 0),
+                                title = {
+                                    val currentTab = HomeNavTab.entries[selectedTabIndex]
+                                    Text(
+                                        text = when (currentTab) {
+                                            HomeNavTab.FEED -> "OJO"
+                                            HomeNavTab.DISCOVER -> "发现"
+                                            HomeNavTab.MESSAGES -> "消息"
+                                        },
+                                        style = MaterialTheme.typography.titleLarge,
+                                        fontWeight = if (currentTab == HomeNavTab.FEED) {
+                                            FontWeight.Bold
+                                        } else {
+                                            FontWeight.SemiBold
+                                        },
+                                        letterSpacing = if (currentTab == HomeNavTab.FEED) 1.sp else 0.sp,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                    )
+                                },
+                                navigationIcon = {
+                                    IconButton(
+                                        onClick = { scope.launch { drawerState.open() } },
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(30.dp)
+                                                .clip(CircleShape)
+                                                .background(MaterialTheme.colorScheme.primaryContainer),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Text(
+                                                text = "眼",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                fontWeight = FontWeight.Bold,
+                                            )
+                                        }
+                                    }
+                                },
+                                colors = TopAppBarDefaults.centerAlignedTopAppBarColors(
+                                    containerColor = Color.Transparent,
+                                    scrolledContainerColor = Color.Transparent,
+                                ),
+                            )
+
+                            if (HomeNavTab.entries[selectedTabIndex] == HomeNavTab.FEED) {
+                                FeedGroupBar(
+                                    groups = MockWeiboData.feedGroups,
+                                    selectedGroup = selectedGroup,
+                                    onSelectGroup = { group ->
+                                        selectedGroup = group
+                                        headerOffsetPx = 0f
+                                        bottomBarVisible = true
+                                        scope.launch { listState.scrollToItem(0) }
+                                    },
+                                )
+                            }
+
+                            HorizontalDivider(
+                                thickness = 0.5.dp,
+                                color = MaterialTheme.colorScheme.outlineVariant,
+                            )
+                        }
+                    }
+
+                    // Persistent progressive status bar blur overlay (statusBars + 24.dp smooth decay to 0)
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(statusBarTopDp + 24.dp)
+                            .align(Alignment.TopCenter)
+                            .hazeEffect(state = hazeState) {
+                                style = statusBarHazeStyle
                                 progressive = HazeProgressive.verticalGradient(
                                     startIntensity = 1f,
                                     endIntensity = 0f,
                                 )
-                            }
-                            .background(statusBarFadeBrush),
+                            },
                     )
 
                     // Unified frosted-glass bottom navigation bar matching the top bar material
