@@ -37,6 +37,7 @@ import androidx.compose.material.icons.outlined.CloudSync
 import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
+import androidx.compose.material.icons.outlined.HelpOutline
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Tune
@@ -81,6 +82,9 @@ import com.ojo.app.data.cache.OjoCacheManager
 import com.ojo.app.data.cache.TimelineMaxCount
 import com.ojo.app.data.feed.FeedRepository
 import com.ojo.app.data.preferences.ThemeMode
+import com.ojo.app.data.update.AppUpdateManager
+import com.ojo.app.data.update.UpdateConfig
+import com.ojo.app.data.update.UpdateMirrorOption
 import com.ojo.app.diagnostics.CrashReportInfo
 import com.ojo.app.diagnostics.LogLevel
 import com.ojo.app.diagnostics.OjoAppLogger
@@ -95,6 +99,7 @@ private enum class SettingsPage(
     FEED_GROUPS("关注分组管理", "settings/feed_groups"),
     BACKUP("备份与恢复", "settings/backup"),
     DEVELOPER("开发者选项", "settings/developer"),
+    ABOUT("帮助与关于", "settings/about"),
 }
 
 /**
@@ -105,10 +110,16 @@ fun OjoSettingsScreen(
     feedRepository: FeedRepository,
     themeMode: ThemeMode,
     cacheConfig: CacheConfig,
+    updateConfig: UpdateConfig,
+    updateManager: AppUpdateManager,
     onSelectThemeMode: (ThemeMode) -> Unit,
     onSelectAutoCleanDays: (AutoCleanDays) -> Unit,
     onSelectTimelineMaxCount: (TimelineMaxCount) -> Unit,
     onSelectMediaDiskCacheLimit: (MediaDiskCacheLimit) -> Unit,
+    onSetAutoCheckUpdate: (Boolean) -> Unit,
+    onSetUseMirror: (Boolean) -> Unit,
+    onSetSelectedMirror: (UpdateMirrorOption) -> Unit,
+    onSetCustomMirrorPrefix: (String) -> Unit,
     onBack: () -> Unit,
 ) {
     var currentPage by rememberSaveable { mutableStateOf(SettingsPage.MAIN) }
@@ -204,6 +215,19 @@ fun OjoSettingsScreen(
                         onBack = handleBack,
                     )
                 }
+
+                SettingsPage.ABOUT -> {
+                    AboutAndHelpScreen(
+                        updateConfig = updateConfig,
+                        updateManager = updateManager,
+                        onSetAutoCheckUpdate = onSetAutoCheckUpdate,
+                        onSetUseMirror = onSetUseMirror,
+                        onSetSelectedMirror = onSetSelectedMirror,
+                        onSetCustomMirrorPrefix = onSetCustomMirrorPrefix,
+                        onShowHint = showHint,
+                        onBack = handleBack,
+                    )
+                }
             }
         }
     }
@@ -282,6 +306,13 @@ private fun SettingsMainPage(
             title = "开发者选项",
             subtitle = "缓存策略与统计、运行与崩溃日志排障",
             onClick = { onOpenPage(SettingsPage.DEVELOPER) },
+        )
+
+        SettingsCategoryRow(
+            icon = Icons.Outlined.HelpOutline,
+            title = "帮助与关于",
+            subtitle = "检查更新、镜像源加速、更新日志与默认打开链接",
+            onClick = { onOpenPage(SettingsPage.ABOUT) },
         )
     }
 }

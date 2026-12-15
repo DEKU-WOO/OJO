@@ -106,7 +106,12 @@ import com.ojo.app.data.feed.FeedRepository
 import com.ojo.app.data.preferences.FeedPreferencesRepository
 import com.ojo.app.data.preferences.ThemeMode
 import com.ojo.app.data.session.WeiboSession
+import com.ojo.app.data.update.AppUpdateManager
+import com.ojo.app.data.update.ReleaseInfo
+import com.ojo.app.data.update.UpdateConfig
+import com.ojo.app.data.update.UpdateMirrorOption
 import com.ojo.app.diagnostics.OjoAppLogger
+import com.ojo.app.ui.components.AppUpdateDialog
 import com.ojo.app.ui.components.FeedGapItem
 import com.ojo.app.ui.components.FeedPostItem
 import com.ojo.app.ui.components.OjoDrawerContent
@@ -143,10 +148,16 @@ fun OjoHomeScreen(
     feedPreferences: FeedPreferencesRepository,
     themeMode: ThemeMode,
     cacheConfig: CacheConfig,
+    updateConfig: UpdateConfig,
+    updateManager: AppUpdateManager,
     onSelectThemeMode: (ThemeMode) -> Unit,
     onSelectAutoCleanDays: (AutoCleanDays) -> Unit,
     onSelectTimelineMaxCount: (TimelineMaxCount) -> Unit,
     onSelectMediaDiskCacheLimit: (MediaDiskCacheLimit) -> Unit,
+    onSetAutoCheckUpdate: (Boolean) -> Unit,
+    onSetUseMirror: (Boolean) -> Unit,
+    onSetSelectedMirror: (UpdateMirrorOption) -> Unit,
+    onSetCustomMirrorPrefix: (String) -> Unit,
     onSignOutSafely: () -> Unit,
 ) {
     val drawerState = rememberOjoParallaxDrawerState()
@@ -170,6 +181,8 @@ fun OjoHomeScreen(
     var moreSheetPost by remember { mutableStateOf<PostEntity?>(null) }
     var showKeywordBlockDialog by remember { mutableStateOf(false) }
     var keywordBlockInput by remember { mutableStateOf("") }
+    var startupUpdateRelease by remember { mutableStateOf<ReleaseInfo?>(null) }
+    var startupUpdateChecked by rememberSaveable { mutableStateOf(false) }
 
     val listState = rememberLazyListState()
     val groupListState = rememberLazyListState()
@@ -222,6 +235,23 @@ fun OjoHomeScreen(
     LaunchedEffect(session.userProfile.uid) {
         runCatching { feedRepository.syncFeedGroups() }
             .onFailure { t -> OjoAppLogger.w("Feed", "同步关注分组失败: ${t.message}") }
+    }
+
+    // Silent update check 2500ms after entering Home so first-screen network is never contended
+    LaunchedEffect(Unit) {
+        if (startupUpdateChecked) return@LaunchedEffect
+        delay(2_500L)
+        startupUpdateChecked = true
+        if (!updateConfig.autoCheckUpdate) return@LaunchedEffect
+        updateManager.checkLatestRelease(updateConfig)
+            .onSuccess { check ->
+                if (check.hasNewVersion) {
+                    startupUpdateRelease = check.latestRelease
+                }
+            }
+            .onFailure { t ->
+                OjoAppLogger.d("Update", "启动静默检查更新未命中: ${t.message}")
+            }
     }
 
     LaunchedEffect(showSettings, selectedTabIndex) {
@@ -784,10 +814,16 @@ fun OjoHomeScreen(
                 feedRepository = feedRepository,
                 themeMode = themeMode,
                 cacheConfig = cacheConfig,
+                updateConfig = updateConfig,
+                updateManager = updateManager,
                 onSelectThemeMode = onSelectThemeMode,
                 onSelectAutoCleanDays = onSelectAutoCleanDays,
                 onSelectTimelineMaxCount = onSelectTimelineMaxCount,
                 onSelectMediaDiskCacheLimit = onSelectMediaDiskCacheLimit,
+                onSetAutoCheckUpdate = onSetAutoCheckUpdate,
+                onSetUseMirror = onSetUseMirror,
+                onSetSelectedMirror = onSetSelectedMirror,
+                onSetCustomMirrorPrefix = onSetCustomMirrorPrefix,
                 onBack = { showSettings = false },
             )
         }
@@ -902,6 +938,16 @@ fun OjoHomeScreen(
                     Text("取消")
                 }
             },
+        )
+    }
+
+    val autoDetectedRelease = startupUpdateRelease
+    if (autoDetectedRelease != null) {
+        AppUpdateDialog(
+            release = autoDetectedRelease,
+            updateConfig = updateConfig,
+            updateManager = updateManager,
+            onDismiss = { startupUpdateRelease = null },
         )
     }
 }

@@ -16,6 +16,8 @@ import com.ojo.app.data.network.WeiboHttpClient
 import com.ojo.app.data.preferences.FeedPreferencesRepository
 import com.ojo.app.data.preferences.ThemePreferencesRepository
 import com.ojo.app.data.session.SessionStorage
+import com.ojo.app.data.update.AppUpdateManager
+import com.ojo.app.data.update.UpdatePreferencesRepository
 import com.ojo.app.diagnostics.OjoAppLogger
 import com.ojo.app.diagnostics.OjoCrashHandler
 import kotlinx.coroutines.CoroutineScope
@@ -32,6 +34,12 @@ class OjoApplication : Application(), ImageLoaderFactory {
         private set
 
     lateinit var feedPreferences: FeedPreferencesRepository
+        private set
+
+    lateinit var updatePreferences: UpdatePreferencesRepository
+        private set
+
+    lateinit var appUpdateManager: AppUpdateManager
         private set
 
     lateinit var sessionStorage: SessionStorage
@@ -65,6 +73,8 @@ class OjoApplication : Application(), ImageLoaderFactory {
         themePreferences = ThemePreferencesRepository(this)
         cachePreferences = CachePreferencesRepository(this)
         feedPreferences = FeedPreferencesRepository(this)
+        updatePreferences = UpdatePreferencesRepository(this)
+        appUpdateManager = AppUpdateManager()
 
         sessionStorage = SessionStorage(this)
         captchaManager = CaptchaManager()

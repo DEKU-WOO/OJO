@@ -30,7 +30,7 @@
 ### 4. 开发、版本命名与云端构建工作流
 
 * **本地 CLI 编码 + GitHub Actions 无 JDK 云端编译：** 在 Windows PowerShell 终端使用 Antigravity CLI 在 `D:\Code\OJO` 按 `AGENTS.md` 约束单线程迭代开发，严禁本地执行 Gradle/JDK 编译；推送至 GitHub 后由 Actions 云端编译出 APK 并通过非阻塞 `gh run` 轮询验证与自愈，下载至小米澎湃OS 真机完成 120Hz 实测回归。
-* **`vx.y.z-raaa` 动态版本号与无痛覆盖安装：** 仓库根目录维护 `version.properties`（`MAJOR`、`PHASE`、`PHASE_RUN_OFFSET`），Gradle 结合 `GITHUB_RUN_NUMBER` 动态计算 `versionCode = runNumber` 与 `versionName = v{MAJOR}.{PHASE}.{z}-r{aaa}`，并将输出 APK 自动命名为 `OJO-${versionName}-debug.apk`；工程内置固定自用签名密钥库 `keystore/ojo-debug.jks` 绑定至 `debug` / `release` 构建，彻底解决云端临时 Runner 每次随机签名导致真机无法直接覆盖安装的问题。
+* **`vx.y.z-raaa` 动态版本号、GitHub Releases 自动发布与无痛覆盖安装：** 仓库根目录维护 `version.properties`（`MAJOR`、`PHASE`、`PHASE_RUN_OFFSET`），Gradle 结合 `GITHUB_RUN_NUMBER` 动态计算 `versionCode = runNumber` 与 `versionName = v{MAJOR}.{PHASE}.{z}-r{aaa}`，并将输出 APK 自动命名为 `OJO-${versionName}-debug.apk`；工程内置固定自用签名密钥库 `keystore/ojo-debug.jks` 绑定至 `debug` / `release` 构建，彻底解决云端临时 Runner 每次随机签名导致真机无法直接覆盖安装的问题。CI 绿勾后自动创建对应版本号的 GitHub Release（附带最近 Commit 更新日志与 APK 附件，同时保留 `OJO-debug-apk` Artifact），客户端内置国内镜像加速更新引擎（`GHFast` / `GH-Proxy` / `GHProxy-Net` / 自定义源，故障自动回退直连），支持冷启动静默检测与 `FileProvider` 直拉系统安装器无缝覆盖升级。
 
 ---
 
@@ -64,7 +64,7 @@
 * **Read You 正文呼吸感：** 无厚重卡片外框，左右外边距 `20.dp`，头像与内容间距 `14.dp`，条目上下内边距各 `16.dp`；正文 `14.5.sp` / 行高 `22.sp` / 字间距 `0.4.sp`，昵称与时间 `13.sp`；转发原博使用 `surfaceContainerLow` 配合 `12.dp` 圆角无描边填充；砍掉冗余的翻译状态行；卡片右上角在 Phase 4 接入 AI 助手前保持干净留空。
 * **全屏边缘容器动态对齐物理 R 角：** 通过通用工具 `rememberDisplayCornerRadius()` 在 Android 12+（API 31+）动态读取设备物理屏幕圆角半径（空值或低版本兜底 `40.dp`），统一应用于所有贴合屏幕边缘的全屏宽/全屏高容器（推向右侧的主界面卡片边缘、所有全屏宽度 `ModalBottomSheet` 顶部左右两角），替代 MD3 默认 `16.dp` / `28.dp` 小圆角。
 * **Piko 版 X 沉浸滚动与居中极简顶栏（轻量半透明紫调）：** 开启 `enableEdgeToEdge()` 透明状态栏，主页 `LazyColumn` 全屏铺底，通过 `contentPadding` 避让上下栏初始高度；主页顶栏采用居中布局（56.dp 固定高度，正中显示 `OJO`，左侧头像按钮唤起侧边栏，不设右上角搜索图标，搜索统一收口至底部「发现」Tab）；**上下两栏统一采用无边线 `surface.copy(alpha = 0.96f)` 半透明紫调表面**，不引入高开销实时模糊，保证 120Hz 满帧且全程零闪烁；**整个顶部栏（`statusBarsPadding()` + 56.dp 居中 `OJO` 行 + 横向分组切换栏）作为唯一刚性整体，仅通过 `graphicsLayer { translationY }` 随信息流 1:1 整体上推与同步归位**，杜绝多段式错位；底部导航栏采用 `16.dp` 方向累计阈值 + `180ms` 平滑 `graphicsLayer { translationY }` 显隐；屏幕最顶部（`y = 0` 起，高度精准贴合 `WindowInsets.statusBars`）常驻纯 `Brush.verticalGradient` 柔和渐变遮罩（`0.0f` 为 `background.copy(alpha = 0.92f)`、`0.35f` 为 `background.copy(alpha = 0.68f)`、`0.70f` 为 `background.copy(alpha = 0.36f)`、`1.0f` 为 `Color.Transparent`），顶栏推走后下边缘精准止于状态栏底边不压内容、无实心额头与硬切线；上滑（`dy < 0`）零拦截直达 `LazyColumn` 实现第一像素 1:1 跟手滚动。
-* **双层视差推拉侧边栏与 Read You 一二级设置菜单：** 替代默认覆盖式抽屉，在主页非横向滚动画廊区域右滑或点击左上角头像时，主界面整体向右平移至屏幕约 `82%～84%` 处（右侧保留 `16%～18%` 暴露区，带动态屏幕 R 角裁切与轻阴影，点击或左滑关闭）；底层侧边菜单栏固定铺底，随展开进度从 `95%` 平滑放大至 `100%` 并伴随轻微透明渐显；侧边栏精简为顶部个人资料头 + 核心导航项 + 左右对称内缩 `24.dp` 分割线 + 左下角固定「设置」入口与右下角底部对齐的版本号（`BuildConfig.VERSION_NAME`）；点击「设置」进入 Read You 宽松呼吸感一二级设置菜单（大号标题 `30.sp` + 宽间距图标/主副标题无右侧箭头），一级菜单收敛为 **「外观与主题」「备份与恢复」「开发者选项」** 三大分类，支持系统侧滑与返回键逐级回退。
+* **双层视差推拉侧边栏与 Read You 一二级设置菜单：** 替代默认覆盖式抽屉，在主页非横向滚动画廊区域右滑或点击左上角头像时，主界面整体向右平移至屏幕约 `82%～84%` 处（右侧保留 `16%～18%` 暴露区，带动态屏幕 R 角裁切与轻阴影，点击或左滑关闭）；底层侧边菜单栏固定铺底，随展开进度从 `95%` 平滑放大至 `100%` 并伴随轻微透明渐显；侧边栏精简为顶部个人资料头 + 核心导航项 + 左右对称内缩 `24.dp` 分割线 + 左下角固定「设置」入口与右下角底部对齐的版本号（`BuildConfig.VERSION_NAME`）；点击「设置」进入 Read You 宽松呼吸感一二级设置菜单（大号标题 `30.sp` + 宽间距图标/主副标题无右侧箭头），一级菜单收敛为 **「外观与主题」「关注分组管理」「备份与恢复」「开发者选项」「帮助与关于」** 五大分类（其中「帮助与关于」集成应用内镜像源更新与系统「默认打开微博链接」直达入口），支持系统侧滑与返回键逐级回退。
 
 ### 4. 流体物理动效规范
 

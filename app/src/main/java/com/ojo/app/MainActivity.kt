@@ -16,6 +16,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.ojo.app.data.cache.CacheConfig
 import com.ojo.app.data.preferences.ThemeMode
 import com.ojo.app.data.session.AuthState
+import com.ojo.app.data.update.UpdateConfig
 import com.ojo.app.diagnostics.OjoAppLogger
 import com.ojo.app.ui.components.CaptchaDialog
 import com.ojo.app.ui.home.OjoHomeScreen
@@ -34,6 +35,8 @@ class MainActivity : ComponentActivity() {
         val themePreferences = app.themePreferences
         val cachePreferences = app.cachePreferences
         val feedPreferences = app.feedPreferences
+        val updatePreferences = app.updatePreferences
+        val appUpdateManager = app.appUpdateManager
         val sessionStorage = app.sessionStorage
         val captchaManager = app.captchaManager
         val weiboHttpClient = app.weiboHttpClient
@@ -45,6 +48,9 @@ class MainActivity : ComponentActivity() {
             )
             val cacheConfig by cachePreferences.cacheConfig.collectAsStateWithLifecycle(
                 initialValue = CacheConfig(),
+            )
+            val updateConfig by updatePreferences.updateConfig.collectAsStateWithLifecycle(
+                initialValue = UpdateConfig(),
             )
             val authState by sessionStorage.authState.collectAsStateWithLifecycle()
             val currentSession by sessionStorage.currentSession.collectAsStateWithLifecycle()
@@ -79,6 +85,8 @@ class MainActivity : ComponentActivity() {
                                 feedPreferences = feedPreferences,
                                 themeMode = themeMode,
                                 cacheConfig = cacheConfig,
+                                updateConfig = updateConfig,
+                                updateManager = appUpdateManager,
                                 onSelectThemeMode = { mode ->
                                     OjoAppLogger.i("Theme", "切换外观主题 -> ${mode.label}")
                                     scope.launch {
@@ -93,6 +101,18 @@ class MainActivity : ComponentActivity() {
                                 },
                                 onSelectMediaDiskCacheLimit = { limit ->
                                     scope.launch { cachePreferences.setMediaDiskCacheLimit(limit) }
+                                },
+                                onSetAutoCheckUpdate = { enabled ->
+                                    scope.launch { updatePreferences.setAutoCheckUpdate(enabled) }
+                                },
+                                onSetUseMirror = { enabled ->
+                                    scope.launch { updatePreferences.setUseMirror(enabled) }
+                                },
+                                onSetSelectedMirror = { mirror ->
+                                    scope.launch { updatePreferences.setSelectedMirror(mirror) }
+                                },
+                                onSetCustomMirrorPrefix = { prefix ->
+                                    scope.launch { updatePreferences.setCustomMirrorPrefix(prefix) }
                                 },
                                 onSignOutSafely = {
                                     scope.launch {
