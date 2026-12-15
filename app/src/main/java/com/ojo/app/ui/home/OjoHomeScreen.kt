@@ -1,8 +1,13 @@
 package com.ojo.app.ui.home
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -12,12 +17,17 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsTopHeight
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -25,30 +35,32 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Block
+import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Explore
+import androidx.compose.material.icons.outlined.FilterAlt
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Notifications
-import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
-import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.CenterAlignedTopAppBar
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
-import androidx.compose.material3.rememberDrawerState
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -68,12 +80,20 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.ojo.app.data.preferences.ThemeMode
 import com.ojo.app.ui.components.FeedPostItem
 import com.ojo.app.ui.components.OjoDrawerContent
+import com.ojo.app.ui.components.OjoModalBottomSheet
+import com.ojo.app.ui.components.OjoParallaxDrawerLayout
+import com.ojo.app.ui.components.rememberOjoParallaxDrawerState
 import com.ojo.app.ui.mock.MockWeiboData
+import com.ojo.app.ui.mock.MockWeiboPost
+import com.ojo.app.ui.settings.OjoSettingsScreen
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 private enum class HomeNavTab(
@@ -92,27 +112,48 @@ fun OjoHomeScreen(
     themeMode: ThemeMode,
     onSelectThemeMode: (ThemeMode) -> Unit,
 ) {
-    val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
+    val drawerState = rememberOjoParallaxDrawerState()
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
+    val density = LocalDensity.current
 
+    var showSettings by rememberSaveable { mutableStateOf(false) }
     var selectedTabIndex by rememberSaveable { mutableIntStateOf(0) }
     var selectedGroup by rememberSaveable { mutableStateOf(MockWeiboData.feedGroups.first()) }
+    var isRefreshing by remember { mutableStateOf(false) }
+    var moreSheetPost by remember { mutableStateOf<MockWeiboPost?>(null) }
 
-    val scrollBehavior = TopAppBarDefaults.enterAlwaysScrollBehavior()
     val listState = rememberLazyListState()
+    val pullToRefreshState = rememberPullToRefreshState()
 
-    // Bottom navigation hide-on-scroll state (Piko X style via NestedScrollConnection)
+    // Unified collapsible top header (CenterAlignedTopAppBar + FeedGroupBar + divider)
+    var headerHeightPx by remember { mutableFloatStateOf(0f) }
+    var headerOffsetPx by remember { mutableFloatStateOf(0f) }
+
+    // Bottom navigation hide-on-scroll state
     var bottomBarVisible by remember { mutableStateOf(true) }
     var bottomBarHeightPx by remember { mutableFloatStateOf(0f) }
 
-    val bottomBarScrollConnection = remember {
+    // Zero-interception NestedScrollConnection:
+    // onPreScroll is intentionally untouched so upward scrolling (dy < 0) goes straight to LazyColumn
+    // from pixel 1 with zero touchSlop swallowing; header & bottom bar track actual consumed scroll 1:1.
+    val feedChromeScrollConnection = remember {
         object : NestedScrollConnection {
-            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
-                if (available.y < -6f && bottomBarVisible) {
-                    bottomBarVisible = false
-                } else if (available.y > 6f && !bottomBarVisible) {
-                    bottomBarVisible = true
+            override fun onPostScroll(
+                consumed: Offset,
+                available: Offset,
+                source: NestedScrollSource,
+            ): Offset {
+                val dy = consumed.y
+                if (dy != 0f) {
+                    if (headerHeightPx > 0f) {
+                        headerOffsetPx = (headerOffsetPx + dy).coerceIn(-headerHeightPx, 0f)
+                    }
+                    if (dy < -4f && bottomBarVisible) {
+                        bottomBarVisible = false
+                    } else if (dy > 4f && !bottomBarVisible) {
+                        bottomBarVisible = true
+                    }
                 }
                 return Offset.Zero
             }
@@ -143,162 +184,321 @@ fun OjoHomeScreen(
         }
     }
 
-    ModalNavigationDrawer(
-        drawerState = drawerState,
-        drawerContent = {
-            OjoDrawerContent(
-                currentThemeMode = themeMode,
-                onSelectThemeMode = onSelectThemeMode,
-                onMenuClick = { msg ->
-                    scope.launch { drawerState.close() }
-                    showHint(msg)
-                },
-            )
-        },
-    ) {
-        Scaffold(
-            modifier = Modifier
-                .fillMaxSize()
-                .nestedScroll(scrollBehavior.nestedScrollConnection)
-                .nestedScroll(bottomBarScrollConnection),
-            containerColor = MaterialTheme.colorScheme.background,
-            contentWindowInsets = WindowInsets(0, 0, 0, 0),
-            snackbarHost = {
-                SnackbarHost(
-                    hostState = snackbarHostState,
-                    modifier = Modifier.navigationBarsPadding(),
+    val statusBarTopDp = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val headerHeightDp = with(density) { headerHeightPx.toDp() }
+    val feedTopPadding = statusBarTopDp + if (headerHeightPx > 0f) headerHeightDp else 104.dp
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        OjoParallaxDrawerLayout(
+            drawerState = drawerState,
+            gesturesEnabled = !showSettings,
+            drawerContent = {
+                OjoDrawerContent(
+                    onMenuClick = { msg ->
+                        scope.launch { drawerState.close() }
+                        showHint(msg)
+                    },
+                    onSettingsClick = {
+                        showSettings = true
+                        scope.launch { drawerState.close() }
+                    },
                 )
             },
-            topBar = {
-                Column(
+        ) {
+            Scaffold(
+                modifier = Modifier.fillMaxSize(),
+                containerColor = MaterialTheme.colorScheme.background,
+                contentWindowInsets = WindowInsets(0, 0, 0, 0),
+                snackbarHost = {
+                    SnackbarHost(
+                        hostState = snackbarHostState,
+                        modifier = Modifier.navigationBarsPadding(),
+                    )
+                },
+            ) { innerPadding ->
+                Box(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .background(MaterialTheme.colorScheme.surface),
+                        .fillMaxSize()
+                        .padding(innerPadding)
+                        .nestedScroll(feedChromeScrollConnection),
                 ) {
-                    TopAppBar(
-                        title = {
-                            Text(
-                                text = when (HomeNavTab.entries[selectedTabIndex]) {
-                                    HomeNavTab.FEED -> "大眼仔"
-                                    HomeNavTab.DISCOVER -> "发现"
-                                    HomeNavTab.MESSAGES -> "消息"
+                    when (HomeNavTab.entries[selectedTabIndex]) {
+                        HomeNavTab.FEED -> {
+                            PullToRefreshBox(
+                                isRefreshing = isRefreshing,
+                                onRefresh = {
+                                    if (!isRefreshing) {
+                                        isRefreshing = true
+                                        scope.launch {
+                                            delay(900L)
+                                            isRefreshing = false
+                                            showHint("原地锚定刷新 · Phase 1 接入真实关注流")
+                                        }
+                                    }
                                 },
-                                style = MaterialTheme.typography.titleLarge,
-                                color = MaterialTheme.colorScheme.onSurface,
-                            )
-                        },
-                        navigationIcon = {
-                            IconButton(
-                                onClick = { scope.launch { drawerState.open() } },
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(30.dp)
-                                        .clip(CircleShape)
-                                        .background(MaterialTheme.colorScheme.primaryContainer),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Text(
-                                        text = "眼",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                        fontWeight = FontWeight.Bold,
+                                state = pullToRefreshState,
+                                modifier = Modifier.fillMaxSize(),
+                                indicator = {
+                                    PullToRefreshDefaults.Indicator(
+                                        state = pullToRefreshState,
+                                        isRefreshing = isRefreshing,
+                                        modifier = Modifier
+                                            .align(Alignment.TopCenter)
+                                            .padding(top = feedTopPadding),
+                                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                        color = MaterialTheme.colorScheme.primary,
                                     )
+                                },
+                            ) {
+                                LazyColumn(
+                                    state = listState,
+                                    modifier = Modifier.fillMaxSize(),
+                                    contentPadding = PaddingValues(
+                                        top = feedTopPadding,
+                                        bottom = 88.dp,
+                                    ),
+                                ) {
+                                    items(
+                                        items = filteredPosts,
+                                        key = { it.id },
+                                    ) { post ->
+                                        FeedPostItem(
+                                            post = post,
+                                            onPostClick = { showHint("微博正文详情页 · Phase 2 接入") },
+                                            onActionClick = showHint,
+                                            onMoreClick = { moreSheetPost = post },
+                                        )
+                                    }
                                 }
                             }
-                        },
-                        actions = {
-                            IconButton(onClick = { showHint("原生搜索 · Phase 3 接入") }) {
-                                Icon(
-                                    imageVector = Icons.Outlined.Search,
-                                    contentDescription = "搜索",
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                        },
-                        colors = TopAppBarDefaults.topAppBarColors(
-                            containerColor = MaterialTheme.colorScheme.surface,
-                            scrolledContainerColor = MaterialTheme.colorScheme.surface,
-                        ),
-                        scrollBehavior = scrollBehavior,
-                    )
+                        }
 
-                    if (HomeNavTab.entries[selectedTabIndex] == HomeNavTab.FEED) {
-                        FeedGroupBar(
-                            groups = MockWeiboData.feedGroups,
-                            selectedGroup = selectedGroup,
-                            onSelectGroup = { group ->
-                                selectedGroup = group
-                                bottomBarVisible = true
-                                scope.launch { listState.scrollToItem(0) }
+                        HomeNavTab.DISCOVER -> {
+                            PlaceholderTabContent(
+                                title = "热搜发现与原生搜索",
+                                subtitle = "搜索入口统一收口于此；Phase 3 接入总榜/分榜纯文字高密度排行与搜索过滤。",
+                                topPadding = feedTopPadding,
+                            )
+                        }
+
+                        HomeNavTab.MESSAGES -> {
+                            PlaceholderTabContent(
+                                title = "个人消息中心",
+                                subtitle = "Phase 3 按「评论 → 赞 → 私信 → @我」优先级接入运行期轻轮询。",
+                                topPadding = feedTopPadding,
+                            )
+                        }
+                    }
+
+                    // Unified collapsible top header (CenterAligned OJO bar + FeedGroupBar + divider)
+                    // Slides out completely beneath the status bar on upward scroll, returns immediately on downward scroll
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .align(Alignment.TopCenter)
+                            .statusBarsPadding()
+                            .graphicsLayer {
+                                translationY = headerOffsetPx
+                            }
+                            .onSizeChanged { size ->
+                                val nextHeight = size.height.toFloat()
+                                headerHeightPx = nextHeight
+                                headerOffsetPx = headerOffsetPx.coerceIn(-nextHeight, 0f)
+                            }
+                            .background(MaterialTheme.colorScheme.surface),
+                    ) {
+                        CenterAlignedTopAppBar(
+                            windowInsets = WindowInsets(0, 0, 0, 0),
+                            title = {
+                                val currentTab = HomeNavTab.entries[selectedTabIndex]
+                                Text(
+                                    text = when (currentTab) {
+                                        HomeNavTab.FEED -> "OJO"
+                                        HomeNavTab.DISCOVER -> "发现"
+                                        HomeNavTab.MESSAGES -> "消息"
+                                    },
+                                    style = MaterialTheme.typography.titleLarge,
+                                    fontWeight = if (currentTab == HomeNavTab.FEED) {
+                                        FontWeight.Bold
+                                    } else {
+                                        FontWeight.SemiBold
+                                    },
+                                    letterSpacing = if (currentTab == HomeNavTab.FEED) 1.sp else 0.sp,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
                             },
+                            navigationIcon = {
+                                IconButton(
+                                    onClick = { scope.launch { drawerState.open() } },
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(30.dp)
+                                            .clip(CircleShape)
+                                            .background(MaterialTheme.colorScheme.primaryContainer),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text(
+                                            text = "眼",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                            fontWeight = FontWeight.Bold,
+                                        )
+                                    }
+                                }
+                            },
+                            colors = TopAppBarDefaults.centerAlignedTopAppBarColors(
+                                containerColor = MaterialTheme.colorScheme.surface,
+                                scrolledContainerColor = MaterialTheme.colorScheme.surface,
+                            ),
+                        )
+
+                        if (HomeNavTab.entries[selectedTabIndex] == HomeNavTab.FEED) {
+                            FeedGroupBar(
+                                groups = MockWeiboData.feedGroups,
+                                selectedGroup = selectedGroup,
+                                onSelectGroup = { group ->
+                                    selectedGroup = group
+                                    headerOffsetPx = 0f
+                                    bottomBarVisible = true
+                                    scope.launch { listState.scrollToItem(0) }
+                                },
+                            )
+                        }
+
+                        HorizontalDivider(
+                            thickness = 0.5.dp,
+                            color = MaterialTheme.colorScheme.outlineVariant,
                         )
                     }
 
-                    HorizontalDivider(
-                        thickness = 0.5.dp,
-                        color = MaterialTheme.colorScheme.outlineVariant,
+                    // Solid status bar backdrop so collapsed top header hides cleanly behind the status bar
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .windowInsetsTopHeight(WindowInsets.statusBars)
+                            .align(Alignment.TopCenter)
+                            .background(MaterialTheme.colorScheme.surface),
+                    )
+
+                    // Floating-style edge-to-edge bottom bar that hides cleanly on upward scroll
+                    OjoBottomNavigationBar(
+                        selectedTabIndex = selectedTabIndex,
+                        onSelectTab = { index ->
+                            selectedTabIndex = index
+                            headerOffsetPx = 0f
+                            bottomBarVisible = true
+                        },
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .onSizeChanged { size ->
+                                bottomBarHeightPx = size.height.toFloat()
+                            }
+                            .graphicsLayer {
+                                translationY = bottomBarTranslationY
+                            },
                     )
                 }
-            },
-        ) { innerPadding ->
-            Box(
+            }
+        }
+
+        // Standalone Settings secondary page overlaid cleanly while preserving feed scroll state
+        AnimatedVisibility(
+            visible = showSettings,
+            enter = slideInHorizontally(initialOffsetX = { it / 3 }) + fadeIn(),
+            exit = slideOutHorizontally(targetOffsetX = { it / 3 }) + fadeOut(),
+        ) {
+            OjoSettingsScreen(
+                themeMode = themeMode,
+                onSelectThemeMode = onSelectThemeMode,
+                onBack = { showSettings = false },
+            )
+        }
+    }
+
+    // Hardware-corner-aligned ModalBottomSheet for post overflow actions
+    val activePost = moreSheetPost
+    if (activePost != null) {
+        OjoModalBottomSheet(
+            onDismissRequest = { moreSheetPost = null },
+        ) {
+            Column(
                 modifier = Modifier
-                    .fillMaxSize()
-                    .padding(innerPadding),
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(bottom = 16.dp),
             ) {
-                when (HomeNavTab.entries[selectedTabIndex]) {
-                    HomeNavTab.FEED -> {
-                        LazyColumn(
-                            state = listState,
-                            modifier = Modifier.fillMaxSize(),
-                            contentPadding = PaddingValues(bottom = 88.dp),
-                        ) {
-                            items(
-                                items = filteredPosts,
-                                key = { it.id },
-                            ) { post ->
-                                FeedPostItem(
-                                    post = post,
-                                    onPostClick = { showHint("微博正文详情页 · Phase 2 接入") },
-                                    onActionClick = showHint,
-                                )
-                            }
-                        }
-                    }
-
-                    HomeNavTab.DISCOVER -> {
-                        PlaceholderTabContent(
-                            title = "热搜发现与话题",
-                            subtitle = "Phase 3 接入总榜/分榜纯文字高密度排行与原生搜索过滤。",
-                        )
-                    }
-
-                    HomeNavTab.MESSAGES -> {
-                        PlaceholderTabContent(
-                            title = "个人消息中心",
-                            subtitle = "Phase 3 按「评论 → 赞 → 私信 → @我」优先级接入运行期轻轮询。",
-                        )
-                    }
-                }
-
-                // Floating-style edge-to-edge bottom bar that hides cleanly on upward scroll
-                OjoBottomNavigationBar(
-                    selectedTabIndex = selectedTabIndex,
-                    onSelectTab = { index ->
-                        selectedTabIndex = index
-                        bottomBarVisible = true
+                Text(
+                    text = activePost.authorName,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.padding(horizontal = 24.dp, vertical = 6.dp),
+                )
+                SheetActionRow(
+                    icon = Icons.Outlined.Download,
+                    title = "保存全部原图",
+                    subtitle = "导出至 Download/OJO/Images",
+                    onClick = {
+                        moreSheetPost = null
+                        showHint("保存全部原图 · Phase 2 接入")
                     },
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .onSizeChanged { size ->
-                            bottomBarHeightPx = size.height.toFloat()
-                        }
-                        .graphicsLayer {
-                            translationY = bottomBarTranslationY
-                        },
+                )
+                SheetActionRow(
+                    icon = Icons.Outlined.Block,
+                    title = "屏蔽博主 @${activePost.authorName}",
+                    subtitle = "加入本地用户黑名单，立即从关注流隐藏",
+                    onClick = {
+                        moreSheetPost = null
+                        showHint("本地屏蔽博主 · Phase 1 接入")
+                    },
+                )
+                SheetActionRow(
+                    icon = Icons.Outlined.FilterAlt,
+                    title = "添加关键词屏蔽",
+                    subtitle = "在入库与渲染前前置降噪过滤",
+                    onClick = {
+                        moreSheetPost = null
+                        showHint("关键词屏蔽词库 · Phase 1 接入")
+                    },
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun SheetActionRow(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 24.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = title,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(22.dp),
+        )
+        Spacer(modifier = Modifier.width(16.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            Spacer(modifier = Modifier.height(2.dp))
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
     }
 }
@@ -430,11 +630,12 @@ private fun OjoBottomNavigationBar(
 private fun PlaceholderTabContent(
     title: String,
     subtitle: String,
+    topPadding: androidx.compose.ui.unit.Dp,
 ) {
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = 32.dp),
+            .padding(top = topPadding, start = 32.dp, end = 32.dp, bottom = 88.dp),
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {

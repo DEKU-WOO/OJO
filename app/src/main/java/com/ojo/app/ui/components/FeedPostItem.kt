@@ -67,6 +67,7 @@ fun FeedPostItem(
     post: MockWeiboPost,
     onPostClick: () -> Unit,
     onActionClick: (String) -> Unit,
+    onMoreClick: () -> Unit = { onActionClick("更多操作（屏蔽 / 保存全部原图）") },
     modifier: Modifier = Modifier,
 ) {
     val accentColor = MaterialTheme.colorScheme.primary
@@ -106,7 +107,7 @@ fun FeedPostItem(
             Spacer(modifier = Modifier.width(14.dp))
 
             Column(modifier = Modifier.weight(1f)) {
-                // Author line
+                // Author line (top-right intentionally kept clean until Phase 4 AI assistant)
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -229,7 +230,7 @@ fun FeedPostItem(
             Box(
                 modifier = Modifier
                     .clip(CircleShape)
-                    .clickable { onActionClick("更多操作（屏蔽 / 保存全部原图）") }
+                    .clickable(onClick = onMoreClick)
                     .padding(6.dp),
                 contentAlignment = Alignment.Center,
             ) {

@@ -1,13 +1,21 @@
 package com.ojo.app.ui.components
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -24,44 +32,281 @@ import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.FilterAlt
 import androidx.compose.material.icons.outlined.PersonOutline
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalDrawerSheet
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.input.pointer.util.VelocityTracker
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import com.ojo.app.data.preferences.ThemeMode
+import kotlinx.coroutines.launch
+import kotlin.math.abs
+
+private const val DRAWER_OPEN_WIDTH_FRACTION = 0.83f
+private const val DRAWER_MIN_SCALE = 0.95f
+
+@Stable
+class OjoParallaxDrawerState(initialProgress: Float = 0f) {
+    private val progressAnimatable = Animatable(initialProgress.coerceIn(0f, 1f))
+
+    val progress: Float
+        get() = progressAnimatable.value
+
+    val isOpen: Boolean
+        get() = progress > 0.01f
+
+    suspend fun open() {
+        progressAnimatable.animateTo(
+            targetValue = 1f,
+            animationSpec = spring(
+                dampingRatio = Spring.DampingRatioNoBouncy,
+                stiffness = Spring.StiffnessMediumLow,
+            ),
+        )
+    }
+
+    suspend fun close() {
+        progressAnimatable.animateTo(
+            targetValue = 0f,
+            animationSpec = spring(
+                dampingRatio = Spring.DampingRatioNoBouncy,
+                stiffness = Spring.StiffnessMediumLow,
+            ),
+        )
+    }
+
+    suspend fun snapTo(target: Float) {
+        progressAnimatable.snapTo(target.coerceIn(0f, 1f))
+    }
+
+    suspend fun settle(velocityX: Float) {
+        when {
+            velocityX > 420f -> open()
+            velocityX < -420f -> close()
+            progress >= 0.35f -> open()
+            else -> close()
+        }
+    }
+}
+
+@Composable
+fun rememberOjoParallaxDrawerState(): OjoParallaxDrawerState = remember {
+    OjoParallaxDrawerState(0f)
+}
 
 /**
- * Minimal X drawer architecture + Read You spacious two-line settings entries (no trailing arrows).
+ * Dual-layer parallax push drawer:
+ * - Bottom layer: fixed full-screen menu that smoothly scales from 95% -> 100% with gentle alpha reveal.
+ * - Top layer: main screen translates horizontally to ~83% width, leaving ~17% exposed edge on the right
+ *   with hardware-aligned dynamic display corner radius and subtle elevation shadow.
+ * - Gesture routing: operates on Main pass after child horizontal scrollables (LazyRow galleries),
+ *   and immediately yields on any vertical scroll intent so upward feed scrolling has zero touchSlop delay.
+ */
+@Composable
+fun OjoParallaxDrawerLayout(
+    drawerState: OjoParallaxDrawerState,
+    gesturesEnabled: Boolean = true,
+    drawerContent: @Composable () -> Unit,
+    content: @Composable () -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    val density = LocalDensity.current
+    val displayCornerRadius = rememberDisplayCornerRadius()
+    val cornerShape = remember(displayCornerRadius) {
+        RoundedCornerShape(displayCornerRadius)
+    }
+    val maxShadowPx = remember(density) { with(density) { 18.dp.toPx() } }
+
+    var containerWidthPx by remember { mutableFloatStateOf(0f) }
+    val maxOffsetPx = containerWidthPx * DRAWER_OPEN_WIDTH_FRACTION
+
+    BackHandler(enabled = drawerState.isOpen) {
+        scope.launch { drawerState.close() }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.surfaceContainerLow)
+            .onSizeChanged { size ->
+                containerWidthPx = size.width.toFloat()
+            }
+            .pointerInput(gesturesEnabled, maxOffsetPx) {
+                if (!gesturesEnabled) return@pointerInput
+                val touchSlop = viewConfiguration.touchSlop
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    val pointerId = down.id
+                    val wasOpen = drawerState.progress > 0.5f
+                    var totalDx = 0f
+                    var totalDy = 0f
+                    var draggingDrawer = false
+                    var startProgress = drawerState.progress
+                    val velocityTracker = VelocityTracker()
+                    velocityTracker.addPosition(down.uptimeMillis, down.position)
+
+                    while (true) {
+                        val event = awaitPointerEvent(PointerEventPass.Main)
+                        val change = event.changes.firstOrNull { it.id == pointerId } ?: break
+
+                        if (!change.pressed) {
+                            if (draggingDrawer) {
+                                val velocityX = velocityTracker.calculateVelocity().x
+                                scope.launch { drawerState.settle(velocityX) }
+                            }
+                            break
+                        }
+
+                        if (!draggingDrawer && change.isConsumed) {
+                            // Yield immediately to child scrollables (e.g., horizontal media LazyRow or feed LazyColumn)
+                            break
+                        }
+
+                        val delta = change.positionChange()
+                        if (!draggingDrawer) {
+                            totalDx += delta.x
+                            totalDy += delta.y
+
+                            // Immediately abandon on vertical intent so upward/downward feed scroll has zero delay
+                            if (abs(totalDy) > touchSlop * 0.55f && abs(totalDy) >= abs(totalDx)) {
+                                break
+                            }
+
+                            val shouldStartOpenDrag = !wasOpen &&
+                                totalDx > touchSlop &&
+                                totalDx > abs(totalDy) * 1.35f
+                            val shouldStartCloseDrag = wasOpen &&
+                                totalDx < -touchSlop &&
+                                abs(totalDx) > abs(totalDy) * 1.2f
+
+                            if (shouldStartOpenDrag || shouldStartCloseDrag) {
+                                draggingDrawer = true
+                                startProgress = drawerState.progress
+                                change.consume()
+                                velocityTracker.addPosition(change.uptimeMillis, change.position)
+                                if (maxOffsetPx > 0f) {
+                                    val effectiveDx = if (totalDx > 0f) totalDx - touchSlop else totalDx + touchSlop
+                                    val nextProgress = (startProgress + effectiveDx / maxOffsetPx).coerceIn(0f, 1f)
+                                    scope.launch { drawerState.snapTo(nextProgress) }
+                                }
+                            }
+                        } else {
+                            change.consume()
+                            velocityTracker.addPosition(change.uptimeMillis, change.position)
+                            if (maxOffsetPx > 0f && delta.x != 0f) {
+                                val nextProgress = (drawerState.progress + delta.x / maxOffsetPx).coerceIn(0f, 1f)
+                                scope.launch { drawerState.snapTo(nextProgress) }
+                            }
+                        }
+                    }
+                }
+            },
+    ) {
+        val progress = drawerState.progress
+        val drawerEndPadding = remember(containerWidthPx, density) {
+            if (containerWidthPx > 0f) {
+                with(density) { (containerWidthPx * (1f - DRAWER_OPEN_WIDTH_FRACTION)).toDp() }
+            } else {
+                64.dp
+            }
+        }
+
+        // Bottom fixed drawer layer with 95% -> 100% scale & gentle alpha reveal
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    val p = drawerState.progress
+                    val scale = DRAWER_MIN_SCALE + (1f - DRAWER_MIN_SCALE) * p
+                    scaleX = scale
+                    scaleY = scale
+                    transformOrigin = TransformOrigin.Center
+                    alpha = if (p <= 0.001f) 0f else (0.55f + 0.45f * p)
+                }
+                .padding(end = drawerEndPadding),
+        ) {
+            drawerContent()
+        }
+
+        // Top main screen layer translated right with dynamic display corner radius & soft shadow
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    val p = drawerState.progress
+                    translationX = maxOffsetPx * p
+                    if (p > 0.001f) {
+                        shape = cornerShape
+                        clip = true
+                        shadowElevation = maxShadowPx * p
+                    } else {
+                        clip = false
+                        shadowElevation = 0f
+                    }
+                },
+        ) {
+            content()
+
+            // Exposed right-edge scrim: intercepts clicks to smoothly close drawer
+            if (progress > 0.01f) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black.copy(alpha = 0.08f * progress))
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = { scope.launch { drawerState.close() } },
+                        ),
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Minimal X-style drawer menu:
+ * Top profile summary -> Primary navigation items -> Bottom divider -> Fixed bottom-left Settings button.
  */
 @Composable
 fun OjoDrawerContent(
-    currentThemeMode: ThemeMode,
-    onSelectThemeMode: (ThemeMode) -> Unit,
     onMenuClick: (String) -> Unit,
+    onSettingsClick: () -> Unit,
 ) {
-    ModalDrawerSheet(
-        modifier = Modifier.width(316.dp),
-        drawerContainerColor = MaterialTheme.colorScheme.surface,
-        drawerContentColor = MaterialTheme.colorScheme.onSurface,
+    Column(
+        modifier = Modifier
+            .fillMaxHeight()
+            .fillMaxWidth()
+            .statusBarsPadding()
+            .navigationBarsPadding(),
     ) {
         Column(
             modifier = Modifier
-                .fillMaxHeight()
+                .weight(1f)
                 .verticalScroll(rememberScrollState())
-                .statusBarsPadding()
-                .navigationBarsPadding()
-                .padding(vertical = 16.dp),
+                .padding(top = 16.dp, bottom = 12.dp),
         ) {
-            // Top profile header (X-style compact summary)
+            // Top profile header
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -112,7 +357,7 @@ fun OjoDrawerContent(
             )
             Spacer(modifier = Modifier.height(8.dp))
 
-            // Primary navigation entries
+            // Core navigation entries
             DrawerPrimaryItem(
                 icon = Icons.Outlined.PersonOutline,
                 title = "个人主页",
@@ -133,92 +378,40 @@ fun OjoDrawerContent(
                 title = "屏蔽词与降噪",
                 onClick = { onMenuClick("本地屏蔽词库 · Phase 1 接入") },
             )
+        }
 
-            Spacer(modifier = Modifier.height(12.dp))
-            HorizontalDivider(
-                thickness = 0.5.dp,
-                color = MaterialTheme.colorScheme.outlineVariant,
-            )
-            Spacer(modifier = Modifier.height(16.dp))
+        // Bottom thin divider + fixed bottom-left Settings entry
+        HorizontalDivider(
+            thickness = 0.5.dp,
+            color = MaterialTheme.colorScheme.outlineVariant,
+        )
 
-            // Read You style spacious settings section (two-line, no trailing arrows)
-            Text(
-                text = "外观与偏好",
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.padding(horizontal = 24.dp, vertical = 4.dp),
-            )
-
-            Spacer(modifier = Modifier.height(8.dp))
-
-            // 3-mode purple theme selector persisted to DataStore
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             Row(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 24.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    .clip(RoundedCornerShape(14.dp))
+                    .clickable(onClick = onSettingsClick)
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                ThemeMode.entries.forEach { mode ->
-                    val selected = mode == currentThemeMode
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = if (selected) {
-                            MaterialTheme.colorScheme.primaryContainer
-                        } else {
-                            MaterialTheme.colorScheme.surfaceContainerLow
-                        },
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(12.dp))
-                            .clickable { onSelectThemeMode(mode) },
-                    ) {
-                        Box(
-                            modifier = Modifier.padding(vertical = 10.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                text = when (mode) {
-                                    ThemeMode.SYSTEM -> "随系统"
-                                    ThemeMode.LIGHT -> "浅色"
-                                    ThemeMode.DARK -> "深色"
-                                },
-                                style = MaterialTheme.typography.labelLarge,
-                                color = if (selected) {
-                                    MaterialTheme.colorScheme.onPrimaryContainer
-                                } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                },
-                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                            )
-                        }
-                    }
-                }
+                Icon(
+                    imageVector = Icons.Outlined.Settings,
+                    contentDescription = "设置",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(21.dp),
+                )
+                Spacer(modifier = Modifier.width(10.dp))
+                Text(
+                    text = "设置",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
             }
-
-            ReadYouSettingItem(
-                title = "当前配色方案",
-                subtitle = "${currentThemeMode.label} · ${currentThemeMode.subtitle}",
-                onClick = {
-                    val next = when (currentThemeMode) {
-                        ThemeMode.SYSTEM -> ThemeMode.LIGHT
-                        ThemeMode.LIGHT -> ThemeMode.DARK
-                        ThemeMode.DARK -> ThemeMode.SYSTEM
-                    }
-                    onSelectThemeMode(next)
-                },
-            )
-
-            ReadYouSettingItem(
-                title = "动态取色已锁定关闭",
-                subtitle = "固定紫调双色板与水墨桌面图标，不随壁纸变色",
-                onClick = { onMenuClick("OJO 全局锁定紫调主题，已禁用 Dynamic Color") },
-            )
-
-            ReadYouSettingItem(
-                title = "备份与缓存管理",
-                subtitle = "本地 SAF JSON / WebDAV 同步与双 500MB 媒体缓存",
-                onClick = { onMenuClick("备份与存储清理 · Phase 3 接入") },
-            )
         }
     }
 }
@@ -264,32 +457,6 @@ private fun DrawerPrimaryItem(
             text = title,
             style = MaterialTheme.typography.titleSmall,
             color = MaterialTheme.colorScheme.onSurface,
-        )
-    }
-}
-
-@Composable
-private fun ReadYouSettingItem(
-    title: String,
-    subtitle: String,
-    onClick: () -> Unit,
-) {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick)
-            .padding(horizontal = 24.dp, vertical = 14.dp),
-    ) {
-        Text(
-            text = title,
-            style = MaterialTheme.typography.titleSmall,
-            color = MaterialTheme.colorScheme.onSurface,
-        )
-        Spacer(modifier = Modifier.height(3.dp))
-        Text(
-            text = subtitle,
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
 }
