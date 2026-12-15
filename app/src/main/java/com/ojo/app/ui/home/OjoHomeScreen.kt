@@ -1,9 +1,9 @@
 package com.ojo.app.ui.home
 
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
@@ -71,13 +71,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.BlendMode
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
@@ -100,6 +95,7 @@ import com.ojo.app.ui.components.rememberOjoParallaxDrawerState
 import com.ojo.app.ui.mock.MockWeiboData
 import com.ojo.app.ui.mock.MockWeiboPost
 import com.ojo.app.ui.settings.OjoSettingsScreen
+import dev.chrisbanes.haze.HazeProgressive
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.HazeStyle
 import dev.chrisbanes.haze.HazeTint
@@ -160,37 +156,27 @@ fun OjoHomeScreen(
         )
     }
 
-    // Persistent top status bar blur layer without solid backgroundColor,
-    // faded smoothly to 0% alpha over 28.dp via offscreen DstIn mask + soft vertical tint gradient
-    val statusBarHazeStyle = remember {
+    // Persistent top status bar native Haze progressive blur (smoothly decays from 1f -> 0f over statusBars + 18.dp)
+    val statusBarHazeStyle = remember(backgroundColor) {
         HazeStyle(
-            backgroundColor = Color.Transparent,
-            tint = HazeTint(Color.Transparent),
-            blurRadius = 18.dp,
+            backgroundColor = backgroundColor,
+            blurRadius = 22.dp,
+            tint = HazeTint(backgroundColor.copy(alpha = 0.78f)),
             noiseFactor = 0f,
         )
     }
-    val statusBarMaskBrush = remember {
-        Brush.verticalGradient(
-            0.0f to Color.Black,
-            0.65f to Color.Black,
-            1.0f to Color.Transparent,
-        )
-    }
-    val statusBarTintBrush = remember(backgroundColor) {
-        Brush.verticalGradient(
-            colors = listOf(
-                backgroundColor.copy(alpha = 0.88f),
-                Color.Transparent,
-            ),
-        )
-    }
+
+    val bottomBarTriggerThresholdPx = remember(density) { with(density) { 16.dp.toPx() } }
 
     // Zero-interception NestedScrollConnection:
     // onPreScroll is intentionally untouched so upward scrolling (dy < 0) goes straight to LazyColumn
-    // from pixel 1 with zero touchSlop swallowing; header & bottom bar track actual consumed scroll 1:1.
-    val feedChromeScrollConnection = remember {
+    // from pixel 1 with zero touchSlop swallowing.
+    // Top header tracks consumed.y 1:1; bottom bar uses a 16.dp directional accumulation threshold
+    // to prevent high-frequency sub-pixel Haze resampling flicker.
+    val feedChromeScrollConnection = remember(bottomBarTriggerThresholdPx) {
         object : NestedScrollConnection {
+            private var accumulatedDy = 0f
+
             override fun onPostScroll(
                 consumed: Offset,
                 available: Offset,
@@ -201,10 +187,19 @@ fun OjoHomeScreen(
                     if (headerHeightPx > 0f) {
                         headerOffsetPx = (headerOffsetPx + dy).coerceIn(-headerHeightPx, 0f)
                     }
-                    if (dy < -4f && bottomBarVisible) {
+
+                    if ((dy > 0f && accumulatedDy < 0f) || (dy < 0f && accumulatedDy > 0f)) {
+                        accumulatedDy = dy
+                    } else {
+                        accumulatedDy += dy
+                    }
+
+                    if (accumulatedDy <= -bottomBarTriggerThresholdPx && bottomBarVisible) {
                         bottomBarVisible = false
-                    } else if (dy > 4f && !bottomBarVisible) {
+                        accumulatedDy = 0f
+                    } else if (accumulatedDy >= bottomBarTriggerThresholdPx && !bottomBarVisible) {
                         bottomBarVisible = true
+                        accumulatedDy = 0f
                     }
                 }
                 return Offset.Zero
@@ -214,9 +209,9 @@ fun OjoHomeScreen(
 
     val bottomBarTranslationY by animateFloatAsState(
         targetValue = if (bottomBarVisible) 0f else bottomBarHeightPx,
-        animationSpec = spring(
-            dampingRatio = Spring.DampingRatioNoBouncy,
-            stiffness = Spring.StiffnessMediumLow,
+        animationSpec = tween(
+            durationMillis = 180,
+            easing = FastOutSlowInEasing,
         ),
         label = "bottomBarTranslationY",
     )
@@ -239,7 +234,7 @@ fun OjoHomeScreen(
     val statusBarTopDp = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val headerHeightDp = with(density) { headerHeightPx.toDp() }
     val bottomBarHeightDp = with(density) { bottomBarHeightPx.toDp() }
-    val feedTopPadding = statusBarTopDp + if (headerHeightPx > 0f) headerHeightDp else 104.dp
+    val feedTopPadding = if (headerHeightPx > 0f) headerHeightDp else statusBarTopDp + 104.dp
     val feedBottomPadding = if (bottomBarHeightPx > 0f) bottomBarHeightDp + 12.dp else 88.dp
 
     Box(modifier = Modifier.fillMaxSize()) {
@@ -354,31 +349,38 @@ fun OjoHomeScreen(
                         }
                     }
 
-                    // Single rigid collapsible top header strictly clipped below the status bar bottom edge.
-                    // Uses layout-level Modifier.offset (before hazeEffect) so Haze sampling coordinates stay
-                    // 100% locked to visual bounds with zero flicker, and both rows move as one indivisible unit.
-                    Box(
+                    // Single rigid collapsible top header starting from screen top (y = 0) with no mid-screen clip blade.
+                    // Slides smoothly off the top edge via layout-level Modifier.offset while foreground content
+                    // fades out early (1f - collapseProgress * 1.8f) before ever touching status bar icons/cutout.
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .align(Alignment.TopCenter)
-                            .statusBarsPadding()
-                            .clipToBounds(),
+                            .onSizeChanged { size ->
+                                val nextHeight = size.height.toFloat()
+                                headerHeightPx = nextHeight
+                                headerOffsetPx = headerOffsetPx.coerceIn(-nextHeight, 0f)
+                            }
+                            .offset {
+                                IntOffset(0, headerOffsetPx.roundToInt())
+                            }
+                            .hazeEffect(
+                                state = hazeState,
+                                style = barHazeStyle,
+                            ),
                     ) {
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .onSizeChanged { size ->
-                                    val nextHeight = size.height.toFloat()
-                                    headerHeightPx = nextHeight
-                                    headerOffsetPx = headerOffsetPx.coerceIn(-nextHeight, 0f)
-                                }
-                                .offset {
-                                    IntOffset(0, headerOffsetPx.roundToInt())
-                                }
-                                .hazeEffect(
-                                    state = hazeState,
-                                    style = barHazeStyle,
-                                ),
+                                .statusBarsPadding()
+                                .graphicsLayer {
+                                    val collapseProgress = if (headerHeightPx > 0f) {
+                                        (-headerOffsetPx / headerHeightPx).coerceIn(0f, 1f)
+                                    } else {
+                                        0f
+                                    }
+                                    alpha = (1f - collapseProgress * 1.8f).coerceIn(0f, 1f)
+                                },
                         ) {
                             // Fixed-height centered OJO bar (56.dp) with zero internal color/height animation
                             Box(
@@ -446,27 +448,19 @@ fun OjoHomeScreen(
                         }
                     }
 
-                    // Persistent top status bar blur overlay (statusBars + 28.dp) with offscreen DstIn alpha fade
+                    // Persistent top status bar native Haze progressive blur (statusBars + 18.dp)
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(statusBarTopDp + 28.dp)
+                            .height(statusBarTopDp + 18.dp)
                             .align(Alignment.TopCenter)
-                            .graphicsLayer {
-                                compositingStrategy = CompositingStrategy.Offscreen
-                            }
-                            .drawWithContent {
-                                drawContent()
-                                drawRect(
-                                    brush = statusBarMaskBrush,
-                                    blendMode = BlendMode.DstIn,
+                            .hazeEffect(state = hazeState) {
+                                style = statusBarHazeStyle
+                                progressive = HazeProgressive.verticalGradient(
+                                    startIntensity = 1f,
+                                    endIntensity = 0f,
                                 )
-                            }
-                            .hazeEffect(
-                                state = hazeState,
-                                style = statusBarHazeStyle,
-                            )
-                            .background(statusBarTintBrush),
+                            },
                     )
 
                     // Unified frosted-glass bottom navigation bar using layout-level Modifier.offset
