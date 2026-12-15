@@ -124,6 +124,7 @@ import com.ojo.app.ui.components.OjoDrawerContent
 import com.ojo.app.ui.components.OjoModalBottomSheet
 import com.ojo.app.ui.components.OjoParallaxDrawerLayout
 import com.ojo.app.ui.components.rememberOjoParallaxDrawerState
+import com.ojo.app.ui.interactions.MyInteractionsScreen
 import com.ojo.app.ui.settings.OjoSettingsScreen
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -183,6 +184,7 @@ fun OjoHomeScreen(
     val haptic = LocalHapticFeedback.current
 
     var showSettings by rememberSaveable { mutableStateOf(false) }
+    var activeInteractionsTab by rememberSaveable { mutableStateOf<Int?>(null) }
     var selectedTabIndex by rememberSaveable { mutableIntStateOf(0) }
     var selectedGroupId by rememberSaveable { mutableStateOf(PostEntity.GROUP_ALL_FOLLOWING) }
     var initialGroupLoaded by remember { mutableStateOf(false) }
@@ -294,8 +296,8 @@ fun OjoHomeScreen(
             }
     }
 
-    LaunchedEffect(showSettings, selectedTabIndex) {
-        if (!showSettings) {
+    LaunchedEffect(showSettings, activeInteractionsTab, selectedTabIndex) {
+        if (!showSettings && activeInteractionsTab == null) {
             val tabRoute = when (HomeNavTab.entries[selectedTabIndex]) {
                 HomeNavTab.FEED -> "home/feed"
                 HomeNavTab.DISCOVER -> "home/discover"
@@ -732,13 +734,17 @@ fun OjoHomeScreen(
     Box(modifier = Modifier.fillMaxSize()) {
         OjoParallaxDrawerLayout(
             drawerState = drawerState,
-            gesturesEnabled = !showSettings,
+            gesturesEnabled = !showSettings && activeInteractionsTab == null,
             drawerContent = {
                 OjoDrawerContent(
                     userProfile = session.userProfile,
                     onMenuClick = { msg ->
                         scope.launch { drawerState.close() }
                         showHint(msg)
+                    },
+                    onOpenInteractions = { tabIndex ->
+                        activeInteractionsTab = tabIndex
+                        scope.launch { drawerState.close() }
                     },
                     onSettingsClick = {
                         showSettings = true
@@ -1126,6 +1132,20 @@ fun OjoHomeScreen(
                     )
                 }
             }
+        }
+
+        AnimatedVisibility(
+            visible = activeInteractionsTab != null,
+            enter = slideInHorizontally(initialOffsetX = { it / 3 }) + fadeIn(),
+            exit = slideOutHorizontally(targetOffsetX = { it / 3 }) + fadeOut(),
+        ) {
+            val initialTab = activeInteractionsTab ?: 0
+            MyInteractionsScreen(
+                initialTabIndex = initialTab,
+                userProfile = session.userProfile,
+                feedRepository = feedRepository,
+                onBack = { activeInteractionsTab = null },
+            )
         }
 
         AnimatedVisibility(

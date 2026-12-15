@@ -15,8 +15,10 @@ import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.longOrNull
 import okhttp3.FormBody
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 
@@ -193,6 +195,116 @@ class WeiboHttpClient(
                 }
             }
             .build()
+    }
+
+    suspend fun postDesktopJson(
+        pathOrUrl: String,
+        jsonBody: String,
+        referer: String = DESKTOP_ORIGIN_REFERER,
+        requireXsrf: Boolean = true,
+        allowCaptchaRetry: Boolean = true,
+    ): JsonElement {
+        var xsrfToken = if (requireXsrf) ensureDesktopXsrfToken(forceRefresh = false) else ""
+
+        suspend fun executeOnce(activeXsrf: String): JsonElement = executeWithRiskRetry(
+            domain = WeiboDomain.DESKTOP,
+            url = resolveDesktopUrl(pathOrUrl),
+            allowCaptchaRetry = allowCaptchaRetry,
+        ) {
+            val session = sessionStorage.getSessionSnapshot()
+            val rawCookies = session?.desktopCookies?.takeIf { it.isNotBlank() }
+                ?: session?.mobileCookies.orEmpty()
+            val normalized = SessionStorage.normalizeCookieHeader(rawCookies)
+            val effectiveXsrf = activeXsrf.ifBlank {
+                SessionStorage.extractCookieValue(normalized, "XSRF-TOKEN").orEmpty()
+            }
+            val cookieHeader = if (
+                effectiveXsrf.isNotBlank() &&
+                SessionStorage.extractCookieValue(normalized, "XSRF-TOKEN") == null
+            ) {
+                SessionStorage.mergeCookieHeaders(normalized, "XSRF-TOKEN=$effectiveXsrf")
+            } else {
+                normalized
+            }
+
+            Request.Builder()
+                .url(resolveDesktopUrl(pathOrUrl))
+                .post(jsonBody.toRequestBody(JSON_MEDIA_TYPE))
+                .header("User-Agent", DESKTOP_USER_AGENT)
+                .header("Accept", ACCEPT_JSON)
+                .header("Accept-Language", ACCEPT_LANGUAGE)
+                .header("Referer", referer)
+                .header("Origin", DESKTOP_ORIGIN)
+                .header("X-Requested-With", X_REQUESTED_WITH)
+                .apply {
+                    if (cookieHeader.isNotBlank()) {
+                        header("Cookie", cookieHeader)
+                    }
+                    if (effectiveXsrf.isNotBlank()) {
+                        header("X-XSRF-TOKEN", effectiveXsrf)
+                    }
+                }
+                .build()
+        }
+
+        val first = executeOnce(xsrfToken)
+        if (!requireXsrf) return first
+
+        val rootObj = first as? JsonObject
+        val ok = rootObj?.intField("ok")
+        val msg = rootObj?.strField("msg", "message").orEmpty()
+        val staleToken = ok == 0 && (
+            msg.contains("token", ignoreCase = true) ||
+                msg.contains("xsrf", ignoreCase = true) ||
+                msg.contains("验证") ||
+                msg.contains("非法") ||
+                msg.contains("过期")
+            )
+        if (staleToken) {
+            OjoAppLogger.w("HTTP", "桌面端 XSRF-TOKEN 可能失效 ($msg)，自动刷新后重试")
+            xsrfToken = ensureDesktopXsrfToken(forceRefresh = true)
+            return executeOnce(xsrfToken)
+        }
+        return first
+    }
+
+    suspend fun ensureDesktopXsrfToken(forceRefresh: Boolean = false): String = withContext(Dispatchers.IO) {
+        val current = sessionStorage.getSessionSnapshot()
+        val existingCookies = current?.desktopCookies?.takeIf { it.isNotBlank() }
+            ?: current?.mobileCookies.orEmpty()
+        if (!forceRefresh) {
+            val cached = SessionStorage.extractCookieValue(existingCookies, "XSRF-TOKEN")
+            if (!cached.isNullOrBlank()) return@withContext cached
+        }
+
+        // Warm up weibo.com session to harvest a fresh XSRF-TOKEN via Set-Cookie
+        runCatching {
+            val req = Request.Builder()
+                .url(DESKTOP_ORIGIN_REFERER)
+                .get()
+                .header("User-Agent", DESKTOP_USER_AGENT)
+                .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+                .header("Accept-Language", ACCEPT_LANGUAGE)
+                .apply {
+                    if (existingCookies.isNotBlank()) {
+                        header("Cookie", existingCookies)
+                    }
+                }
+                .build()
+            okHttpClient.newCall(req).execute().use { resp ->
+                val setCookies = resp.headers.values("Set-Cookie")
+                if (setCookies.isNotEmpty()) {
+                    harvestResponseCookies(WeiboDomain.DESKTOP, setCookies)
+                }
+            }
+        }.onFailure { t ->
+            OjoAppLogger.d("HTTP", "预热 weibo.com XSRF-TOKEN 失败: ${t.message}")
+        }
+
+        val refreshed = sessionStorage.getSessionSnapshot()?.desktopCookies.orEmpty()
+        SessionStorage.extractCookieValue(refreshed, "XSRF-TOKEN")
+            ?: SessionStorage.extractCookieValue(existingCookies, "XSRF-TOKEN")
+            ?: current?.xsrfToken.orEmpty()
     }
 
     /**
@@ -528,6 +640,7 @@ class WeiboHttpClient(
         const val ACCEPT_JSON = "application/json, text/plain, */*"
         const val ACCEPT_LANGUAGE = "zh-CN,zh;q=0.9,en;q=0.8"
         const val X_REQUESTED_WITH = "XMLHttpRequest"
+        private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
 
         const val MOBILE_USER_AGENT =
             "Mozilla/5.0 (Linux; Android 14; Pixel 7) AppleWebKit/537.36 " +

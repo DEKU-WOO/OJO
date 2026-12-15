@@ -30,6 +30,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Logout
 import androidx.compose.material.icons.outlined.BookmarkBorder
+import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.FilterAlt
 import androidx.compose.material.icons.outlined.PersonOutline
@@ -303,6 +304,7 @@ fun OjoParallaxDrawerLayout(
 fun OjoDrawerContent(
     userProfile: UserProfile,
     onMenuClick: (String) -> Unit,
+    onOpenInteractions: (initialTabIndex: Int) -> Unit,
     onSettingsClick: () -> Unit,
     onSignOutClick: () -> Unit,
 ) {
@@ -388,21 +390,26 @@ fun OjoDrawerContent(
             )
             Spacer(modifier = Modifier.height(8.dp))
 
-            // Core navigation entries
+            // Core navigation entries aligned strictly with card action bar order (Comment -> Like -> Favorite)
             DrawerPrimaryItem(
                 icon = Icons.Outlined.PersonOutline,
                 title = "个人主页",
                 onClick = { onMenuClick("个人主页 · Phase 2 接入") },
             )
             DrawerPrimaryItem(
-                icon = Icons.Outlined.BookmarkBorder,
-                title = "我的收藏",
-                onClick = { onMenuClick("我的收藏 · Phase 3 接入") },
+                icon = Icons.Outlined.ChatBubbleOutline,
+                title = "我的评论",
+                onClick = { onOpenInteractions(0) },
             )
             DrawerPrimaryItem(
                 icon = Icons.Outlined.FavoriteBorder,
-                title = "赞过的微博",
-                onClick = { onMenuClick("赞过的微博 · Phase 3 接入") },
+                title = "我的点赞",
+                onClick = { onOpenInteractions(1) },
+            )
+            DrawerPrimaryItem(
+                icon = Icons.Outlined.BookmarkBorder,
+                title = "我的收藏",
+                onClick = { onOpenInteractions(2) },
             )
             DrawerPrimaryItem(
                 icon = Icons.Outlined.FilterAlt,

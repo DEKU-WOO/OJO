@@ -34,6 +34,22 @@ data class ParsedLongText(
     val plain: String,
 )
 
+data class MyCommentItem(
+    val id: String,
+    val textPlain: String,
+    val createdAtMillis: Long,
+    val createdAtRaw: String,
+    val authorName: String,
+    val authorAvatarUrl: String,
+    val replyToUserName: String = "",
+    val statusId: String = "",
+    val statusMid: String = "",
+    val statusAuthorName: String = "",
+    val statusSummary: String = "",
+    val statusFirstImageUrl: String = "",
+    val statusWebUrl: String = "",
+)
+
 /**
  * Pure parser for Weibo mobile/desktop JSON payloads.
  * Designed to run on [kotlinx.coroutines.Dispatchers.Default] for strict sorting & deduplication.
@@ -318,6 +334,137 @@ object WeiboFeedParser {
             html = rawHtml,
             plain = plain,
         )
+    }
+
+    /**
+     * Parses "My Comments" from either `m.weibo.cn/api/comments/byme` or `weibo.com/ajax/statuses/commentByMe`.
+     */
+    fun parseMyCommentsPage(root: JsonElement): List<MyCommentItem> {
+        val rootObj = root as? JsonObject ?: return emptyList()
+        val dataEl = rootObj["data"]
+        val commentsArray = when (dataEl) {
+            is JsonArray -> dataEl
+            is JsonObject -> (dataEl["data"] as? JsonArray)
+                ?: (dataEl["comments"] as? JsonArray)
+                ?: (dataEl["list"] as? JsonArray)
+            else -> null
+        } ?: (rootObj["comments"] as? JsonArray) ?: return emptyList()
+
+        val result = mutableListOf<MyCommentItem>()
+        commentsArray.forEach { el ->
+            val obj = el as? JsonObject ?: return@forEach
+            val id = obj.str("idstr", "id", "cid")
+            if (id.isBlank()) return@forEach
+
+            val rawHtml = obj.str("text").ifBlank { obj.str("text_raw") }
+            val rawPlain = obj.str("text_raw").takeIf { it.isNotBlank() } ?: htmlToPlainText(rawHtml)
+            val createdAtRaw = obj.str("created_at", "createdAt")
+            val createdAtMillis = parseCreatedAtMillis(createdAtRaw)
+
+            val user = obj["user"] as? JsonObject
+            val authorName = user?.str("screen_name", "name").orEmpty()
+            val authorAvatar = normalizeUrl(
+                user?.str("avatar_hd", "avatar_large", "profile_image_url").orEmpty(),
+            )
+
+            val replyComment = obj["reply_comment"] as? JsonObject
+            val replyUser = (replyComment?.get("user") as? JsonObject)?.str("screen_name", "name").orEmpty()
+
+            val status = obj["status"] as? JsonObject
+            val statusId = status?.str("idstr", "id", "mid").orEmpty()
+            val statusMid = status?.str("mid", "bid", "mblogid").orEmpty().ifBlank { statusId }
+            val statusUser = status?.get("user") as? JsonObject
+            val statusAuthorName = statusUser?.str("screen_name", "name").orEmpty().ifBlank { "原微博作者" }
+            val statusHtml = status?.str("text").orEmpty()
+            val statusPlain = status?.str("text_raw")?.takeIf { it.isNotBlank() }
+                ?: htmlToPlainText(statusHtml)
+            val statusSummary = stripTrailingFullTextSuffix(statusPlain, false).ifBlank { "查看原微博" }
+
+            val firstPicUrl = status?.let { extractFirstThumbnailUrl(it) }.orEmpty()
+            val statusWebUrl = status?.str("scheme", "url")
+                ?.takeIf { it.startsWith("http") }
+                ?: if (statusId.isNotBlank()) "https://m.weibo.cn/detail/$statusMid" else ""
+
+            result += MyCommentItem(
+                id = id,
+                textPlain = rawPlain.trim(),
+                createdAtMillis = createdAtMillis,
+                createdAtRaw = createdAtRaw,
+                authorName = authorName,
+                authorAvatarUrl = authorAvatar,
+                replyToUserName = replyUser,
+                statusId = statusId,
+                statusMid = statusMid,
+                statusAuthorName = statusAuthorName,
+                statusSummary = statusSummary,
+                statusFirstImageUrl = firstPicUrl,
+                statusWebUrl = statusWebUrl,
+            )
+        }
+        return result.distinctBy { it.id }
+    }
+
+    /**
+     * Parses flat post lists returned by "My Likes" and "My Favorites" endpoints (mobile & desktop).
+     */
+    fun parseArchivePostsPage(
+        root: JsonElement,
+        groupId: String,
+        markLiked: Boolean = false,
+        markFavorited: Boolean = false,
+    ): List<PostEntity> {
+        val rootObj = root as? JsonObject ?: return emptyList()
+        val dataEl = rootObj["data"]
+        val rawArray = when (dataEl) {
+            is JsonArray -> dataEl
+            is JsonObject -> (dataEl["list"] as? JsonArray)
+                ?: (dataEl["statuses"] as? JsonArray)
+                ?: (dataEl["data"] as? JsonArray)
+                ?: (dataEl["favorites"] as? JsonArray)
+                ?: (dataEl["cards"] as? JsonArray)
+            else -> null
+        } ?: (rootObj["statuses"] as? JsonArray)
+            ?: (rootObj["favorites"] as? JsonArray)
+            ?: return emptyList()
+
+        val posts = mutableListOf<PostEntity>()
+        rawArray.forEach { el ->
+            val obj = el as? JsonObject ?: return@forEach
+            val targetObj = (obj["status"] as? JsonObject)
+                ?: (obj["mblog"] as? JsonObject)
+                ?: obj
+            parsePost(targetObj, groupId)?.let { parsed ->
+                posts += parsed.copy(
+                    liked = if (markLiked) true else parsed.liked,
+                    favorited = if (markFavorited) true else parsed.favorited,
+                )
+            }
+        }
+        return posts.distinctBy { it.id }
+    }
+
+    private fun extractFirstThumbnailUrl(status: JsonObject): String {
+        val pics = status["pics"] as? JsonArray
+        val firstPic = pics?.firstOrNull() as? JsonObject
+        if (firstPic != null) {
+            val url = normalizeUrl(firstPic.str("url", "bmiddle_pic", "thumbnail_pic"))
+            if (url.isNotBlank()) return url
+        }
+        val picInfos = status["pic_infos"] as? JsonObject
+        val firstPicInfo = picInfos?.values?.firstOrNull() as? JsonObject
+        if (firstPicInfo != null) {
+            val bmiddle = (firstPicInfo["bmiddle"] as? JsonObject)?.str("url").orEmpty()
+            val thumb = (firstPicInfo["thumbnail"] as? JsonObject)?.str("url").orEmpty()
+            val url = normalizeUrl(bmiddle.ifBlank { thumb })
+            if (url.isNotBlank()) return url
+        }
+        val pageInfo = status["page_info"] as? JsonObject
+        val pagePic = normalizeUrl(
+            (pageInfo?.get("page_pic") as? JsonObject)?.str("url").orEmpty()
+                .ifBlank { pageInfo?.str("page_pic").orEmpty() },
+        )
+        if (pagePic.isNotBlank()) return pagePic
+        return normalizeUrl(status.str("bmiddle_pic", "thumbnail_pic"))
     }
 
     private fun extractMobileGroup(

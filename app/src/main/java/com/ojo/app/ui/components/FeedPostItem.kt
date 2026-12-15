@@ -105,6 +105,7 @@ fun FeedPostItem(
     onFetchRetweetLongText: suspend (String) -> Result<String>,
     onMoreClick: () -> Unit,
     modifier: Modifier = Modifier,
+    onLikeClick: (() -> Unit)? = null,
 ) {
     val accentColor = MaterialTheme.colorScheme.primary
     val haptic = LocalHapticFeedback.current
@@ -345,7 +346,14 @@ fun FeedPostItem(
                         MaterialTheme.colorScheme.onSurfaceVariant
                     },
                     contentDescription = "点赞",
-                    onClick = { onActionClick("点赞 · Phase 2 接入") },
+                    onClick = {
+                        if (onLikeClick != null) {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onLikeClick()
+                        } else {
+                            onActionClick("点赞 · Phase 2 接入")
+                        }
+                    },
                 )
             }
             Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {

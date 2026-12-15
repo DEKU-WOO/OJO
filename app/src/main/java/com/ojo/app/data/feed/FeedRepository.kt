@@ -157,7 +157,7 @@ class FeedRepository(
     }
 
     /**
-     * Toggles favorite state via real Weibo mobile API (`/api/favorites/create` or `/api/favorites/destroy`)
+     * Toggles favorite state via Weibo web AJAX API (`/ajax/statuses/createFavorites` or `/ajax/statuses/destoryFavorites`)
      * with optimistic Room update + [PostChangeBus] broadcast and automatic rollback on failure.
      */
     suspend fun toggleFavorite(post: PostEntity): Result<Boolean> = withContext(Dispatchers.IO) {
@@ -169,18 +169,18 @@ class FeedRepository(
         httpClient.postChangeBus.emit(PostChangeEvent.FavoriteChanged(post.id, target))
 
         val endpoint = if (target) {
-            "https://m.weibo.cn/api/favorites/create"
+            "https://weibo.com/ajax/statuses/createFavorites"
         } else {
-            "https://m.weibo.cn/api/favorites/destroy"
+            "https://weibo.com/ajax/statuses/destoryFavorites"
         }
-        val referer = "https://m.weibo.cn/detail/${post.mid.ifBlank { post.id }}"
+        val payload = """{"id":"${post.id}"}"""
 
         val outcome = runCatching {
-            val root = httpClient.postMobileForm(
+            val root = httpClient.postDesktopJson(
                 pathOrUrl = endpoint,
-                params = mapOf("id" to post.id),
-                referer = referer,
-                requireWriteToken = true,
+                jsonBody = payload,
+                referer = WeiboHttpClient.DESKTOP_ORIGIN_REFERER,
+                requireXsrf = true,
             )
             val obj = root as? JsonObject
             val ok = (obj?.get("ok") as? JsonPrimitive)?.intOrNull
@@ -226,6 +226,161 @@ class FeedRepository(
                 ?: error("未能获取到完整全文")
             postDao.updateLongText(id, parsed.plain, parsed.html)
             parsed.plain
+        }
+    }
+
+    /**
+     * Fetches "My Comments" page via mobile `comments/byme` with desktop `commentByMe` fallback.
+     */
+    suspend fun fetchMyComments(page: Int): Result<List<MyCommentItem>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val mobileAttempt = runCatching {
+                val root = httpClient.getMobileJson("https://m.weibo.cn/api/comments/byme?page=$page")
+                withContext(Dispatchers.Default) { WeiboFeedParser.parseMyCommentsPage(root) }
+            }
+            if (mobileAttempt.isSuccess && (mobileAttempt.getOrThrow().isNotEmpty() || page > 1)) {
+                return@runCatching mobileAttempt.getOrThrow()
+            }
+            val desktopAttempt = runCatching {
+                val root = httpClient.getDesktopJson("https://weibo.com/ajax/statuses/commentByMe?page=$page")
+                withContext(Dispatchers.Default) { WeiboFeedParser.parseMyCommentsPage(root) }
+            }
+            if (desktopAttempt.isSuccess) {
+                desktopAttempt.getOrThrow()
+            } else {
+                mobileAttempt.getOrThrow()
+            }
+        }
+    }
+
+    /**
+     * Deletes a comment posted by current user (desktop `/ajax/comments/destroy` with mobile fallback).
+     */
+    suspend fun deleteMyComment(commentId: String): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val cid = commentId.trim()
+            require(cid.isNotBlank()) { "评论 ID 不能为空" }
+            val desktopAttempt = runCatching {
+                val root = httpClient.postDesktopJson(
+                    pathOrUrl = "https://weibo.com/ajax/comments/destroy",
+                    jsonBody = """{"cid":"$cid"}""",
+                )
+                val obj = root as? JsonObject
+                val ok = (obj?.get("ok") as? JsonPrimitive)?.intOrNull
+                val msg = ((obj?.get("msg") as? JsonPrimitive)?.content
+                    ?: (obj?.get("message") as? JsonPrimitive)?.content).orEmpty()
+                if (ok != 1) error(msg.ifBlank { "删除评论失败" })
+            }
+            if (desktopAttempt.isSuccess) {
+                OjoAppLogger.i("Comment", "已删除我的评论 cid=$cid (desktop)")
+                return@runCatching
+            }
+            val mobileRoot = httpClient.postMobileForm(
+                pathOrUrl = "https://m.weibo.cn/api/comments/destroy",
+                params = mapOf("cid" to cid),
+                requireWriteToken = true,
+            )
+            val obj = mobileRoot as? JsonObject
+            val ok = (obj?.get("ok") as? JsonPrimitive)?.intOrNull
+            val msg = ((obj?.get("msg") as? JsonPrimitive)?.content
+                ?: (obj?.get("message") as? JsonPrimitive)?.content).orEmpty()
+            if (ok != 1) {
+                error(msg.ifBlank { desktopAttempt.exceptionOrNull()?.message ?: "删除评论失败" })
+            }
+            OjoAppLogger.i("Comment", "已删除我的评论 cid=$cid (mobile)")
+        }
+    }
+
+    /**
+     * Fetches "My Likes" page via mobile `attitudes/myLike` with desktop `likelist` fallback.
+     */
+    suspend fun fetchMyLikes(page: Int): Result<List<PostEntity>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val mobileAttempt = runCatching {
+                val root = httpClient.getMobileJson("https://m.weibo.cn/api/attitudes/myLike?page=$page")
+                withContext(Dispatchers.Default) {
+                    WeiboFeedParser.parseArchivePostsPage(root, groupId = "archive_likes", markLiked = true)
+                }
+            }
+            if (mobileAttempt.isSuccess && (mobileAttempt.getOrThrow().isNotEmpty() || page > 1)) {
+                return@runCatching mobileAttempt.getOrThrow()
+            }
+            val desktopAttempt = runCatching {
+                val root = httpClient.getDesktopJson("https://weibo.com/ajax/statuses/likelist?page=$page")
+                withContext(Dispatchers.Default) {
+                    WeiboFeedParser.parseArchivePostsPage(root, groupId = "archive_likes", markLiked = true)
+                }
+            }
+            if (desktopAttempt.isSuccess) {
+                desktopAttempt.getOrThrow()
+            } else {
+                mobileAttempt.getOrThrow()
+            }
+        }
+    }
+
+    /**
+     * Cancels a like on a post and broadcasts update via [PostChangeBus].
+     */
+    suspend fun cancelLike(post: PostEntity): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val desktopAttempt = runCatching {
+                val root = httpClient.postDesktopJson(
+                    pathOrUrl = "https://weibo.com/ajax/statuses/cancelLike",
+                    jsonBody = """{"id":"${post.id}"}""",
+                )
+                val obj = root as? JsonObject
+                val ok = (obj?.get("ok") as? JsonPrimitive)?.intOrNull
+                val msg = ((obj?.get("msg") as? JsonPrimitive)?.content
+                    ?: (obj?.get("message") as? JsonPrimitive)?.content).orEmpty()
+                if (ok != 1 && !msg.contains("未赞")) error(msg.ifBlank { "取消点赞失败" })
+            }
+            if (desktopAttempt.isFailure) {
+                val mobileRoot = httpClient.postMobileForm(
+                    pathOrUrl = "https://m.weibo.cn/api/attitudes/destroy",
+                    params = mapOf("id" to post.id, "attitude" to "heart"),
+                    requireWriteToken = true,
+                )
+                val obj = mobileRoot as? JsonObject
+                val ok = (obj?.get("ok") as? JsonPrimitive)?.intOrNull
+                val msg = ((obj?.get("msg") as? JsonPrimitive)?.content
+                    ?: (obj?.get("message") as? JsonPrimitive)?.content).orEmpty()
+                if (ok != 1 && !msg.contains("未赞")) {
+                    error(msg.ifBlank { desktopAttempt.exceptionOrNull()?.message ?: "取消点赞失败" })
+                }
+            }
+            val nextCount = (post.attitudesCount - 1).coerceAtLeast(0)
+            postDao.updateLikeState(post.id, liked = false, attitudesCount = nextCount)
+            httpClient.postChangeBus.emit(PostChangeEvent.LikeChanged(post.id, liked = false, likesCount = nextCount))
+            OjoAppLogger.i("Like", "已取消点赞 id=${post.id}")
+        }
+    }
+
+    /**
+     * Fetches "My Favorites" page via desktop `favorites/all_fav` with mobile `api/favorites` fallback.
+     */
+    suspend fun fetchMyFavorites(page: Int): Result<List<PostEntity>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val desktopAttempt = runCatching {
+                val root = httpClient.getDesktopJson("https://weibo.com/ajax/favorites/all_fav?page=$page")
+                withContext(Dispatchers.Default) {
+                    WeiboFeedParser.parseArchivePostsPage(root, groupId = "archive_favorites", markFavorited = true)
+                }
+            }
+            if (desktopAttempt.isSuccess && (desktopAttempt.getOrThrow().isNotEmpty() || page > 1)) {
+                return@runCatching desktopAttempt.getOrThrow()
+            }
+            val mobileAttempt = runCatching {
+                val root = httpClient.getMobileJson("https://m.weibo.cn/api/favorites?page=$page")
+                withContext(Dispatchers.Default) {
+                    WeiboFeedParser.parseArchivePostsPage(root, groupId = "archive_favorites", markFavorited = true)
+                }
+            }
+            if (mobileAttempt.isSuccess) {
+                mobileAttempt.getOrThrow()
+            } else {
+                desktopAttempt.getOrThrow()
+            }
         }
     }
 
