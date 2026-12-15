@@ -22,7 +22,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
@@ -72,6 +71,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -82,10 +82,8 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import kotlin.math.roundToInt
 import com.ojo.app.data.preferences.ThemeMode
 import com.ojo.app.ui.components.FeedPostItem
 import com.ojo.app.ui.components.OjoDrawerContent
@@ -95,12 +93,6 @@ import com.ojo.app.ui.components.rememberOjoParallaxDrawerState
 import com.ojo.app.ui.mock.MockWeiboData
 import com.ojo.app.ui.mock.MockWeiboPost
 import com.ojo.app.ui.settings.OjoSettingsScreen
-import dev.chrisbanes.haze.HazeProgressive
-import dev.chrisbanes.haze.HazeState
-import dev.chrisbanes.haze.HazeStyle
-import dev.chrisbanes.haze.HazeTint
-import dev.chrisbanes.haze.hazeEffect
-import dev.chrisbanes.haze.hazeSource
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -121,7 +113,6 @@ fun OjoHomeScreen(
     onSelectThemeMode: (ThemeMode) -> Unit,
 ) {
     val drawerState = rememberOjoParallaxDrawerState()
-    val hazeState = remember { HazeState() }
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
     val density = LocalDensity.current
@@ -143,26 +134,17 @@ fun OjoHomeScreen(
     var bottomBarVisible by remember { mutableStateOf(true) }
     var bottomBarHeightPx by remember { mutableFloatStateOf(0f) }
 
-    // Shared real-time frosted glass style for both top header and bottom navigation bar
-    // Explicitly locks backgroundColor = background & noiseFactor = 0f to eliminate edge flicker
+    // Unified translucent purple surface & hairline divider shared by top and bottom bars (zero flicker, 120Hz)
     val backgroundColor = MaterialTheme.colorScheme.background
-    val surfaceColor = MaterialTheme.colorScheme.surface
-    val barHazeStyle = remember(backgroundColor, surfaceColor) {
-        HazeStyle(
-            backgroundColor = backgroundColor,
-            tint = HazeTint(surfaceColor.copy(alpha = 0.72f)),
-            blurRadius = 22.dp,
-            noiseFactor = 0f,
-        )
-    }
+    val barSurfaceColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f)
+    val barDividerColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.12f)
 
-    // Persistent top status bar native Haze progressive blur (smoothly decays from 1f -> 0f over statusBars + 18.dp)
-    val statusBarHazeStyle = remember(backgroundColor) {
-        HazeStyle(
-            backgroundColor = backgroundColor,
-            blurRadius = 22.dp,
-            tint = HazeTint(backgroundColor.copy(alpha = 0.78f)),
-            noiseFactor = 0f,
+    // Persistent top status bar vertical gradient scrim (statusBars + 16.dp, 0.92f -> Transparent)
+    val statusBarScrimBrush = remember(backgroundColor) {
+        Brush.verticalGradient(
+            0.0f to backgroundColor.copy(alpha = 0.92f),
+            0.65f to backgroundColor.copy(alpha = 0.92f),
+            1.0f to Color.Transparent,
         )
     }
 
@@ -171,8 +153,7 @@ fun OjoHomeScreen(
     // Zero-interception NestedScrollConnection:
     // onPreScroll is intentionally untouched so upward scrolling (dy < 0) goes straight to LazyColumn
     // from pixel 1 with zero touchSlop swallowing.
-    // Top header tracks consumed.y 1:1; bottom bar uses a 16.dp directional accumulation threshold
-    // to prevent high-frequency sub-pixel Haze resampling flicker.
+    // Top header tracks consumed.y 1:1; bottom bar uses a 16.dp directional accumulation threshold.
     val feedChromeScrollConnection = remember(bottomBarTriggerThresholdPx) {
         object : NestedScrollConnection {
             private var accumulatedDy = 0f
@@ -271,12 +252,11 @@ fun OjoHomeScreen(
                         .padding(innerPadding)
                         .nestedScroll(feedChromeScrollConnection),
                 ) {
-                    // Full-bleed Haze source content with opaque canvas background to prevent edge alpha jitter
+                    // Full-bleed feed content passing behind translucent top & bottom bars
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .background(backgroundColor)
-                            .hazeSource(state = hazeState),
+                            .background(backgroundColor),
                     ) {
                         when (HomeNavTab.entries[selectedTabIndex]) {
                             HomeNavTab.FEED -> {
@@ -349,9 +329,8 @@ fun OjoHomeScreen(
                         }
                     }
 
-                    // Single rigid collapsible top header starting from screen top (y = 0) with no mid-screen clip blade.
-                    // Slides smoothly off the top edge via layout-level Modifier.offset while foreground content
-                    // fades out early (1f - collapseProgress * 1.8f) before ever touching status bar icons/cutout.
+                    // Single rigid collapsible top header (statusBarsPadding + 56.dp OJO bar + group bar + divider).
+                    // Moves as one indivisible rigid body via lightweight GPU graphicsLayer translationY (1:1).
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -361,110 +340,87 @@ fun OjoHomeScreen(
                                 headerHeightPx = nextHeight
                                 headerOffsetPx = headerOffsetPx.coerceIn(-nextHeight, 0f)
                             }
-                            .offset {
-                                IntOffset(0, headerOffsetPx.roundToInt())
+                            .graphicsLayer {
+                                translationY = headerOffsetPx
                             }
-                            .hazeEffect(
-                                state = hazeState,
-                                style = barHazeStyle,
-                            ),
+                            .background(barSurfaceColor)
+                            .statusBarsPadding(),
                     ) {
-                        Column(
+                        // Fixed-height centered OJO bar (56.dp)
+                        Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .statusBarsPadding()
-                                .graphicsLayer {
-                                    val collapseProgress = if (headerHeightPx > 0f) {
-                                        (-headerOffsetPx / headerHeightPx).coerceIn(0f, 1f)
-                                    } else {
-                                        0f
-                                    }
-                                    alpha = (1f - collapseProgress * 1.8f).coerceIn(0f, 1f)
-                                },
+                                .height(56.dp)
+                                .padding(horizontal = 4.dp),
                         ) {
-                            // Fixed-height centered OJO bar (56.dp) with zero internal color/height animation
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(56.dp)
-                                    .padding(horizontal = 4.dp),
+                            IconButton(
+                                onClick = { scope.launch { drawerState.open() } },
+                                modifier = Modifier.align(Alignment.CenterStart),
                             ) {
-                                IconButton(
-                                    onClick = { scope.launch { drawerState.open() } },
-                                    modifier = Modifier.align(Alignment.CenterStart),
+                                Box(
+                                    modifier = Modifier
+                                        .size(30.dp)
+                                        .clip(CircleShape)
+                                        .background(MaterialTheme.colorScheme.primaryContainer),
+                                    contentAlignment = Alignment.Center,
                                 ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(30.dp)
-                                            .clip(CircleShape)
-                                            .background(MaterialTheme.colorScheme.primaryContainer),
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        Text(
-                                            text = "眼",
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                            fontWeight = FontWeight.Bold,
-                                        )
-                                    }
+                                    Text(
+                                        text = "眼",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        fontWeight = FontWeight.Bold,
+                                    )
                                 }
-
-                                val currentTab = HomeNavTab.entries[selectedTabIndex]
-                                Text(
-                                    text = when (currentTab) {
-                                        HomeNavTab.FEED -> "OJO"
-                                        HomeNavTab.DISCOVER -> "发现"
-                                        HomeNavTab.MESSAGES -> "消息"
-                                    },
-                                    style = MaterialTheme.typography.titleLarge,
-                                    fontWeight = if (currentTab == HomeNavTab.FEED) {
-                                        FontWeight.Bold
-                                    } else {
-                                        FontWeight.SemiBold
-                                    },
-                                    letterSpacing = if (currentTab == HomeNavTab.FEED) 1.sp else 0.sp,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    modifier = Modifier.align(Alignment.Center),
-                                )
                             }
 
-                            if (HomeNavTab.entries[selectedTabIndex] == HomeNavTab.FEED) {
-                                FeedGroupBar(
-                                    groups = MockWeiboData.feedGroups,
-                                    selectedGroup = selectedGroup,
-                                    onSelectGroup = { group ->
-                                        selectedGroup = group
-                                        headerOffsetPx = 0f
-                                        bottomBarVisible = true
-                                        scope.launch { listState.scrollToItem(0) }
-                                    },
-                                )
-                            }
-
-                            HorizontalDivider(
-                                thickness = 0.5.dp,
-                                color = MaterialTheme.colorScheme.outlineVariant,
+                            val currentTab = HomeNavTab.entries[selectedTabIndex]
+                            Text(
+                                text = when (currentTab) {
+                                    HomeNavTab.FEED -> "OJO"
+                                    HomeNavTab.DISCOVER -> "发现"
+                                    HomeNavTab.MESSAGES -> "消息"
+                                },
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = if (currentTab == HomeNavTab.FEED) {
+                                    FontWeight.Bold
+                                } else {
+                                    FontWeight.SemiBold
+                                },
+                                letterSpacing = if (currentTab == HomeNavTab.FEED) 1.sp else 0.sp,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.align(Alignment.Center),
                             )
                         }
+
+                        if (HomeNavTab.entries[selectedTabIndex] == HomeNavTab.FEED) {
+                            FeedGroupBar(
+                                groups = MockWeiboData.feedGroups,
+                                selectedGroup = selectedGroup,
+                                onSelectGroup = { group ->
+                                    selectedGroup = group
+                                    headerOffsetPx = 0f
+                                    bottomBarVisible = true
+                                    scope.launch { listState.scrollToItem(0) }
+                                },
+                            )
+                        }
+
+                        HorizontalDivider(
+                            thickness = 0.5.dp,
+                            color = barDividerColor,
+                        )
                     }
 
-                    // Persistent top status bar native Haze progressive blur (statusBars + 18.dp)
+                    // Persistent top status bar vertical gradient scrim (statusBars + 16.dp, no hard seam)
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(statusBarTopDp + 18.dp)
+                            .height(statusBarTopDp + 16.dp)
                             .align(Alignment.TopCenter)
-                            .hazeEffect(state = hazeState) {
-                                style = statusBarHazeStyle
-                                progressive = HazeProgressive.verticalGradient(
-                                    startIntensity = 1f,
-                                    endIntensity = 0f,
-                                )
-                            },
+                            .background(statusBarScrimBrush),
                     )
 
-                    // Unified frosted-glass bottom navigation bar using layout-level Modifier.offset
-                    // so Haze updates its sampling coordinates every frame without flicker
+                    // Unified translucent bottom navigation bar with lightweight GPU graphicsLayer translationY
                     OjoBottomNavigationBar(
                         selectedTabIndex = selectedTabIndex,
                         onSelectTab = { index ->
@@ -472,15 +428,15 @@ fun OjoHomeScreen(
                             headerOffsetPx = 0f
                             bottomBarVisible = true
                         },
-                        hazeState = hazeState,
-                        hazeStyle = barHazeStyle,
+                        containerColor = barSurfaceColor,
+                        dividerColor = barDividerColor,
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
                             .onSizeChanged { size ->
                                 bottomBarHeightPx = size.height.toFloat()
                             }
-                            .offset {
-                                IntOffset(0, bottomBarTranslationY.roundToInt())
+                            .graphicsLayer {
+                                translationY = bottomBarTranslationY
                             },
                     )
                 }
@@ -634,24 +590,19 @@ private fun FeedGroupBar(
 private fun OjoBottomNavigationBar(
     selectedTabIndex: Int,
     onSelectTab: (Int) -> Unit,
-    hazeState: HazeState,
-    hazeStyle: HazeStyle,
+    containerColor: Color,
+    dividerColor: Color,
     modifier: Modifier = Modifier,
 ) {
     Surface(
-        color = Color.Transparent,
+        color = containerColor,
         tonalElevation = 0.dp,
-        modifier = modifier
-            .fillMaxWidth()
-            .hazeEffect(
-                state = hazeState,
-                style = hazeStyle,
-            ),
+        modifier = modifier.fillMaxWidth(),
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
             HorizontalDivider(
                 thickness = 0.5.dp,
-                color = MaterialTheme.colorScheme.outlineVariant,
+                color = dividerColor,
             )
             Row(
                 modifier = Modifier
