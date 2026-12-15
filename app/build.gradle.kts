@@ -1,3 +1,6 @@
+import com.android.build.gradle.internal.api.BaseVariantOutputImpl
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
@@ -5,6 +8,26 @@ plugins {
     alias(libs.plugins.kotlin.serialization)
     alias(libs.plugins.ksp)
 }
+
+val versionProps = Properties().apply {
+    val file = rootProject.file("version.properties")
+    if (file.exists()) {
+        file.inputStream().use { load(it) }
+    }
+}
+
+val versionMajor = versionProps.getProperty("MAJOR", "0").trim().toInt()
+val versionPhase = versionProps.getProperty("PHASE", "0").trim().toInt()
+val phaseRunOffset = versionProps.getProperty("PHASE_RUN_OFFSET", "0").trim().toInt()
+
+val runNumber = (
+    providers.gradleProperty("runNumber").orNull
+        ?: System.getenv("GITHUB_RUN_NUMBER")
+    )?.trim()?.toIntOrNull() ?: 11
+
+val versionPatch = (runNumber - phaseRunOffset).coerceAtLeast(1)
+val runNumberPadded = runNumber.toString().padStart(3, '0')
+val computedVersionName = "v${versionMajor}.${versionPhase}.${versionPatch}-r${runNumberPadded}"
 
 android {
     namespace = "com.ojo.app"
@@ -14,22 +37,44 @@ android {
         applicationId = "com.ojo.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0-phase0"
+        versionCode = runNumber
+        versionName = computedVersionName
 
         vectorDrawables {
             useSupportLibrary = true
         }
     }
 
+    signingConfigs {
+        create("ojoFixed") {
+            storeFile = rootProject.file("keystore/ojo-debug.jks")
+            storeType = "PKCS12"
+            storePassword = "ojo-debug-keystore"
+            keyAlias = "ojo"
+            keyPassword = "ojo-debug-keystore"
+        }
+    }
+
     buildTypes {
+        debug {
+            signingConfig = signingConfigs.getByName("ojoFixed")
+        }
         release {
+            signingConfig = signingConfigs.getByName("ojoFixed")
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
             )
+        }
+    }
+
+    applicationVariants.all {
+        val buildTypeName = buildType.name
+        outputs.all {
+            val apkOutput = this as BaseVariantOutputImpl
+            apkOutput.outputFileName = "OJO-${computedVersionName}-${buildTypeName}.apk"
         }
     }
 

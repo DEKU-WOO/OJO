@@ -32,7 +32,9 @@ jobs:
         run: chmod +x ./gradlew
 
       - name: Build Debug APK
-        run: ./gradlew assembleDebug --stacktrace
+        env:
+          GITHUB_RUN_NUMBER: ${{ github.run_number }}
+        run: ./gradlew assembleDebug -PrunNumber=${{ github.run_number }} --stacktrace
 
       - name: Upload Debug APK Artifact
         uses: actions/upload-artifact@v4

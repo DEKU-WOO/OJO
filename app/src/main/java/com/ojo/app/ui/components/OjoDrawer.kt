@@ -59,6 +59,8 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.ojo.app.BuildConfig
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 
@@ -352,6 +354,7 @@ fun OjoDrawerContent(
 
             Spacer(modifier = Modifier.height(8.dp))
             HorizontalDivider(
+                modifier = Modifier.padding(horizontal = 24.dp),
                 thickness = 0.5.dp,
                 color = MaterialTheme.colorScheme.outlineVariant,
             )
@@ -380,8 +383,9 @@ fun OjoDrawerContent(
             )
         }
 
-        // Bottom thin divider + fixed bottom-left Settings entry
+        // Bottom inset symmetric divider + fixed bottom-left Settings & bottom-right Version
         HorizontalDivider(
+            modifier = Modifier.padding(horizontal = 24.dp),
             thickness = 0.5.dp,
             color = MaterialTheme.colorScheme.outlineVariant,
         )
@@ -389,8 +393,9 @@ fun OjoDrawerContent(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
+                .padding(start = 12.dp, end = 24.dp, top = 10.dp, bottom = 10.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.Bottom,
         ) {
             Row(
                 modifier = Modifier
@@ -412,6 +417,13 @@ fun OjoDrawerContent(
                     color = MaterialTheme.colorScheme.onSurface,
                 )
             }
+
+            Text(
+                text = BuildConfig.VERSION_NAME,
+                fontSize = 11.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f),
+                modifier = Modifier.padding(bottom = 10.dp),
+            )
         }
     }
 }
