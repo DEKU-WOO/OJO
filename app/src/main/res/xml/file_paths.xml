@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <!-- Reserved for XiaoAI image recognition & long-image sharing temporary files -->
+    <cache-path
+        name="ai_share_cache"
+        path="ai_share/" />
+    <cache-path
+        name="long_share_cache"
+        path="long_share/" />
+    <external-cache-path
+        name="external_share_cache"
+        path="share/" />
+    <files-path
+        name="internal_files"
+        path="." />
+</paths>
