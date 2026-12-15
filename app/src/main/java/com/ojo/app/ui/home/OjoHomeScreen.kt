@@ -136,14 +136,14 @@ fun OjoHomeScreen(
 
     // Unified translucent purple surface & hairline divider shared by top and bottom bars (zero flicker, 120Hz)
     val backgroundColor = MaterialTheme.colorScheme.background
-    val barSurfaceColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f)
+    val barSurfaceColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f)
     val barDividerColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.12f)
 
-    // Persistent top status bar vertical gradient scrim (statusBars + 16.dp, 0.92f -> Transparent)
+    // Persistent top status bar gentle gradient scrim (exact statusBars height, 0.62f -> 0.28f -> Transparent)
     val statusBarScrimBrush = remember(backgroundColor) {
         Brush.verticalGradient(
-            0.0f to backgroundColor.copy(alpha = 0.92f),
-            0.65f to backgroundColor.copy(alpha = 0.92f),
+            0.0f to backgroundColor.copy(alpha = 0.62f),
+            0.55f to backgroundColor.copy(alpha = 0.28f),
             1.0f to Color.Transparent,
         )
     }
@@ -411,11 +411,11 @@ fun OjoHomeScreen(
                         )
                     }
 
-                    // Persistent top status bar vertical gradient scrim (statusBars + 16.dp, no hard seam)
+                    // Persistent top status bar vertical gradient scrim aligned strictly to WindowInsets.statusBars
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(statusBarTopDp + 16.dp)
+                            .height(statusBarTopDp)
                             .align(Alignment.TopCenter)
                             .background(statusBarScrimBrush),
                     )
