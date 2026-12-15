@@ -6,7 +6,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -31,8 +31,8 @@ class MainActivity : ComponentActivity() {
             val darkTheme = isOjoDarkTheme(themeMode)
             val scope = rememberCoroutineScope()
 
-            // Synchronize system status bar & navigation bar icon contrast with active purple theme
-            DisposableEffect(darkTheme) {
+            // Synchronize system status bar & navigation bar icon contrast in the exact same frame
+            SideEffect {
                 enableEdgeToEdge(
                     statusBarStyle = if (darkTheme) {
                         SystemBarStyle.dark(Color.TRANSPARENT)
@@ -45,7 +45,6 @@ class MainActivity : ComponentActivity() {
                         SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
                     },
                 )
-                onDispose {}
             }
 
             OjoTheme(darkTheme = darkTheme) {
