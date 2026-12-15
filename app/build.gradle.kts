@@ -89,6 +89,7 @@ dependencies {
     implementation(libs.androidx.media3.ui)
 
     implementation(libs.jsoup)
+    implementation(libs.haze)
 
     debugImplementation(libs.androidx.compose.ui.tooling)
 }

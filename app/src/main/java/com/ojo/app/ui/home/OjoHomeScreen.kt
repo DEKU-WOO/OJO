@@ -25,7 +25,6 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsTopHeight
 import androidx.compose.foundation.lazy.LazyColumn
@@ -74,6 +73,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
@@ -82,6 +83,7 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.ojo.app.data.preferences.ThemeMode
@@ -93,6 +95,12 @@ import com.ojo.app.ui.components.rememberOjoParallaxDrawerState
 import com.ojo.app.ui.mock.MockWeiboData
 import com.ojo.app.ui.mock.MockWeiboPost
 import com.ojo.app.ui.settings.OjoSettingsScreen
+import dev.chrisbanes.haze.HazeProgressive
+import dev.chrisbanes.haze.HazeState
+import dev.chrisbanes.haze.HazeStyle
+import dev.chrisbanes.haze.HazeTint
+import dev.chrisbanes.haze.hazeEffect
+import dev.chrisbanes.haze.hazeSource
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -113,6 +121,7 @@ fun OjoHomeScreen(
     onSelectThemeMode: (ThemeMode) -> Unit,
 ) {
     val drawerState = rememberOjoParallaxDrawerState()
+    val hazeState = remember { HazeState() }
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
     val density = LocalDensity.current
@@ -126,13 +135,42 @@ fun OjoHomeScreen(
     val listState = rememberLazyListState()
     val pullToRefreshState = rememberPullToRefreshState()
 
-    // Unified collapsible top header (CenterAlignedTopAppBar + FeedGroupBar + divider)
+    // Unified collapsible top header (status bar space + CenterAlignedTopAppBar + FeedGroupBar + divider)
     var headerHeightPx by remember { mutableFloatStateOf(0f) }
     var headerOffsetPx by remember { mutableFloatStateOf(0f) }
 
     // Bottom navigation hide-on-scroll state
     var bottomBarVisible by remember { mutableStateOf(true) }
     var bottomBarHeightPx by remember { mutableFloatStateOf(0f) }
+
+    // Shared real-time frosted glass style for both top header and bottom navigation bar
+    val surfaceColor = MaterialTheme.colorScheme.surface
+    val barHazeStyle = remember(surfaceColor) {
+        HazeStyle(
+            backgroundColor = surfaceColor,
+            tint = HazeTint(surfaceColor.copy(alpha = 0.72f)),
+            blurRadius = 22.dp,
+            noiseFactor = 0f,
+        )
+    }
+
+    // Persistent top status bar progressive blur + soft vertical fade (zero solid forehead)
+    val statusBarHazeStyle = remember(surfaceColor) {
+        HazeStyle(
+            backgroundColor = Color.Transparent,
+            tint = HazeTint(Color.Transparent),
+            blurRadius = 20.dp,
+            noiseFactor = 0f,
+        )
+    }
+    val statusBarFadeBrush = remember(surfaceColor) {
+        Brush.verticalGradient(
+            colors = listOf(
+                surfaceColor.copy(alpha = 0.85f),
+                Color.Transparent,
+            ),
+        )
+    }
 
     // Zero-interception NestedScrollConnection:
     // onPreScroll is intentionally untouched so upward scrolling (dy < 0) goes straight to LazyColumn
@@ -186,7 +224,9 @@ fun OjoHomeScreen(
 
     val statusBarTopDp = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val headerHeightDp = with(density) { headerHeightPx.toDp() }
-    val feedTopPadding = statusBarTopDp + if (headerHeightPx > 0f) headerHeightDp else 104.dp
+    val bottomBarHeightDp = with(density) { bottomBarHeightPx.toDp() }
+    val feedTopPadding = if (headerHeightPx > 0f) headerHeightDp else statusBarTopDp + 104.dp
+    val feedBottomPadding = if (bottomBarHeightPx > 0f) bottomBarHeightDp + 12.dp else 88.dp
 
     Box(modifier = Modifier.fillMaxSize()) {
         OjoParallaxDrawerLayout(
@@ -222,91 +262,108 @@ fun OjoHomeScreen(
                         .padding(innerPadding)
                         .nestedScroll(feedChromeScrollConnection),
                 ) {
-                    when (HomeNavTab.entries[selectedTabIndex]) {
-                        HomeNavTab.FEED -> {
-                            PullToRefreshBox(
-                                isRefreshing = isRefreshing,
-                                onRefresh = {
-                                    if (!isRefreshing) {
-                                        isRefreshing = true
-                                        scope.launch {
-                                            delay(900L)
-                                            isRefreshing = false
-                                            showHint("原地锚定刷新 · Phase 1 接入真实关注流")
+                    // Full-bleed Haze source content passing cleanly behind both status/top bar and bottom bar
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .hazeSource(state = hazeState),
+                    ) {
+                        when (HomeNavTab.entries[selectedTabIndex]) {
+                            HomeNavTab.FEED -> {
+                                PullToRefreshBox(
+                                    isRefreshing = isRefreshing,
+                                    onRefresh = {
+                                        if (!isRefreshing) {
+                                            isRefreshing = true
+                                            scope.launch {
+                                                delay(900L)
+                                                isRefreshing = false
+                                                showHint("原地锚定刷新 · Phase 1 接入真实关注流")
+                                            }
                                         }
-                                    }
-                                },
-                                state = pullToRefreshState,
-                                modifier = Modifier.fillMaxSize(),
-                                indicator = {
-                                    PullToRefreshDefaults.Indicator(
-                                        state = pullToRefreshState,
-                                        isRefreshing = isRefreshing,
-                                        modifier = Modifier
-                                            .align(Alignment.TopCenter)
-                                            .padding(top = feedTopPadding),
-                                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                        color = MaterialTheme.colorScheme.primary,
-                                    )
-                                },
-                            ) {
-                                LazyColumn(
-                                    state = listState,
+                                    },
+                                    state = pullToRefreshState,
                                     modifier = Modifier.fillMaxSize(),
-                                    contentPadding = PaddingValues(
-                                        top = feedTopPadding,
-                                        bottom = 88.dp,
-                                    ),
-                                ) {
-                                    items(
-                                        items = filteredPosts,
-                                        key = { it.id },
-                                    ) { post ->
-                                        FeedPostItem(
-                                            post = post,
-                                            onPostClick = { showHint("微博正文详情页 · Phase 2 接入") },
-                                            onActionClick = showHint,
-                                            onMoreClick = { moreSheetPost = post },
+                                    indicator = {
+                                        PullToRefreshDefaults.Indicator(
+                                            state = pullToRefreshState,
+                                            isRefreshing = isRefreshing,
+                                            modifier = Modifier
+                                                .align(Alignment.TopCenter)
+                                                .padding(top = feedTopPadding),
+                                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                            color = MaterialTheme.colorScheme.primary,
                                         )
+                                    },
+                                ) {
+                                    LazyColumn(
+                                        state = listState,
+                                        modifier = Modifier.fillMaxSize(),
+                                        contentPadding = PaddingValues(
+                                            top = feedTopPadding,
+                                            bottom = feedBottomPadding,
+                                        ),
+                                    ) {
+                                        items(
+                                            items = filteredPosts,
+                                            key = { it.id },
+                                        ) { post ->
+                                            FeedPostItem(
+                                                post = post,
+                                                onPostClick = { showHint("微博正文详情页 · Phase 2 接入") },
+                                                onActionClick = showHint,
+                                                onMoreClick = { moreSheetPost = post },
+                                            )
+                                        }
                                     }
                                 }
                             }
-                        }
 
-                        HomeNavTab.DISCOVER -> {
-                            PlaceholderTabContent(
-                                title = "热搜发现与原生搜索",
-                                subtitle = "搜索入口统一收口于此；Phase 3 接入总榜/分榜纯文字高密度排行与搜索过滤。",
-                                topPadding = feedTopPadding,
-                            )
-                        }
+                            HomeNavTab.DISCOVER -> {
+                                PlaceholderTabContent(
+                                    title = "热搜发现与原生搜索",
+                                    subtitle = "搜索入口统一收口于此；Phase 3 接入总榜/分榜纯文字高密度排行与搜索过滤。",
+                                    topPadding = feedTopPadding,
+                                    bottomPadding = feedBottomPadding,
+                                )
+                            }
 
-                        HomeNavTab.MESSAGES -> {
-                            PlaceholderTabContent(
-                                title = "个人消息中心",
-                                subtitle = "Phase 3 按「评论 → 赞 → 私信 → @我」优先级接入运行期轻轮询。",
-                                topPadding = feedTopPadding,
-                            )
+                            HomeNavTab.MESSAGES -> {
+                                PlaceholderTabContent(
+                                    title = "个人消息中心",
+                                    subtitle = "Phase 3 按「评论 → 赞 → 私信 → @我」优先级接入运行期轻轮询。",
+                                    topPadding = feedTopPadding,
+                                    bottomPadding = feedBottomPadding,
+                                )
+                            }
                         }
                     }
 
-                    // Unified collapsible top header (CenterAligned OJO bar + FeedGroupBar + divider)
-                    // Slides out completely beneath the status bar on upward scroll, returns immediately on downward scroll
+                    // Unified frosted-glass top header (status bar spacer + CenterAligned OJO + FeedGroupBar + divider)
+                    // Translates completely off-screen on upward scroll leaving zero solid forehead
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .align(Alignment.TopCenter)
-                            .statusBarsPadding()
-                            .graphicsLayer {
-                                translationY = headerOffsetPx
-                            }
                             .onSizeChanged { size ->
                                 val nextHeight = size.height.toFloat()
                                 headerHeightPx = nextHeight
                                 headerOffsetPx = headerOffsetPx.coerceIn(-nextHeight, 0f)
                             }
-                            .background(MaterialTheme.colorScheme.surface),
+                            .graphicsLayer {
+                                translationY = headerOffsetPx
+                            }
+                            .hazeEffect(
+                                state = hazeState,
+                                style = barHazeStyle,
+                            ),
                     ) {
+                        Spacer(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .windowInsetsTopHeight(WindowInsets.statusBars),
+                        )
+
                         CenterAlignedTopAppBar(
                             windowInsets = WindowInsets(0, 0, 0, 0),
                             title = {
@@ -348,8 +405,8 @@ fun OjoHomeScreen(
                                 }
                             },
                             colors = TopAppBarDefaults.centerAlignedTopAppBarColors(
-                                containerColor = MaterialTheme.colorScheme.surface,
-                                scrolledContainerColor = MaterialTheme.colorScheme.surface,
+                                containerColor = Color.Transparent,
+                                scrolledContainerColor = Color.Transparent,
                             ),
                         )
 
@@ -372,16 +429,25 @@ fun OjoHomeScreen(
                         )
                     }
 
-                    // Solid status bar backdrop so collapsed top header hides cleanly behind the status bar
+                    // Persistent progressive status bar blur scrim (statusBars + 12.dp fade transition)
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .windowInsetsTopHeight(WindowInsets.statusBars)
+                            .height(statusBarTopDp + 12.dp)
                             .align(Alignment.TopCenter)
-                            .background(MaterialTheme.colorScheme.surface),
+                            .hazeEffect(
+                                state = hazeState,
+                                style = statusBarHazeStyle,
+                            ) {
+                                progressive = HazeProgressive.verticalGradient(
+                                    startIntensity = 1f,
+                                    endIntensity = 0f,
+                                )
+                            }
+                            .background(statusBarFadeBrush),
                     )
 
-                    // Floating-style edge-to-edge bottom bar that hides cleanly on upward scroll
+                    // Unified frosted-glass bottom navigation bar matching the top bar material
                     OjoBottomNavigationBar(
                         selectedTabIndex = selectedTabIndex,
                         onSelectTab = { index ->
@@ -389,6 +455,8 @@ fun OjoHomeScreen(
                             headerOffsetPx = 0f
                             bottomBarVisible = true
                         },
+                        hazeState = hazeState,
+                        hazeStyle = barHazeStyle,
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
                             .onSizeChanged { size ->
@@ -523,7 +591,7 @@ private fun FeedGroupBar(
                 color = if (selected) {
                     MaterialTheme.colorScheme.primaryContainer
                 } else {
-                    MaterialTheme.colorScheme.surfaceContainerLow
+                    MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.72f)
                 },
                 modifier = Modifier
                     .clip(RoundedCornerShape(18.dp))
@@ -549,12 +617,19 @@ private fun FeedGroupBar(
 private fun OjoBottomNavigationBar(
     selectedTabIndex: Int,
     onSelectTab: (Int) -> Unit,
+    hazeState: HazeState,
+    hazeStyle: HazeStyle,
     modifier: Modifier = Modifier,
 ) {
     Surface(
-        color = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.96f),
+        color = Color.Transparent,
         tonalElevation = 0.dp,
-        modifier = modifier.fillMaxWidth(),
+        modifier = modifier
+            .fillMaxWidth()
+            .hazeEffect(
+                state = hazeState,
+                style = hazeStyle,
+            ),
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
             HorizontalDivider(
@@ -630,12 +705,13 @@ private fun OjoBottomNavigationBar(
 private fun PlaceholderTabContent(
     title: String,
     subtitle: String,
-    topPadding: androidx.compose.ui.unit.Dp,
+    topPadding: Dp,
+    bottomPadding: Dp,
 ) {
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(top = topPadding, start = 32.dp, end = 32.dp, bottom = 88.dp),
+            .padding(top = topPadding, start = 32.dp, end = 32.dp, bottom = bottomPadding),
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
