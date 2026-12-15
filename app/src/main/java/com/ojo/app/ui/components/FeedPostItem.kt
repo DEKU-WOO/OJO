@@ -6,6 +6,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -282,22 +283,29 @@ fun FeedPostItem(
         }
 
         // Full-bleed horizontal media gallery aligned to content left edge (74.dp)
+        // 3-tier aspect ratio (4:3 / 1:1 / 3:4) + fixed 186.dp height + 82% max content width cap
         if (imageItems.isNotEmpty()) {
             Spacer(modifier = Modifier.height(10.dp))
-            LazyRow(
-                modifier = Modifier.fillMaxWidth(),
-                contentPadding = PaddingValues(start = 74.dp, end = 20.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                itemsIndexed(
-                    items = imageItems,
-                    key = { index, item -> "${post.id}_img_${index}_${item.bmiddleUrl}" },
-                ) { _, media ->
-                    PostMediaCard(
-                        media = media,
-                        isSingle = imageItems.size == 1,
-                        onDownloadClick = { onActionClick("原图下载 · Phase 2 接入 MediaStore") },
-                    )
+            BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                val maxContentWidth = (maxWidth - 74.dp - 20.dp).coerceAtLeast(160.dp)
+                val maxCardWidth = (maxContentWidth * 0.82f).coerceAtLeast(120.dp)
+                LazyRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    contentPadding = PaddingValues(start = 74.dp, end = 20.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    itemsIndexed(
+                        items = imageItems,
+                        key = { index, item -> "${post.id}_img_${index}_${item.bmiddleUrl}" },
+                    ) { _, media ->
+                        PostMediaCard(
+                            media = media,
+                            galleryHeight = 186.dp,
+                            maxCardWidth = maxCardWidth,
+                            cornerRadius = 12.dp,
+                            onDownloadClick = { onActionClick("原图下载 · Phase 2 接入 MediaStore") },
+                        )
+                    }
                 }
             }
         }
@@ -562,24 +570,27 @@ private fun RepostBlock(
                 }
             }
 
-            // Large horizontal image gallery inside repost (~85% of main post gallery scale, 178.dp height)
+            // Horizontal image gallery inside repost: 3-tier ratio (4:3 / 1:1 / 3:4), 158.dp height, 82% width cap
             if (repostImages.isNotEmpty()) {
                 Spacer(modifier = Modifier.height(10.dp))
-                LazyRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    itemsIndexed(
-                        items = repostImages,
-                        key = { idx, item -> "rt_${repost.id}_${idx}_${item.bmiddleUrl}" },
-                    ) { _, img ->
-                        PostMediaCard(
-                            media = img,
-                            isSingle = repostImages.size == 1,
-                            onDownloadClick = { onActionClick("原图下载 · Phase 2 接入 MediaStore") },
-                            cardHeightOverride = 178.dp,
-                            cornerRadius = 10.dp,
-                        )
+                BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                    val maxCardWidth = (maxWidth * 0.82f).coerceAtLeast(110.dp)
+                    LazyRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        itemsIndexed(
+                            items = repostImages,
+                            key = { idx, item -> "rt_${repost.id}_${idx}_${item.bmiddleUrl}" },
+                        ) { _, img ->
+                            PostMediaCard(
+                                media = img,
+                                galleryHeight = 158.dp,
+                                maxCardWidth = maxCardWidth,
+                                cornerRadius = 10.dp,
+                                onDownloadClick = { onActionClick("原图下载 · Phase 2 接入 MediaStore") },
+                            )
+                        }
                     }
                 }
             }
@@ -697,27 +708,20 @@ private fun ExternalLinkSummaryCard(
 @Composable
 private fun PostMediaCard(
     media: PostMediaItem,
-    isSingle: Boolean,
-    onDownloadClick: () -> Unit,
-    cardHeightOverride: Dp? = null,
+    galleryHeight: Dp,
+    maxCardWidth: Dp,
     cornerRadius: Dp = 12.dp,
+    onDownloadClick: () -> Unit,
 ) {
-    val cardHeight = cardHeightOverride ?: if (isSingle) 212.dp else 206.dp
-    val cardWidth = remember(media.width, media.height, isSingle, cardHeight) {
-        if (media.width > 0 && media.height > 0) {
-            val ratio = (media.width.toFloat() / media.height.toFloat()).coerceIn(0.68f, 1.48f)
-            (cardHeight.value * ratio).dp
-        } else if (cardHeightOverride != null) {
-            if (isSingle) 226.dp else 182.dp
-        } else {
-            if (isSingle) 256.dp else 208.dp
-        }
+    val cardWidth = remember(media.width, media.height, galleryHeight, maxCardWidth) {
+        val displayRatio = resolveGalleryAspectRatio(media.width, media.height)
+        minOf(galleryHeight * displayRatio, maxCardWidth)
     }
 
     Box(
         modifier = Modifier
             .width(cardWidth)
-            .height(cardHeight)
+            .height(galleryHeight)
             .clip(RoundedCornerShape(cornerRadius))
             .background(MaterialTheme.colorScheme.surfaceContainer),
     ) {
@@ -909,6 +913,19 @@ private fun FeedActionButton(
             style = MaterialTheme.typography.labelMedium,
             color = tint,
         )
+    }
+}
+
+private fun resolveGalleryAspectRatio(width: Int, height: Int): Float {
+    val rawRatio = if (width > 0 && height > 0) {
+        width.toFloat() / height.toFloat()
+    } else {
+        1f
+    }
+    return when {
+        rawRatio > 1.15f -> 4f / 3f
+        rawRatio < 0.85f -> 3f / 4f
+        else -> 1f
     }
 }
 
