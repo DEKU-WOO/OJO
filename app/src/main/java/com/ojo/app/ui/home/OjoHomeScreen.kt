@@ -139,11 +139,12 @@ fun OjoHomeScreen(
     val barSurfaceColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f)
     val barDividerColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.12f)
 
-    // Persistent top status bar gentle gradient scrim (exact statusBars height, 0.62f -> 0.28f -> Transparent)
+    // Persistent top status bar smooth 3-segment gradient scrim (exact statusBars height, 0.92f -> 0.68f -> 0.36f -> Transparent)
     val statusBarScrimBrush = remember(backgroundColor) {
         Brush.verticalGradient(
-            0.0f to backgroundColor.copy(alpha = 0.62f),
-            0.55f to backgroundColor.copy(alpha = 0.28f),
+            0.0f to backgroundColor.copy(alpha = 0.92f),
+            0.35f to backgroundColor.copy(alpha = 0.68f),
+            0.70f to backgroundColor.copy(alpha = 0.36f),
             1.0f to Color.Transparent,
         )
     }
