@@ -89,15 +89,20 @@ class WeiboHttpClient(
         requireWriteToken: Boolean = true,
         allowCaptchaRetry: Boolean = true,
     ): JsonElement {
-        val token = if (requireWriteToken) ensureWriteToken() else sessionStorage.getSessionSnapshot()?.xsrfToken.orEmpty()
-        return executeWithRiskRetry(
+        var token = if (requireWriteToken) {
+            ensureWriteToken(forceRefresh = false)
+        } else {
+            sessionStorage.getSessionSnapshot()?.xsrfToken.orEmpty()
+        }
+
+        suspend fun executeOnce(activeToken: String): JsonElement = executeWithRiskRetry(
             domain = WeiboDomain.MOBILE,
             url = resolveMobileUrl(pathOrUrl),
             allowCaptchaRetry = allowCaptchaRetry,
         ) {
             val session = sessionStorage.getSessionSnapshot()
             val cookies = SessionStorage.normalizeCookieHeader(session?.mobileCookies.orEmpty())
-            val effectiveToken = token.ifBlank {
+            val effectiveToken = activeToken.ifBlank {
                 SessionStorage.extractCookieValue(cookies, "XSRF-TOKEN").orEmpty()
             }
             val cookieHeader = if (effectiveToken.isNotBlank()) {
@@ -131,6 +136,27 @@ class WeiboHttpClient(
                 }
                 .build()
         }
+
+        val firstResult = executeOnce(token)
+        if (!requireWriteToken) return firstResult
+
+        val rootObj = firstResult as? JsonObject
+        val ok = rootObj?.intField("ok")
+        val msg = rootObj?.strField("msg", "message").orEmpty()
+        val looksLikeStaleToken = ok == 0 && (
+            msg.contains("st", ignoreCase = true) ||
+                msg.contains("token", ignoreCase = true) ||
+                msg.contains("验证") ||
+                msg.contains("非法") ||
+                msg.contains("过期") ||
+                msg.contains("参数")
+            )
+        if (looksLikeStaleToken) {
+            OjoAppLogger.w("HTTP", "写操作令牌可能已失效 ($msg)，正在刷新 /api/config 后重试")
+            token = ensureWriteToken(forceRefresh = true)
+            return executeOnce(token)
+        }
+        return firstResult
     }
 
     suspend fun getDesktopJson(
@@ -238,9 +264,9 @@ class WeiboHttpClient(
         )
     }
 
-    suspend fun ensureWriteToken(): String {
+    suspend fun ensureWriteToken(forceRefresh: Boolean = false): String {
         val current = sessionStorage.getSessionSnapshot()
-        if (current != null && current.xsrfToken.isNotBlank()) {
+        if (!forceRefresh && current != null && current.xsrfToken.isNotBlank()) {
             return current.xsrfToken
         }
         val configRoot = getMobileJson("/api/config")

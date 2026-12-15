@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -56,6 +57,7 @@ import com.ojo.app.data.update.ReleaseInfo
 import com.ojo.app.data.update.UpdateConfig
 import com.ojo.app.data.update.UpdateMirrorOption
 import com.ojo.app.ui.components.AppUpdateDialog
+import com.ojo.app.ui.components.OjoMarkdownText
 import kotlinx.coroutines.launch
 
 @Composable
@@ -227,22 +229,29 @@ fun AboutAndHelpScreen(
     }
 
     if (showVersionNotesDialog) {
+        val currentVersionMarkdown = remember {
+            """
+            ### 构建信息
+            - 当前版本：`${BuildConfig.VERSION_NAME}`（构建号 `#${BuildConfig.VERSION_CODE}`）
+            #### 核心特性
+            - **登录与安全**：双域名 WebView 登录与 Android Keystore `AES-GCM` 加密会话、全局风控滑块协调器。
+            - **顺序阅读闭环**：记住上次关注分组与横向分组栏自动露头、切分组自动原地锚定刷新、M3 Expressive 下拉刷新对称接力与长文四道安全阀预加载。
+            - **卡片与互动**：五等分操作栏接通真实微博收藏闭环、月饼花边大 V 徽章、团子 AI 矢量图标、转发大图画廊与视频/外链卡片。
+            - **自动更新**：支持 GitHub Releases 自动发布、国内镜像源加速下载与无缝覆盖安装。
+            """.trimIndent()
+        }
         AlertDialog(
             onDismissRequest = { showVersionNotesDialog = false },
             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
             title = { Text("大眼仔 OJO ${BuildConfig.VERSION_NAME}") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(
-                        text = "构建号：#${BuildConfig.VERSION_CODE}",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.primary,
-                    )
-                    Text(
-                        text = "• Phase 1 核心能力：双域名 WebView 登录与 Keystore AES-GCM 加密会话、全局风控滑块协调器、Room 本地持久化与屏蔽词过滤。\n• 顺序阅读闭环：记住上次关注分组与横向分组条自动露头、阅读锚点精准恢复、原地锚定下拉刷新、时间断层补齐与长文四道安全阀静默预加载。\n• 应用内更新：支持 GitHub Releases 自动发布、国内镜像源加速下载与无缝覆盖安装。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 260.dp)
+                        .verticalScroll(rememberScrollState()),
+                ) {
+                    OjoMarkdownText(markdown = currentVersionMarkdown)
                 }
             },
             confirmButton = {

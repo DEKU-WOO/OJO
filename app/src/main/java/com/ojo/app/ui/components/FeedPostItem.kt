@@ -22,6 +22,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.FavoriteBorder
@@ -30,6 +31,7 @@ import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Repeat
 import androidx.compose.material.icons.outlined.UnfoldMore
 import androidx.compose.material.icons.outlined.VolumeOff
+import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.CircularProgressIndicator
@@ -50,8 +52,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -95,12 +99,14 @@ fun FeedPostItem(
     post: PostEntity,
     onPostClick: () -> Unit,
     onActionClick: (String) -> Unit,
+    onFavoriteClick: () -> Unit,
     onRequestLongText: (String) -> Unit,
     onFetchRetweetLongText: suspend (String) -> Result<String>,
     onMoreClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val accentColor = MaterialTheme.colorScheme.primary
+    val haptic = LocalHapticFeedback.current
     var isLongTextExpanded by remember(post.id) { mutableStateOf(false) }
 
     val displayBody = remember(post.textPlain, post.longText, post.isLongText, isLongTextExpanded) {
@@ -298,50 +304,80 @@ fun FeedPostItem(
 
         Spacer(modifier = Modifier.height(12.dp))
 
-        // Bottom action bar aligned with content left edge (74.dp)
+        // Equal 5-slot bottom action bar aligned with content left edge (74.dp) to right edge
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 74.dp, end = 12.dp),
+                .padding(start = 68.dp, end = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            FeedActionButton(
-                icon = Icons.Outlined.Repeat,
-                count = post.repostsCount,
-                contentDescription = "转发",
-                onClick = { onActionClick("转发 · Phase 2 接入") },
-            )
-            FeedActionButton(
-                icon = Icons.Outlined.ChatBubbleOutline,
-                count = post.commentsCount,
-                contentDescription = "评论",
-                onClick = { onActionClick("评论 · Phase 2 接入") },
-            )
-            FeedActionButton(
-                icon = if (post.liked) Icons.Rounded.Favorite else Icons.Outlined.FavoriteBorder,
-                count = post.attitudesCount,
-                tint = if (post.liked) {
-                    MaterialTheme.colorScheme.primary
-                } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant
-                },
-                contentDescription = "点赞",
-                onClick = { onActionClick("点赞 · Phase 2 接入") },
-            )
-            Box(
-                modifier = Modifier
-                    .clip(CircleShape)
-                    .clickable(onClick = onMoreClick)
-                    .padding(6.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.MoreVert,
-                    contentDescription = "更多",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(18.dp),
+            Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                FeedActionButton(
+                    icon = Icons.Outlined.Repeat,
+                    count = post.repostsCount,
+                    contentDescription = "转发",
+                    onClick = { onActionClick("转发 · Phase 2 接入") },
                 )
+            }
+            Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                FeedActionButton(
+                    icon = Icons.Outlined.ChatBubbleOutline,
+                    count = post.commentsCount,
+                    contentDescription = "评论",
+                    onClick = { onActionClick("评论 · Phase 2 接入") },
+                )
+            }
+            Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                FeedActionButton(
+                    icon = if (post.liked) Icons.Rounded.Favorite else Icons.Outlined.FavoriteBorder,
+                    count = post.attitudesCount,
+                    tint = if (post.liked) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    contentDescription = "点赞",
+                    onClick = { onActionClick("点赞 · Phase 2 接入") },
+                )
+            }
+            Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                Box(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .clickable {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onFavoriteClick()
+                        }
+                        .padding(6.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = if (post.favorited) Icons.Rounded.Bookmark else Icons.Outlined.BookmarkBorder,
+                        contentDescription = if (post.favorited) "取消收藏" else "收藏",
+                        tint = if (post.favorited) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        modifier = Modifier.size(18.5.dp),
+                    )
+                }
+            }
+            Box(modifier = Modifier.weight(0.75f), contentAlignment = Alignment.CenterEnd) {
+                Box(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .clickable(onClick = onMoreClick)
+                        .padding(6.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.MoreVert,
+                        contentDescription = "更多",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.5.dp),
+                    )
+                }
             }
         }
     }
@@ -866,7 +902,7 @@ private fun FeedActionButton(
             imageVector = icon,
             contentDescription = contentDescription,
             tint = tint,
-            modifier = Modifier.size(17.dp),
+            modifier = Modifier.size(18.dp),
         )
         Text(
             text = formatCount(count),

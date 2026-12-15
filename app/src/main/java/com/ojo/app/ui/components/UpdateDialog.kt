@@ -74,10 +74,8 @@ fun AppUpdateDialog(
                         .heightIn(max = 220.dp)
                         .verticalScroll(rememberScrollState()),
                 ) {
-                    Text(
-                        text = release.releaseNotes,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurface,
+                    OjoMarkdownText(
+                        markdown = release.releaseNotes,
                     )
                 }
 

@@ -19,6 +19,9 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.intOrNull
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import java.util.concurrent.TimeUnit
 
@@ -151,6 +154,57 @@ class FeedRepository(
 
     suspend fun removeBlockRule(id: Long) = withContext(Dispatchers.IO) {
         blockRuleDao.deleteById(id)
+    }
+
+    /**
+     * Toggles favorite state via real Weibo mobile API (`/api/favorites/create` or `/api/favorites/destroy`)
+     * with optimistic Room update + [PostChangeBus] broadcast and automatic rollback on failure.
+     */
+    suspend fun toggleFavorite(post: PostEntity): Result<Boolean> = withContext(Dispatchers.IO) {
+        val previous = post.favorited
+        val target = !previous
+
+        // Optimistic update + global event broadcast (also protects post from Room eviction)
+        postDao.updateFavoriteState(post.id, target)
+        httpClient.postChangeBus.emit(PostChangeEvent.FavoriteChanged(post.id, target))
+
+        val endpoint = if (target) {
+            "https://m.weibo.cn/api/favorites/create"
+        } else {
+            "https://m.weibo.cn/api/favorites/destroy"
+        }
+        val referer = "https://m.weibo.cn/detail/${post.mid.ifBlank { post.id }}"
+
+        val outcome = runCatching {
+            val root = httpClient.postMobileForm(
+                pathOrUrl = endpoint,
+                params = mapOf("id" to post.id),
+                referer = referer,
+                requireWriteToken = true,
+            )
+            val obj = root as? JsonObject
+            val ok = (obj?.get("ok") as? JsonPrimitive)?.intOrNull
+            val msg = ((obj?.get("msg") as? JsonPrimitive)?.content
+                ?: (obj?.get("message") as? JsonPrimitive)?.content).orEmpty()
+
+            val alreadyInDesiredState = (target && msg.contains("已收藏")) || (!target && msg.contains("未收藏"))
+            if (ok != 1 && !alreadyInDesiredState) {
+                error(msg.ifBlank { if (target) "收藏失败，请稍后重试" else "取消收藏失败，请稍后重试" })
+            }
+            OjoAppLogger.i("Favorite", "${if (target) "收藏" else "取消收藏"}成功 id=${post.id}")
+            target
+        }
+
+        if (outcome.isFailure) {
+            // Rollback optimistic update on failure
+            postDao.updateFavoriteState(post.id, previous)
+            httpClient.postChangeBus.emit(PostChangeEvent.FavoriteChanged(post.id, previous))
+            OjoAppLogger.w(
+                "Favorite",
+                "${if (target) "收藏" else "取消收藏"}失败已回滚 id=${post.id}: ${outcome.exceptionOrNull()?.message}",
+            )
+        }
+        outcome
     }
 
     /**
