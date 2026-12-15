@@ -46,7 +46,6 @@ import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -134,10 +133,9 @@ fun OjoHomeScreen(
     var bottomBarVisible by remember { mutableStateOf(true) }
     var bottomBarHeightPx by remember { mutableFloatStateOf(0f) }
 
-    // Unified translucent purple surface & hairline divider shared by top and bottom bars (zero flicker, 120Hz)
+    // Unified translucent purple surface shared by top and bottom bars (borderless, zero flicker, 120Hz)
     val backgroundColor = MaterialTheme.colorScheme.background
     val barSurfaceColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f)
-    val barDividerColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.12f)
 
     // Persistent top status bar smooth 3-segment gradient scrim (exact statusBars height, 0.92f -> 0.68f -> 0.36f -> Transparent)
     val statusBarScrimBrush = remember(backgroundColor) {
@@ -405,11 +403,6 @@ fun OjoHomeScreen(
                                 },
                             )
                         }
-
-                        HorizontalDivider(
-                            thickness = 0.5.dp,
-                            color = barDividerColor,
-                        )
                     }
 
                     // Persistent top status bar vertical gradient scrim aligned strictly to WindowInsets.statusBars
@@ -430,7 +423,6 @@ fun OjoHomeScreen(
                             bottomBarVisible = true
                         },
                         containerColor = barSurfaceColor,
-                        dividerColor = barDividerColor,
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
                             .onSizeChanged { size ->
@@ -592,7 +584,6 @@ private fun OjoBottomNavigationBar(
     selectedTabIndex: Int,
     onSelectTab: (Int) -> Unit,
     containerColor: Color,
-    dividerColor: Color,
     modifier: Modifier = Modifier,
 ) {
     Surface(
@@ -600,19 +591,14 @@ private fun OjoBottomNavigationBar(
         tonalElevation = 0.dp,
         modifier = modifier.fillMaxWidth(),
     ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
-            HorizontalDivider(
-                thickness = 0.5.dp,
-                color = dividerColor,
-            )
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .navigationBarsPadding()
-                    .height(58.dp),
-                horizontalArrangement = Arrangement.SpaceEvenly,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .height(58.dp),
+            horizontalArrangement = Arrangement.SpaceEvenly,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
                 HomeNavTab.entries.forEachIndexed { index, tab ->
                     val selected = index == selectedTabIndex
                     val tint = if (selected) {
@@ -656,14 +642,13 @@ private fun OjoBottomNavigationBar(
                                 modifier = Modifier.size(22.dp),
                             )
                         }
-                        Spacer(modifier = Modifier.height(2.dp))
-                        Text(
-                            text = tab.label,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = tint,
-                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                        )
-                    }
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = tab.label,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = tint,
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                    )
                 }
             }
         }
