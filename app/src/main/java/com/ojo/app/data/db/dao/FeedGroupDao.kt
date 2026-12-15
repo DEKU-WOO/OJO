@@ -33,6 +33,9 @@ interface FeedGroupDao {
     @Query("UPDATE feed_groups SET isVisible = :isVisible, userCustomized = 1 WHERE gid = :gid AND isDefault = 0")
     suspend fun updateVisibility(gid: String, isVisible: Boolean)
 
+    @Query("DELETE FROM feed_groups WHERE isDefault = 0 AND gid IN (:gids)")
+    suspend fun deleteByGids(gids: List<String>): Int
+
     @Query("DELETE FROM feed_groups WHERE isDefault = 0 AND gid NOT IN (:keepGids)")
     suspend fun deleteCustomGroupsNotIn(keepGids: List<String>)
 

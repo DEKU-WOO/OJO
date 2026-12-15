@@ -126,27 +126,46 @@ object WeiboFeedParser {
             desktopGroups.forEach { sectionEl ->
                 val section = sectionEl as? JsonObject ?: return@forEach
                 val sectionTitle = section.str("title", "name").trim()
+                if (isPublicChannelSection(sectionTitle)) return@forEach
+
                 val items = section["group"] as? JsonArray ?: return@forEach
                 items.forEach { groupEl ->
                     val g = groupEl as? JsonObject ?: return@forEach
                     val gid = g.str("gid", "list_id", "id")
                     val title = g.str("title", "name").trim()
+                    val containerId = g.str("containerid")
+                    val groupType = g.str("type")
+                    val sysGroup = g.intValue("sysgroup", "sys_group")
+                    val ownerUid = g.str("uid")
+
                     if (gid.isBlank() || title.isBlank() || !seen.add(gid)) return@forEach
                     if (title == "全部关注" || title == "全部微博") return@forEach
 
-                    val classification = classifyWeiboGroup(
+                    // Strictly discard Weibo public discovery channels; never ingest into Room
+                    if (
+                        isPublicDiscoveryChannel(
+                            gid = gid,
+                            title = title,
+                            containerId = containerId,
+                            sectionTitle = sectionTitle,
+                            groupType = groupType,
+                        )
+                    ) {
+                        return@forEach
+                    }
+
+                    val classification = classifyFollowingGroup(
                         gid = gid,
                         title = title,
-                        containerId = g.str("containerid"),
                         sectionTitle = sectionTitle,
-                        sysGroup = g.intValue("sysgroup", "sys_group"),
-                        ownerUid = g.str("uid"),
-                        groupType = g.str("type"),
-                    )
+                        sysGroup = sysGroup,
+                        ownerUid = ownerUid,
+                    ) ?: return@forEach
+
                     parsedItems += FeedGroupEntity(
                         gid = gid,
                         title = title,
-                        containerId = g.str("containerid"),
+                        containerId = containerId,
                         sortOrder = 0,
                         isDefault = false,
                         isCustom = classification.isCustom,
@@ -199,54 +218,92 @@ object WeiboFeedParser {
     )
 
     private fun isSpecialFollowingGroup(title: String, gid: String): Boolean =
-        title == "特别关注" || gid.endsWith("0003") && title.contains("特别关注")
+        title == "特别关注" || (gid.endsWith("0003") && title.contains("特别关注"))
 
-    /**
-     * Dynamically distinguishes user-created custom groups from Weibo built-in filters & public channels
-     * without hardcoding any user group names.
-     */
-    private fun classifyWeiboGroup(
-        gid: String,
-        title: String,
-        containerId: String,
-        sectionTitle: String,
-        sysGroup: Int?,
-        ownerUid: String,
-        groupType: String,
-    ): GroupClassification {
-        if (isSpecialFollowingGroup(title, gid)) {
-            return GroupClassification(isCustom = false, defaultVisible = true)
-        }
-
-        val isPublicChannelSection = sectionTitle.contains("热门") ||
+    private fun isPublicChannelSection(sectionTitle: String): Boolean {
+        if (sectionTitle.isBlank()) return false
+        return sectionTitle.contains("热门") ||
+            sectionTitle.contains("发现") ||
             sectionTitle.contains("推荐") ||
             sectionTitle.contains("频道") ||
             sectionTitle.contains("榜单") ||
             sectionTitle.contains("同城")
+    }
 
-        val isBuiltInSystemFilter = title in BUILT_IN_HIDDEN_SYSTEM_TITLES ||
-            containerId.startsWith("102803") ||
-            containerId.contains("_-_") ||
-            groupType.equals("hot", ignoreCase = true) ||
-            groupType.equals("channel", ignoreCase = true)
-
-        val isExplicitSystem = (sysGroup != null && sysGroup != 0) || isPublicChannelSection || isBuiltInSystemFilter
-
-        // User-created custom groups in Weibo have sysgroup == 0 (or absent), belong to user's own list (uid present or long numeric gid),
-        // or sit in the "自定义分组" / "我的分组" section and are not system built-in filters.
-        val isLongUserGid = gid.length >= 14 && gid.all { it.isDigit() }
-        val isCustomSection = sectionTitle.contains("自定义") || sectionTitle.contains("我的分组")
-        val isCustom = !isExplicitSystem && (
-            sysGroup == 0 ||
-                ownerUid.isNotBlank() ||
-                isCustomSection ||
-                isLongUserGid
-            )
-
-        return GroupClassification(
-            isCustom = isCustom,
-            defaultVisible = isCustom,
+    /**
+     * Identifies Weibo site-wide public discovery channels (热门/好物/历史/科技/同城/榜单 etc.)
+     * so they are never ingested into Room and any legacy entries can be purged automatically.
+     */
+    fun isPublicDiscoveryChannel(group: FeedGroupEntity): Boolean {
+        if (group.isDefault) return false
+        return isPublicDiscoveryChannel(
+            gid = group.gid,
+            title = group.title,
+            containerId = group.containerId,
+            sectionTitle = "",
+            groupType = "",
         )
+    }
+
+    fun isPublicDiscoveryChannel(
+        gid: String,
+        title: String,
+        containerId: String,
+        sectionTitle: String,
+        groupType: String,
+    ): Boolean {
+        val cleanTitle = title.trim()
+        if (cleanTitle == "全部关注" || isSpecialFollowingGroup(cleanTitle, gid)) return false
+        if (cleanTitle in FOLLOWING_SYSTEM_FILTER_TITLES) return false
+
+        if (isPublicChannelSection(sectionTitle)) return true
+        if (containerId.startsWith("102803") || gid.startsWith("102803")) return true
+        if (gid.contains("ctg1_", ignoreCase = true) || containerId.contains("ctg1_", ignoreCase = true)) return true
+        if (
+            groupType.equals("hot", ignoreCase = true) ||
+            groupType.equals("channel", ignoreCase = true) ||
+            groupType.equals("discover", ignoreCase = true) ||
+            groupType.equals("recommend", ignoreCase = true)
+        ) {
+            return true
+        }
+        return cleanTitle in PUBLIC_DISCOVERY_CHANNEL_TITLES
+    }
+
+    /**
+     * Keeps ONLY genuine following-system groups:
+     * - "特别关注" (system following group, default visible)
+     * - Other following system filters ("最新微博", "互相关注", "原创", "视频", etc., default hidden)
+     * - Current account's user-created custom groups (default visible, never hardcoded by name)
+     * Returns null for unrecognized non-following entries.
+     */
+    private fun classifyFollowingGroup(
+        gid: String,
+        title: String,
+        sectionTitle: String,
+        sysGroup: Int?,
+        ownerUid: String,
+    ): GroupClassification? {
+        if (isSpecialFollowingGroup(title, gid)) {
+            return GroupClassification(isCustom = false, defaultVisible = true)
+        }
+        if (title in FOLLOWING_SYSTEM_FILTER_TITLES) {
+            return GroupClassification(isCustom = false, defaultVisible = false)
+        }
+        // Reject explicit non-zero sysgroup items outside the following filter whitelist
+        if (sysGroup != null && sysGroup != 0) {
+            return null
+        }
+        val isLongUserGid = gid.length >= 14 && gid.all { it.isDigit() }
+        val isFollowingSection = sectionTitle.contains("自定义") ||
+            sectionTitle.contains("我的分组") ||
+            sectionTitle.contains("关注")
+        val isCustom = sysGroup == 0 || ownerUid.isNotBlank() || isFollowingSection || isLongUserGid
+        return if (isCustom) {
+            GroupClassification(isCustom = true, defaultVisible = true)
+        } else {
+            null
+        }
     }
 
     fun parseLongText(root: JsonElement): ParsedLongText? {
@@ -269,20 +326,32 @@ object WeiboFeedParser {
         val gid = obj.str("gid", "list_id", "id")
         val title = obj.str("title", "desc", "name").trim()
         val containerId = obj.str("containerid")
+        val groupType = obj.str("type")
         val resolvedId = gid.ifBlank { containerId }
         if (resolvedId.isBlank() || title.isBlank()) return null
         if (title == "全部关注" || title == "全部微博") return null
         if (!seen.add(resolvedId)) return null
 
-        val classification = classifyWeiboGroup(
+        if (
+            isPublicDiscoveryChannel(
+                gid = resolvedId,
+                title = title,
+                containerId = containerId,
+                sectionTitle = "",
+                groupType = groupType,
+            )
+        ) {
+            return null
+        }
+
+        val classification = classifyFollowingGroup(
             gid = resolvedId,
             title = title,
-            containerId = containerId,
             sectionTitle = "",
             sysGroup = obj.intValue("sysgroup", "sys_group"),
             ownerUid = obj.str("uid"),
-            groupType = obj.str("type"),
-        )
+        ) ?: return null
+
         return FeedGroupEntity(
             gid = resolvedId,
             title = title,
@@ -296,16 +365,42 @@ object WeiboFeedParser {
         )
     }
 
-    private val BUILT_IN_HIDDEN_SYSTEM_TITLES = setOf(
+    private val FOLLOWING_SYSTEM_FILTER_TITLES = setOf(
+        "特别关注",
         "最新微博",
         "互相关注",
         "好友圈",
         "原创",
         "原创微博",
         "视频",
+        "图片",
         "V+微博",
         "群微博",
         "悄悄关注",
+    )
+
+    private val PUBLIC_DISCOVERY_CHANNEL_TITLES = setOf(
+        "好物",
+        "历史",
+        "艺术",
+        "美妆",
+        "法律",
+        "设计",
+        "健康",
+        "音乐",
+        "游戏",
+        "电视剧",
+        "美食",
+        "国际",
+        "深度",
+        "财经",
+        "读书",
+        "股市",
+        "房产",
+        "家居",
+        "萌宠",
+        "科技",
+        "科普",
         "热门",
         "热门微博",
         "同城",
@@ -313,8 +408,37 @@ object WeiboFeedParser {
         "榜单",
         "热搜",
         "推荐",
-        "图片",
         "超话",
+        "明星",
+        "搞笑",
+        "情感",
+        "时尚",
+        "数码",
+        "汽车",
+        "体育",
+        "电影",
+        "动漫",
+        "摄影",
+        "旅游",
+        "星座",
+        "育儿",
+        "校园",
+        "军事",
+        "公益",
+        "媒体",
+        "政务",
+        "三农",
+        "职场",
+        "辟谣",
+        "综艺",
+        "运动健身",
+        "母婴",
+        "教育",
+        "人文",
+        "宗教",
+        "财经股票",
+        "互联网",
+        "电竞",
     )
 
     private fun collectCards(

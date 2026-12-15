@@ -59,6 +59,19 @@ class FeedRepository(
         if (groupDao.getById(PostEntity.GROUP_ALL_FOLLOWING) == null) {
             groupDao.upsert(FeedGroupEntity.defaultAllGroup())
         }
+        purgePublicDiscoveryChannelsLocked()
+    }
+
+    private suspend fun purgePublicDiscoveryChannelsLocked() {
+        val staleChannelGids = groupDao.getGroups()
+            .filter { !it.isDefault && WeiboFeedParser.isPublicDiscoveryChannel(it) }
+            .map { it.gid }
+        if (staleChannelGids.isNotEmpty()) {
+            val removed = groupDao.deleteByGids(staleChannelGids)
+            if (removed > 0) {
+                OjoAppLogger.i("FeedGroup", "已自动清理历史遗留的公共发现频道脏数据: $removed 项")
+            }
+        }
     }
 
     fun observeFeedGroups(): Flow<List<FeedGroupEntity>> = groupDao.observeVisibleGroups()
@@ -71,26 +84,26 @@ class FeedRepository(
         OjoAppLogger.i("FeedGroup", "更新分组显隐: gid=$gid -> visible=$isVisible")
     }
 
-    suspend fun moveGroupOrder(gid: String, moveUp: Boolean) = withContext(Dispatchers.IO) {
-        val current = groupDao.getGroups().toMutableList()
-        val index = current.indexOfFirst { it.gid == gid }
-        if (index < 0) return@withContext
-        // Keep "全部关注" locked at index 0
-        val targetIndex = if (moveUp) index - 1 else index + 1
-        if (targetIndex <= 0 || targetIndex !in current.indices || current[index].isDefault) {
-            return@withContext
+    suspend fun saveGroupOrder(orderedGroups: List<FeedGroupEntity>) = withContext(Dispatchers.IO) {
+        if (orderedGroups.isEmpty()) return@withContext
+        val now = System.currentTimeMillis()
+        // Always lock default "全部关注" at sortOrder 0
+        val defaultGroup = orderedGroups.firstOrNull { it.isDefault } ?: FeedGroupEntity.defaultAllGroup()
+        val others = orderedGroups.filter { !it.isDefault }
+        val normalized = buildList {
+            add(defaultGroup.copy(sortOrder = 0, isVisible = true, updatedAtMillis = now))
+            others.forEachIndexed { idx, group ->
+                add(
+                    group.copy(
+                        sortOrder = idx + 1,
+                        userCustomized = true,
+                        updatedAtMillis = now,
+                    ),
+                )
+            }
         }
-        val item = current.removeAt(index)
-        current.add(targetIndex, item)
-        val reordered = current.mapIndexed { idx, group ->
-            group.copy(
-                sortOrder = idx,
-                userCustomized = if (group.isDefault) false else true,
-                updatedAtMillis = System.currentTimeMillis(),
-            )
-        }
-        groupDao.upsertAll(reordered)
-        OjoAppLogger.i("FeedGroup", "调整分组排序: ${item.title} -> 位置 #$targetIndex")
+        groupDao.upsertAll(normalized)
+        OjoAppLogger.i("FeedGroup", "已批量持久化拖拽后的分组排序（共 ${normalized.size} 项）")
     }
 
     /**
@@ -151,7 +164,7 @@ class FeedRepository(
 
         val parsed = runCatching {
             val desktopRoot = httpClient.getDesktopJson(
-                "https://weibo.com/ajax/feed/allGroups?is_new_segment=1&fetch_hot=1",
+                "https://weibo.com/ajax/feed/allGroups?is_new_segment=1&fetch_hot=0",
             )
             WeiboFeedParser.parseFeedGroups(desktopRoot)
         }.getOrElse { desktopErr ->

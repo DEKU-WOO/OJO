@@ -1,6 +1,11 @@
 package com.ojo.app.ui.settings
 
-import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -14,32 +19,42 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
-import androidx.compose.material.icons.outlined.ArrowDownward
-import androidx.compose.material.icons.outlined.ArrowUpward
+import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.rounded.DragHandle
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.ojo.app.data.db.entity.FeedGroupEntity
 import com.ojo.app.data.feed.FeedRepository
@@ -53,11 +68,45 @@ fun FeedGroupManageScreen(
     onBack: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
+    val haptic = LocalHapticFeedback.current
+    val lazyListState = rememberLazyListState()
+
     var isSyncing by remember { mutableStateOf(false) }
 
-    val allGroups by feedRepository.observeAllFeedGroups().collectAsStateWithLifecycle(
+    val roomGroups by feedRepository.observeAllFeedGroups().collectAsStateWithLifecycle(
         initialValue = listOf(FeedGroupEntity.defaultAllGroup()),
     )
+
+    // In-memory working list for zero-jank native drag reordering
+    var displayGroups by remember { mutableStateOf(roomGroups) }
+    var draggingGroupId by remember { mutableStateOf<String?>(null) }
+    var draggingOffsetY by remember { mutableFloatStateOf(0f) }
+
+    LaunchedEffect(roomGroups, draggingGroupId) {
+        if (draggingGroupId == null) {
+            displayGroups = roomGroups
+        }
+    }
+
+    fun swapItemsAndCompensate(fromIndex: Int, toIndex: Int, offsetDelta: Float) {
+        val mutable = displayGroups.toMutableList()
+        if (fromIndex !in mutable.indices || toIndex !in mutable.indices) return
+        val moved = mutable.removeAt(fromIndex)
+        mutable.add(toIndex, moved)
+        displayGroups = mutable
+        draggingOffsetY += offsetDelta
+        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+    }
+
+    fun finishDraggingAndPersist() {
+        if (draggingGroupId == null) return
+        val snapshot = displayGroups.toList()
+        draggingGroupId = null
+        draggingOffsetY = 0f
+        scope.launch {
+            feedRepository.saveGroupOrder(snapshot)
+        }
+    }
 
     Column(
         modifier = Modifier
@@ -82,14 +131,14 @@ fun FeedGroupManageScreen(
             },
             actions = {
                 IconButton(
-                    enabled = !isSyncing,
+                    enabled = !isSyncing && draggingGroupId == null,
                     onClick = {
                         isSyncing = true
                         scope.launch {
                             runCatching { feedRepository.syncFeedGroups() }
                                 .onSuccess { synced ->
                                     val visibleCount = synced.count { it.isVisible }
-                                    onShowHint("已同步 ${synced.size} 个分组（当前显示 $visibleCount 个）")
+                                    onShowHint("已同步 ${synced.size} 个关注分组（当前显示 $visibleCount 个）")
                                 }
                                 .onFailure { t ->
                                     onShowHint(t.message ?: "同步最新分组失败")
@@ -121,7 +170,7 @@ fun FeedGroupManageScreen(
         )
 
         Text(
-            text = "开启的分组会按顺序显示在主页顶部；同步最新分组时将保留您手动调整的开关与排序。",
+            text = "按住左侧 ≡ 手柄上下拖拽即可调整顺序，右侧开关控制是否在主页顶栏显示。",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(horizontal = 24.dp, vertical = 6.dp),
@@ -130,38 +179,134 @@ fun FeedGroupManageScreen(
         Spacer(modifier = Modifier.height(6.dp))
 
         LazyColumn(
+            state = lazyListState,
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(bottom = 24.dp),
+            contentPadding = PaddingValues(bottom = 28.dp),
         ) {
             itemsIndexed(
-                items = allGroups,
+                items = displayGroups,
                 key = { _, item -> item.gid },
-            ) { index, group ->
-                FeedGroupManageRow(
-                    group = group,
-                    canMoveUp = !group.isDefault && index > 1,
-                    canMoveDown = !group.isDefault && index < allGroups.lastIndex,
-                    onToggleVisibility = { checked ->
-                        scope.launch {
-                            feedRepository.setGroupVisibility(group.gid, checked)
-                        }
-                    },
-                    onMoveUp = {
-                        scope.launch {
-                            feedRepository.moveGroupOrder(group.gid, moveUp = true)
-                        }
-                    },
-                    onMoveDown = {
-                        scope.launch {
-                            feedRepository.moveGroupOrder(group.gid, moveUp = false)
-                        }
-                    },
+            ) { _, group ->
+                val isDragging = draggingGroupId == group.gid
+                val itemScale by animateFloatAsState(
+                    targetValue = if (isDragging) 1.03f else 1f,
+                    animationSpec = tween(durationMillis = 140),
+                    label = "dragItemScale",
                 )
-                HorizontalDivider(
-                    modifier = Modifier.padding(horizontal = 24.dp),
-                    thickness = 0.5.dp,
-                    color = MaterialTheme.colorScheme.outlineVariant,
+                val itemElevation by animateDpAsState(
+                    targetValue = if (isDragging) 8.dp else 0.dp,
+                    animationSpec = tween(durationMillis = 140),
+                    label = "dragItemElevation",
                 )
+                val containerColor by animateColorAsState(
+                    targetValue = if (isDragging) {
+                        MaterialTheme.colorScheme.surfaceContainerHigh
+                    } else {
+                        MaterialTheme.colorScheme.background
+                    },
+                    animationSpec = tween(durationMillis = 140),
+                    label = "dragItemColor",
+                )
+
+                val itemModifier = if (isDragging) {
+                    Modifier
+                        .fillMaxWidth()
+                        .zIndex(1f)
+                        .graphicsLayer {
+                            translationY = draggingOffsetY
+                            scaleX = itemScale
+                            scaleY = itemScale
+                        }
+                } else {
+                    Modifier
+                        .fillMaxWidth()
+                        .animateItem()
+                        .zIndex(0f)
+                }
+
+                val dragHandleModifier = if (!group.isDefault) {
+                    Modifier.pointerInput(group.gid) {
+                        detectDragGestures(
+                            onDragStart = {
+                                draggingGroupId = group.gid
+                                draggingOffsetY = 0f
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            },
+                            onDrag = { change, dragAmount ->
+                                change.consume()
+                                draggingOffsetY += dragAmount.y
+
+                                val currentIdx = displayGroups.indexOfFirst { it.gid == group.gid }
+                                if (currentIdx <= 0) return@detectDragGestures
+
+                                val visibleItems = lazyListState.layoutInfo.visibleItemsInfo
+                                val draggedInfo = visibleItems.firstOrNull { it.key == group.gid }
+                                    ?: return@detectDragGestures
+                                val draggedCenterY = draggedInfo.offset + draggingOffsetY + (draggedInfo.size / 2f)
+
+                                if (draggingOffsetY < 0f && currentIdx > 1) {
+                                    val prevItem = displayGroups[currentIdx - 1]
+                                    val prevInfo = visibleItems.firstOrNull { it.key == prevItem.gid }
+                                    if (prevInfo != null) {
+                                        val prevMidY = prevInfo.offset + (prevInfo.size / 2f)
+                                        if (draggedCenterY < prevMidY) {
+                                            swapItemsAndCompensate(
+                                                fromIndex = currentIdx,
+                                                toIndex = currentIdx - 1,
+                                                offsetDelta = prevInfo.size.toFloat(),
+                                            )
+                                        }
+                                    }
+                                } else if (draggingOffsetY > 0f && currentIdx < displayGroups.lastIndex) {
+                                    val nextItem = displayGroups[currentIdx + 1]
+                                    val nextInfo = visibleItems.firstOrNull { it.key == nextItem.gid }
+                                    if (nextInfo != null) {
+                                        val nextMidY = nextInfo.offset + (nextInfo.size / 2f)
+                                        if (draggedCenterY > nextMidY) {
+                                            swapItemsAndCompensate(
+                                                fromIndex = currentIdx,
+                                                toIndex = currentIdx + 1,
+                                                offsetDelta = -nextInfo.size.toFloat(),
+                                            )
+                                        }
+                                    }
+                                }
+                            },
+                            onDragEnd = { finishDraggingAndPersist() },
+                            onDragCancel = { finishDraggingAndPersist() },
+                        )
+                    }
+                } else {
+                    Modifier
+                }
+
+                Column(modifier = itemModifier) {
+                    Surface(
+                        color = containerColor,
+                        shadowElevation = itemElevation,
+                        shape = if (isDragging) RoundedCornerShape(14.dp) else RoundedCornerShape(0.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = if (isDragging) 8.dp else 0.dp),
+                    ) {
+                        FeedGroupManageRow(
+                            group = group,
+                            dragHandleModifier = dragHandleModifier,
+                            onToggleVisibility = { checked ->
+                                scope.launch {
+                                    feedRepository.setGroupVisibility(group.gid, checked)
+                                }
+                            },
+                        )
+                    }
+                    if (!isDragging) {
+                        HorizontalDivider(
+                            modifier = Modifier.padding(horizontal = 24.dp),
+                            thickness = 0.5.dp,
+                            color = MaterialTheme.colorScheme.outlineVariant,
+                        )
+                    }
+                }
             }
         }
     }
@@ -170,11 +315,8 @@ fun FeedGroupManageScreen(
 @Composable
 private fun FeedGroupManageRow(
     group: FeedGroupEntity,
-    canMoveUp: Boolean,
-    canMoveDown: Boolean,
+    dragHandleModifier: Modifier,
     onToggleVisibility: (Boolean) -> Unit,
-    onMoveUp: () -> Unit,
-    onMoveDown: () -> Unit,
 ) {
     val categoryLabel = when {
         group.isDefault -> "系统分组 · 锁定显示"
@@ -185,9 +327,33 @@ private fun FeedGroupManageRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(start = 24.dp, end = 16.dp, top = 12.dp, bottom = 12.dp),
+            .padding(start = 12.dp, end = 20.dp, top = 10.dp, bottom = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        Box(
+            modifier = dragHandleModifier
+                .size(40.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (group.isDefault) {
+                Icon(
+                    imageVector = Icons.Outlined.Lock,
+                    contentDescription = "锁定不可拖动",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.42f),
+                    modifier = Modifier.size(18.dp),
+                )
+            } else {
+                Icon(
+                    imageVector = Icons.Rounded.DragHandle,
+                    contentDescription = "按住拖拽排序",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(22.dp),
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.width(6.dp))
+
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = group.title,
@@ -208,46 +374,7 @@ private fun FeedGroupManageRow(
             )
         }
 
-        if (!group.isDefault) {
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(2.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                IconButton(
-                    onClick = onMoveUp,
-                    enabled = canMoveUp,
-                    modifier = Modifier.size(36.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.ArrowUpward,
-                        contentDescription = "上移",
-                        modifier = Modifier.size(18.dp),
-                        tint = if (canMoveUp) {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.28f)
-                        },
-                    )
-                }
-                IconButton(
-                    onClick = onMoveDown,
-                    enabled = canMoveDown,
-                    modifier = Modifier.size(36.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.ArrowDownward,
-                        contentDescription = "下移",
-                        modifier = Modifier.size(18.dp),
-                        tint = if (canMoveDown) {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.28f)
-                        },
-                    )
-                }
-            }
-            Spacer(modifier = Modifier.width(6.dp))
-        }
+        Spacer(modifier = Modifier.width(12.dp))
 
         Switch(
             checked = if (group.isDefault) true else group.isVisible,
