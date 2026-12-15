@@ -58,6 +58,7 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -83,7 +84,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.ojo.app.data.cache.AutoCleanDays
+import com.ojo.app.data.cache.CacheConfig
+import com.ojo.app.data.cache.MediaDiskCacheLimit
+import com.ojo.app.data.cache.TimelineMaxCount
 import com.ojo.app.data.preferences.ThemeMode
+import com.ojo.app.diagnostics.OjoAppLogger
 import com.ojo.app.ui.components.FeedPostItem
 import com.ojo.app.ui.components.OjoDrawerContent
 import com.ojo.app.ui.components.OjoModalBottomSheet
@@ -109,7 +115,11 @@ private enum class HomeNavTab(
 @Composable
 fun OjoHomeScreen(
     themeMode: ThemeMode,
+    cacheConfig: CacheConfig,
     onSelectThemeMode: (ThemeMode) -> Unit,
+    onSelectAutoCleanDays: (AutoCleanDays) -> Unit,
+    onSelectTimelineMaxCount: (TimelineMaxCount) -> Unit,
+    onSelectMediaDiskCacheLimit: (MediaDiskCacheLimit) -> Unit,
 ) {
     val drawerState = rememberOjoParallaxDrawerState()
     val scope = rememberCoroutineScope()
@@ -124,6 +134,17 @@ fun OjoHomeScreen(
 
     val listState = rememberLazyListState()
     val pullToRefreshState = rememberPullToRefreshState()
+
+    LaunchedEffect(showSettings, selectedTabIndex) {
+        if (!showSettings) {
+            val tabRoute = when (HomeNavTab.entries[selectedTabIndex]) {
+                HomeNavTab.FEED -> "home/feed"
+                HomeNavTab.DISCOVER -> "home/discover"
+                HomeNavTab.MESSAGES -> "home/messages"
+            }
+            OjoAppLogger.setCurrentRoute(tabRoute)
+        }
+    }
 
     // Unified collapsible top header (status bar space + CenterAlignedTopAppBar + FeedGroupBar + divider)
     var headerHeightPx by remember { mutableFloatStateOf(0f) }
@@ -444,7 +465,11 @@ fun OjoHomeScreen(
         ) {
             OjoSettingsScreen(
                 themeMode = themeMode,
+                cacheConfig = cacheConfig,
                 onSelectThemeMode = onSelectThemeMode,
+                onSelectAutoCleanDays = onSelectAutoCleanDays,
+                onSelectTimelineMaxCount = onSelectTimelineMaxCount,
+                onSelectMediaDiskCacheLimit = onSelectMediaDiskCacheLimit,
                 onBack = { showSettings = false },
             )
         }

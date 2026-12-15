@@ -1,14 +1,52 @@
 package com.ojo.app
 
 import android.app.Application
+import android.os.Build
+import coil.ImageLoader
+import coil.ImageLoaderFactory
+import com.ojo.app.data.cache.CachePreferencesRepository
+import com.ojo.app.data.cache.MediaDiskCacheLimit
+import com.ojo.app.data.cache.OjoCacheManager
 import com.ojo.app.data.preferences.ThemePreferencesRepository
+import com.ojo.app.diagnostics.OjoAppLogger
+import com.ojo.app.diagnostics.OjoCrashHandler
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 
-class OjoApplication : Application() {
+class OjoApplication : Application(), ImageLoaderFactory {
     lateinit var themePreferences: ThemePreferencesRepository
         private set
 
+    lateinit var cachePreferences: CachePreferencesRepository
+        private set
+
+    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
     override fun onCreate() {
         super.onCreate()
+        OjoAppLogger.init(this)
+        OjoCrashHandler.install(this)
+
         themePreferences = ThemePreferencesRepository(this)
+        cachePreferences = CachePreferencesRepository(this)
+
+        OjoAppLogger.i(
+            "App",
+            "OJO 启动完成 (${BuildConfig.VERSION_NAME}, ${Build.MANUFACTURER} ${Build.MODEL}, Android ${Build.VERSION.RELEASE})",
+        )
+
+        // Apply persisted media disk cache limit to Coil ImageLoader on startup
+        appScope.launch {
+            val savedConfig = runCatching { cachePreferences.cacheConfig.first() }.getOrNull()
+            if (savedConfig != null && savedConfig.mediaDiskCacheLimit != MediaDiskCacheLimit.LIMIT_500M) {
+                OjoCacheManager.applyDiskCacheLimit(this@OjoApplication, savedConfig.mediaDiskCacheLimit)
+            }
+        }
     }
+
+    override fun newImageLoader(): ImageLoader =
+        OjoCacheManager.buildImageLoader(this, MediaDiskCacheLimit.LIMIT_500M)
 }

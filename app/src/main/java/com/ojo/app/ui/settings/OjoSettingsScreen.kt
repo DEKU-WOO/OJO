@@ -1,11 +1,21 @@
 package com.ojo.app.ui.settings
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -13,45 +23,105 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.outlined.CloudSync
+import androidx.compose.material.icons.outlined.Code
+import androidx.compose.material.icons.outlined.ExpandLess
+import androidx.compose.material.icons.outlined.ExpandMore
+import androidx.compose.material.icons.outlined.Palette
+import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material3.Button
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.ojo.app.data.cache.AutoCleanDays
+import com.ojo.app.data.cache.CacheConfig
+import com.ojo.app.data.cache.CacheStatsSnapshot
+import com.ojo.app.data.cache.MediaDiskCacheLimit
+import com.ojo.app.data.cache.OjoCacheManager
+import com.ojo.app.data.cache.TimelineMaxCount
 import com.ojo.app.data.preferences.ThemeMode
+import com.ojo.app.diagnostics.CrashReportInfo
+import com.ojo.app.diagnostics.LogLevel
+import com.ojo.app.diagnostics.OjoAppLogger
 import kotlinx.coroutines.launch
 
+private enum class SettingsPage(
+    val title: String,
+    val routeName: String,
+) {
+    MAIN("设置", "settings/main"),
+    APPEARANCE("外观与主题", "settings/appearance"),
+    BACKUP("备份与恢复", "settings/backup"),
+    DEVELOPER("开发者选项", "settings/developer"),
+}
+
 /**
- * Standalone Settings screen using Read You spacious typography:
- * large title + muted subtitle, no trailing arrows.
+ * Read You spacious two-level Settings architecture preserving OJO's Dreamy Purple palette.
  */
 @Composable
 fun OjoSettingsScreen(
     themeMode: ThemeMode,
+    cacheConfig: CacheConfig,
     onSelectThemeMode: (ThemeMode) -> Unit,
+    onSelectAutoCleanDays: (AutoCleanDays) -> Unit,
+    onSelectTimelineMaxCount: (TimelineMaxCount) -> Unit,
+    onSelectMediaDiskCacheLimit: (MediaDiskCacheLimit) -> Unit,
     onBack: () -> Unit,
 ) {
+    var currentPage by rememberSaveable { mutableStateOf(SettingsPage.MAIN) }
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
+
+    LaunchedEffect(currentPage) {
+        OjoAppLogger.setCurrentRoute(currentPage.routeName)
+    }
+
+    val handleBack: () -> Unit = {
+        if (currentPage == SettingsPage.MAIN) {
+            onBack()
+        } else {
+            currentPage = SettingsPage.MAIN
+        }
+    }
 
     val showHint: (String) -> Unit = { message ->
         scope.launch {
@@ -60,7 +130,7 @@ fun OjoSettingsScreen(
         }
     }
 
-    BackHandler(onBack = onBack)
+    BackHandler(onBack = handleBack)
 
     Scaffold(
         modifier = Modifier.fillMaxSize(),
@@ -71,136 +141,817 @@ fun OjoSettingsScreen(
                 modifier = Modifier.navigationBarsPadding(),
             )
         },
-        topBar = {
-            // Direct zero-animation top bar using background color so theme switches in the exact same frame
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(MaterialTheme.colorScheme.background),
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .statusBarsPadding()
-                        .height(56.dp)
-                        .padding(horizontal = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    IconButton(onClick = onBack) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
-                            contentDescription = "返回",
-                            tint = MaterialTheme.colorScheme.onSurface,
-                        )
-                    }
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = "设置",
-                        style = MaterialTheme.typography.titleLarge,
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
-                }
-                HorizontalDivider(
-                    thickness = 0.5.dp,
-                    color = MaterialTheme.colorScheme.outlineVariant,
-                )
-            }
-        },
     ) { innerPadding ->
-        Column(
+        AnimatedContent(
+            targetState = currentPage,
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding)
-                .verticalScroll(rememberScrollState())
-                .navigationBarsPadding()
-                .padding(vertical = 12.dp),
-        ) {
-            SettingsSectionLabel(text = "外观与主题")
+                .padding(innerPadding),
+            transitionSpec = {
+                if (targetState != SettingsPage.MAIN) {
+                    (slideInHorizontally { it / 4 } + fadeIn()) togetherWith
+                        (slideOutHorizontally { -it / 6 } + fadeOut())
+                } else {
+                    (slideInHorizontally { -it / 4 } + fadeIn()) togetherWith
+                        (slideOutHorizontally { it / 4 } + fadeOut())
+                }
+            },
+            label = "settingsPageTransition",
+        ) { page ->
+            when (page) {
+                SettingsPage.MAIN -> {
+                    SettingsMainPage(
+                        onBack = onBack,
+                        onOpenPage = { target -> currentPage = target },
+                    )
+                }
 
-            // 3-mode purple theme selector persisted to DataStore
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 24.dp, vertical = 10.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                ThemeMode.entries.forEach { mode ->
-                    val selected = mode == themeMode
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = if (selected) {
-                            MaterialTheme.colorScheme.primaryContainer
-                        } else {
-                            MaterialTheme.colorScheme.surfaceContainerLow
-                        },
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(14.dp))
-                            .clickable { onSelectThemeMode(mode) },
+                SettingsPage.APPEARANCE -> {
+                    SettingsAppearancePage(
+                        themeMode = themeMode,
+                        onSelectThemeMode = onSelectThemeMode,
+                        onShowHint = showHint,
+                        onBack = handleBack,
+                    )
+                }
+
+                SettingsPage.BACKUP -> {
+                    SettingsBackupPage(
+                        onShowHint = showHint,
+                        onBack = handleBack,
+                    )
+                }
+
+                SettingsPage.DEVELOPER -> {
+                    SettingsDeveloperPage(
+                        cacheConfig = cacheConfig,
+                        onSelectAutoCleanDays = onSelectAutoCleanDays,
+                        onSelectTimelineMaxCount = onSelectTimelineMaxCount,
+                        onSelectMediaDiskCacheLimit = onSelectMediaDiskCacheLimit,
+                        onShowHint = showHint,
+                        onBack = handleBack,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ReadYouSettingsHeader(
+    title: String,
+    onBack: () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(MaterialTheme.colorScheme.background)
+            .statusBarsPadding()
+            .padding(top = 6.dp, bottom = 14.dp),
+    ) {
+        IconButton(
+            onClick = onBack,
+            modifier = Modifier.padding(start = 10.dp),
+        ) {
+            Icon(
+                imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
+                contentDescription = "返回",
+                tint = MaterialTheme.colorScheme.onSurface,
+            )
+        }
+        Spacer(modifier = Modifier.height(6.dp))
+        Text(
+            text = title,
+            fontSize = 30.sp,
+            lineHeight = 36.sp,
+            fontWeight = FontWeight.Normal,
+            color = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.padding(horizontal = 24.dp),
+        )
+    }
+}
+
+@Composable
+private fun SettingsMainPage(
+    onBack: () -> Unit,
+    onOpenPage: (SettingsPage) -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .navigationBarsPadding(),
+    ) {
+        ReadYouSettingsHeader(title = "设置", onBack = onBack)
+
+        SettingsCategoryRow(
+            icon = Icons.Outlined.Palette,
+            title = "外观与主题",
+            subtitle = "深浅色模式、梦幻紫双色板说明",
+            onClick = { onOpenPage(SettingsPage.APPEARANCE) },
+        )
+
+        SettingsCategoryRow(
+            icon = Icons.Outlined.CloudSync,
+            title = "备份与恢复",
+            subtitle = "本地 SAF JSON 导入导出、WebDAV 云同步",
+            onClick = { onOpenPage(SettingsPage.BACKUP) },
+        )
+
+        SettingsCategoryRow(
+            icon = Icons.Outlined.Code,
+            title = "开发者选项",
+            subtitle = "缓存策略与统计、运行与崩溃日志排障",
+            onClick = { onOpenPage(SettingsPage.DEVELOPER) },
+        )
+    }
+}
+
+@Composable
+private fun SettingsCategoryRow(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 24.dp, vertical = 17.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = title,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(24.dp),
+        )
+        Spacer(modifier = Modifier.width(20.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                fontSize = 17.sp,
+                lineHeight = 22.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            Spacer(modifier = Modifier.height(3.dp))
+            Text(
+                text = subtitle,
+                fontSize = 13.5.sp,
+                lineHeight = 19.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+@Composable
+private fun SettingsAppearancePage(
+    themeMode: ThemeMode,
+    onSelectThemeMode: (ThemeMode) -> Unit,
+    onShowHint: (String) -> Unit,
+    onBack: () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .navigationBarsPadding()
+            .padding(bottom = 24.dp),
+    ) {
+        ReadYouSettingsHeader(title = "外观与主题", onBack = onBack)
+
+        SettingsSectionLabel(text = "主题模式")
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 24.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            ThemeMode.entries.forEach { mode ->
+                val selected = mode == themeMode
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = if (selected) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.surfaceContainerLow
+                    },
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(14.dp))
+                        .clickable { onSelectThemeMode(mode) },
+                ) {
+                    Box(
+                        modifier = Modifier.padding(vertical = 12.dp),
+                        contentAlignment = Alignment.Center,
                     ) {
-                        Box(
-                            modifier = Modifier.padding(vertical = 12.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                text = when (mode) {
-                                    ThemeMode.SYSTEM -> "随系统"
-                                    ThemeMode.LIGHT -> "浅色"
-                                    ThemeMode.DARK -> "深色"
-                                },
-                                style = MaterialTheme.typography.labelLarge,
-                                color = if (selected) {
-                                    MaterialTheme.colorScheme.onPrimaryContainer
-                                } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                },
-                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                            )
-                        }
+                        Text(
+                            text = when (mode) {
+                                ThemeMode.SYSTEM -> "随系统"
+                                ThemeMode.LIGHT -> "浅色"
+                                ThemeMode.DARK -> "深色"
+                            },
+                            style = MaterialTheme.typography.labelLarge,
+                            color = if (selected) {
+                                MaterialTheme.colorScheme.onPrimary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                        )
                     }
                 }
             }
+        }
 
-            ReadYouSettingItem(
-                title = "当前配色方案",
-                subtitle = "${themeMode.label} · ${themeMode.subtitle}",
+        ReadYouSettingItem(
+            title = "当前配色方案",
+            subtitle = "${themeMode.label} · ${themeMode.subtitle}",
+            onClick = {
+                val next = when (themeMode) {
+                    ThemeMode.SYSTEM -> ThemeMode.LIGHT
+                    ThemeMode.LIGHT -> ThemeMode.DARK
+                    ThemeMode.DARK -> ThemeMode.SYSTEM
+                }
+                onSelectThemeMode(next)
+            },
+        )
+
+        ReadYouSettingItem(
+            title = "动态取色已锁定关闭",
+            subtitle = "全局固定梦幻紫双色板（浅色 #FFF7FC / 深色 #140A19，强调 #AF52DE）与水墨桌面图标，不随壁纸变色",
+            onClick = { onShowHint("OJO 全局锁定梦幻紫双色板，已禁用 Dynamic Color") },
+        )
+    }
+}
+
+@Composable
+private fun SettingsBackupPage(
+    onShowHint: (String) -> Unit,
+    onBack: () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .navigationBarsPadding()
+            .padding(bottom = 24.dp),
+    ) {
+        ReadYouSettingsHeader(title = "备份与恢复", onBack = onBack)
+
+        SettingsSectionLabel(text = "本地单文件备份")
+
+        ReadYouSettingItem(
+            title = "导出配置为 JSON 文件（SAF）",
+            subtitle = "包含 AI 节点、本地屏蔽词库与界面/缓存偏好，明确排除微博登录 Cookie",
+            onClick = { onShowHint("本地 SAF JSON 导出 · Phase 3 接入") },
+        )
+
+        ReadYouSettingItem(
+            title = "从本地 JSON 恢复配置",
+            subtitle = "支持可选自定义密码 AES 加密校验，一键还原换机配置",
+            onClick = { onShowHint("本地 SAF JSON 导入 · Phase 3 接入") },
+        )
+
+        Spacer(modifier = Modifier.height(8.dp))
+        SettingsSectionLabel(text = "WebDAV 云端同步")
+
+        ReadYouSettingItem(
+            title = "配置 WebDAV 服务器",
+            subtitle = "支持坚果云 / Alist / 自建 NAS，手动触发双向同步",
+            onClick = { onShowHint("WebDAV 云同步 · Phase 3 接入") },
+        )
+    }
+}
+
+@Composable
+private fun SettingsDeveloperPage(
+    cacheConfig: CacheConfig,
+    onSelectAutoCleanDays: (AutoCleanDays) -> Unit,
+    onSelectTimelineMaxCount: (TimelineMaxCount) -> Unit,
+    onSelectMediaDiskCacheLimit: (MediaDiskCacheLimit) -> Unit,
+    onShowHint: (String) -> Unit,
+    onBack: () -> Unit,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    val logs by OjoAppLogger.logs.collectAsStateWithLifecycle()
+    val lastCrash by OjoAppLogger.lastCrash.collectAsStateWithLifecycle()
+    var stats by remember { mutableStateOf(CacheStatsSnapshot()) }
+    var isScanning by remember { mutableStateOf(false) }
+    var crashExpanded by remember { mutableStateOf(false) }
+
+    val refreshStats: () -> Unit = {
+        scope.launch {
+            isScanning = true
+            stats = OjoCacheManager.scanStats(context, cacheConfig)
+            isScanning = false
+        }
+    }
+
+    LaunchedEffect(cacheConfig) {
+        stats = OjoCacheManager.scanStats(context, cacheConfig)
+        OjoAppLogger.refreshLastCrash()
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .navigationBarsPadding()
+            .padding(bottom = 28.dp),
+    ) {
+        ReadYouSettingsHeader(title = "开发者选项", onBack = onBack)
+
+        // ==================== Upper Half: Cache Stats & Configurable Limits ====================
+        SettingsSectionLabel(text = "媒体与时间线缓存统计")
+
+        CacheStatsCard(
+            stats = stats,
+            isScanning = isScanning,
+            onRefresh = {
+                OjoAppLogger.d("CacheManager", "手动刷新缓存统计")
+                refreshStats()
+            },
+        )
+
+        Spacer(modifier = Modifier.height(16.dp))
+
+        SettingsSectionLabel(text = "自动清理周期（留新清旧）")
+        CapsuleSingleChoiceRow(
+            options = AutoCleanDays.entries,
+            selected = cacheConfig.autoCleanDays,
+            labelOf = { it.label },
+            onSelect = onSelectAutoCleanDays,
+        )
+
+        Spacer(modifier = Modifier.height(10.dp))
+
+        SettingsSectionLabel(text = "时间线保留条数上限")
+        CapsuleSingleChoiceRow(
+            options = TimelineMaxCount.entries,
+            selected = cacheConfig.timelineMaxCount,
+            labelOf = { it.label },
+            onSelect = onSelectTimelineMaxCount,
+        )
+
+        Spacer(modifier = Modifier.height(10.dp))
+
+        SettingsSectionLabel(text = "媒体磁盘缓存上限（图片与视频缓存池）")
+        CapsuleSingleChoiceRow(
+            options = MediaDiskCacheLimit.entries,
+            selected = cacheConfig.mediaDiskCacheLimit,
+            labelOf = { it.label },
+            onSelect = onSelectMediaDiskCacheLimit,
+        )
+
+        Spacer(modifier = Modifier.height(16.dp))
+
+        // Dual cache cleanup capsule buttons
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 24.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            FilledTonalButton(
                 onClick = {
-                    val next = when (themeMode) {
-                        ThemeMode.SYSTEM -> ThemeMode.LIGHT
-                        ThemeMode.LIGHT -> ThemeMode.DARK
-                        ThemeMode.DARK -> ThemeMode.SYSTEM
+                    scope.launch {
+                        OjoCacheManager.clearMediaCache(context)
+                        stats = OjoCacheManager.scanStats(context, cacheConfig)
+                        onShowHint("已清空媒体缓存与临时文件")
                     }
-                    onSelectThemeMode(next)
                 },
-            )
+                shape = RoundedCornerShape(999.dp),
+                modifier = Modifier.weight(1f),
+            ) {
+                Text("清空媒体缓存")
+            }
 
-            ReadYouSettingItem(
-                title = "动态取色已锁定关闭",
-                subtitle = "固定紫调双色板与水墨桌面图标，不随系统壁纸变色",
-                onClick = { showHint("OJO 全局锁定紫调主题，已禁用 Dynamic Color") },
+            Button(
+                onClick = {
+                    scope.launch {
+                        OjoCacheManager.clearTimelineCache(context)
+                        stats = OjoCacheManager.scanStats(context, cacheConfig)
+                        onShowHint("已清空时间线缓存")
+                    }
+                },
+                shape = RoundedCornerShape(999.dp),
+                modifier = Modifier.weight(1f),
+            ) {
+                Text("清空时间线缓存")
+            }
+        }
+
+        Spacer(modifier = Modifier.height(24.dp))
+        HorizontalDivider(
+            modifier = Modifier.padding(horizontal = 24.dp),
+            thickness = 0.5.dp,
+            color = MaterialTheme.colorScheme.outlineVariant,
+        )
+        Spacer(modifier = Modifier.height(16.dp))
+
+        // ==================== Lower Half: Runtime & Crash Logs ====================
+        SettingsSectionLabel(text = "运行与崩溃日志（调试排障）")
+
+        val crashStatusText = lastCrash?.let { "有（${it.timestampShort}）" } ?: "无"
+        Text(
+            text = "运行日志 ${logs.size}/${OjoAppLogger.MAX_LOG_ENTRIES} 条 | 最近崩溃：$crashStatusText",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 24.dp, vertical = 4.dp),
+        )
+
+        if (lastCrash != null) {
+            Spacer(modifier = Modifier.height(8.dp))
+            CrashSummaryCard(
+                crash = lastCrash!!,
+                expanded = crashExpanded,
+                onToggleExpand = { crashExpanded = !crashExpanded },
+            )
+        }
+
+        Spacer(modifier = Modifier.height(10.dp))
+
+        // Fixed ~10-line height (230.dp) independently scrollable monospace log viewer
+        Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 24.dp)
+                .height(230.dp),
+        ) {
+            if (logs.isEmpty()) {
+                Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = "暂无运行日志",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    items(items = logs, key = { it.id }) { entry ->
+                        Text(
+                            text = entry.formatted,
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 11.sp,
+                            lineHeight = 16.sp,
+                            color = when (entry.level) {
+                                LogLevel.ERROR -> MaterialTheme.colorScheme.error
+                                LogLevel.WARN -> MaterialTheme.colorScheme.tertiary
+                                else -> MaterialTheme.colorScheme.onSurface
+                            },
+                        )
+                    }
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(14.dp))
+
+        // Bottom 3 capsule log action buttons
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 24.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            FilledTonalButton(
+                onClick = {
+                    val payload = OjoAppLogger.buildClipboardPayload()
+                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                    clipboard.setPrimaryClip(ClipData.newPlainText("OJO 调试日志", payload))
+                    OjoAppLogger.i("Diagnostics", "已复制最近调试日志 (${payload.length} 字符)")
+                    onShowHint("已复制调试日志")
+                },
+                shape = RoundedCornerShape(999.dp),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                modifier = Modifier.weight(1.35f),
+            ) {
+                Text(
+                    text = "复制最近日志",
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    fontSize = 13.sp,
+                )
+            }
+
+            OutlinedButton(
+                onClick = {
+                    scope.launch {
+                        val content = OjoAppLogger.buildFullExportText(
+                            cacheConfigSummary = cacheConfig.toSummaryLine(),
+                            cacheStatsSummary = stats.toSummaryText(),
+                        )
+                        OjoAppLogger.exportLogsToDownloads(context, content)
+                            .onSuccess { savedPath ->
+                                OjoAppLogger.i("Diagnostics", "已导出诊断日志 -> $savedPath")
+                                onShowHint("已导出至 $savedPath")
+                            }
+                            .onFailure { err ->
+                                OjoAppLogger.e("Diagnostics", "导出日志失败", err)
+                                onShowHint("导出失败：${err.message ?: "未知错误"}")
+                            }
+                    }
+                },
+                shape = RoundedCornerShape(999.dp),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                modifier = Modifier.weight(1f),
+            ) {
+                Text(
+                    text = "导出 TXT",
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    fontSize = 13.sp,
+                )
+            }
+
+            OutlinedButton(
+                onClick = {
+                    OjoAppLogger.clearAllLogs()
+                    crashExpanded = false
+                    onShowHint("已清空运行日志与崩溃记录")
+                },
+                shape = RoundedCornerShape(999.dp),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                modifier = Modifier.weight(0.75f),
+            ) {
+                Text(
+                    text = "清空",
+                    maxLines = 1,
+                    fontSize = 13.sp,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun CacheStatsCard(
+    stats: CacheStatsSnapshot,
+    isScanning: Boolean,
+    onRefresh: () -> Unit,
+) {
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 24.dp, vertical = 6.dp),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "存储空间与条目统计",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                IconButton(
+                    onClick = onRefresh,
+                    enabled = !isScanning,
+                    modifier = Modifier.size(32.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Refresh,
+                        contentDescription = "刷新缓存统计",
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(6.dp))
+
+            Text(
+                text = "已用 ${OjoCacheManager.formatBytes(stats.totalUsedBytes)} / 上限 ${OjoCacheManager.formatBytes(stats.totalLimitBytes)}",
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium,
+                color = MaterialTheme.colorScheme.onSurface,
             )
 
             Spacer(modifier = Modifier.height(8.dp))
+
+            LinearProgressIndicator(
+                progress = { stats.usageFraction },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(6.dp)
+                    .clip(RoundedCornerShape(999.dp)),
+                color = MaterialTheme.colorScheme.primary,
+                trackColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                strokeCap = StrokeCap.Round,
+            )
+
+            Spacer(modifier = Modifier.height(12.dp))
+
+            StatMetricRow(
+                label = "时间线数据库",
+                value = "${stats.timelineItemCount} 条 · ${OjoCacheManager.formatBytes(stats.timelineDbBytes)} (${stats.timelineTimeRange})",
+            )
+            StatMetricRow(
+                label = "图片磁盘缓存",
+                value = "${OjoCacheManager.formatBytes(stats.imageCacheBytes)} / ${OjoCacheManager.formatBytes(stats.imageCacheLimitBytes)} (${stats.imageCacheFileCount} 文件)",
+            )
+            StatMetricRow(
+                label = "视频磁盘缓存",
+                value = "${OjoCacheManager.formatBytes(stats.videoCacheBytes)} / ${OjoCacheManager.formatBytes(stats.videoCacheLimitBytes)} (${stats.videoCacheFileCount} 文件)",
+            )
+            StatMetricRow(
+                label = "待清理临时文件",
+                value = "${stats.tempFileCount} 个 (${OjoCacheManager.formatBytes(stats.tempFileBytes)})",
+            )
+
+            Spacer(modifier = Modifier.height(10.dp))
             HorizontalDivider(
                 thickness = 0.5.dp,
                 color = MaterialTheme.colorScheme.outlineVariant,
-                modifier = Modifier.padding(horizontal = 24.dp),
             )
-            Spacer(modifier = Modifier.height(12.dp))
+            Spacer(modifier = Modifier.height(10.dp))
 
-            SettingsSectionLabel(text = "备份与缓存管理")
-
-            ReadYouSettingItem(
-                title = "本地 JSON 与 WebDAV 备份",
-                subtitle = "导出屏蔽词、偏好与 AI 节点（明确排除微博登录 Cookie）",
-                onClick = { showHint("本地 SAF JSON / WebDAV 同步 · Phase 3 接入") },
+            Text(
+                text = "本次运行缓存命中统计",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.primary,
             )
+            Spacer(modifier = Modifier.height(6.dp))
 
-            ReadYouSettingItem(
-                title = "媒体与时间线缓存清理",
-                subtitle = "Room 60 天 / 1 万条上限，Coil 与 Media3 双 500MB 缓存池",
-                onClick = { showHint("存储占用统计与清理 · Phase 3 接入") },
+            StatMetricRow(
+                label = "缓存命中",
+                value = "内存 ${stats.memoryHits} 次 · 磁盘 ${stats.diskHits} 次",
             )
+            StatMetricRow(
+                label = "网络加载",
+                value = "成功 ${stats.networkSuccess} 次 · 失败 ${stats.networkFailure} 次",
+            )
+            StatMetricRow(
+                label = "当前内存缓存占用",
+                value = OjoCacheManager.formatBytes(stats.memoryCacheUsedBytes),
+            )
+        }
+    }
+}
+
+@Composable
+private fun StatMetricRow(
+    label: String,
+    value: String,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 3.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Spacer(modifier = Modifier.width(12.dp))
+        Text(
+            text = value,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
+private fun <T> CapsuleSingleChoiceRow(
+    options: List<T>,
+    selected: T,
+    labelOf: (T) -> String,
+    onSelect: (T) -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 24.dp, vertical = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        options.forEach { option ->
+            val isSelected = option == selected
+            Surface(
+                shape = RoundedCornerShape(999.dp),
+                color = if (isSelected) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    MaterialTheme.colorScheme.surfaceContainerLow
+                },
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(999.dp))
+                    .clickable { onSelect(option) },
+            ) {
+                Box(
+                    modifier = Modifier.padding(vertical = 10.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = labelOf(option),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = if (isSelected) {
+                            MaterialTheme.colorScheme.onPrimary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CrashSummaryCard(
+    crash: CrashReportInfo,
+    expanded: Boolean,
+    onToggleExpand: () -> Unit,
+) {
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.errorContainer,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 24.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .clickable(onClick = onToggleExpand),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "检测到最近一次崩溃（${crash.timestampShort}）",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = crash.summary,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                        maxLines = if (expanded) Int.MAX_VALUE else 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Icon(
+                    imageVector = if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                    contentDescription = if (expanded) "折叠堆栈" else "展开堆栈",
+                    tint = MaterialTheme.colorScheme.onErrorContainer,
+                )
+            }
+
+            if (expanded) {
+                Spacer(modifier = Modifier.height(8.dp))
+                HorizontalDivider(
+                    thickness = 0.5.dp,
+                    color = MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.25f),
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = crash.fullText,
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 10.5.sp,
+                    lineHeight = 15.sp,
+                    color = MaterialTheme.colorScheme.onErrorContainer,
+                )
+            }
         }
     }
 }

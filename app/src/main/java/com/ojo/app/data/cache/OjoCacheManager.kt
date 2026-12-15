@@ -1,0 +1,246 @@
+package com.ojo.app.data.cache
+
+import android.content.Context
+import coil.Coil
+import coil.EventListener
+import coil.ImageLoader
+import coil.annotation.ExperimentalCoilApi
+import coil.decode.DataSource
+import coil.disk.DiskCache
+import coil.memory.MemoryCache
+import coil.request.ErrorResult
+import coil.request.ImageRequest
+import coil.request.SuccessResult
+import com.ojo.app.diagnostics.OjoAppLogger
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.util.Locale
+import java.util.concurrent.atomic.AtomicLong
+
+data class CacheStatsSnapshot(
+    val totalUsedBytes: Long = 0L,
+    val totalLimitBytes: Long = MediaDiskCacheLimit.LIMIT_500M.bytes * 2L,
+    val timelineItemCount: Int = 0,
+    val timelineDbBytes: Long = 0L,
+    val timelineTimeRange: String = "暂无缓存",
+    val imageCacheBytes: Long = 0L,
+    val imageCacheLimitBytes: Long = MediaDiskCacheLimit.LIMIT_500M.bytes,
+    val imageCacheFileCount: Int = 0,
+    val videoCacheBytes: Long = 0L,
+    val videoCacheLimitBytes: Long = MediaDiskCacheLimit.LIMIT_500M.bytes,
+    val videoCacheFileCount: Int = 0,
+    val tempFileCount: Int = 0,
+    val tempFileBytes: Long = 0L,
+    val memoryCacheUsedBytes: Long = 0L,
+    val memoryHits: Long = 0L,
+    val diskHits: Long = 0L,
+    val networkSuccess: Long = 0L,
+    val networkFailure: Long = 0L,
+) {
+    val usageFraction: Float
+        get() = if (totalLimitBytes > 0L) {
+            (totalUsedBytes.toFloat() / totalLimitBytes.toFloat()).coerceIn(0f, 1f)
+        } else {
+            0f
+        }
+
+    fun toSummaryText(): String = buildString {
+        appendLine("总计占用: ${OjoCacheManager.formatBytes(totalUsedBytes)} / 上限 ${OjoCacheManager.formatBytes(totalLimitBytes)}")
+        appendLine("时间线数据库: ${timelineItemCount} 条 / ${OjoCacheManager.formatBytes(timelineDbBytes)} ($timelineTimeRange)")
+        appendLine("图片磁盘缓存: ${OjoCacheManager.formatBytes(imageCacheBytes)} / ${OjoCacheManager.formatBytes(imageCacheLimitBytes)} (${imageCacheFileCount} 文件)")
+        appendLine("视频磁盘缓存: ${OjoCacheManager.formatBytes(videoCacheBytes)} / ${OjoCacheManager.formatBytes(videoCacheLimitBytes)} (${videoCacheFileCount} 文件)")
+        appendLine("待清理临时文件: ${tempFileCount} 个 (${OjoCacheManager.formatBytes(tempFileBytes)})")
+        append("本次运行命中: 内存=$memoryHits, 磁盘=$diskHits, 网络成功=$networkSuccess, 失败=$networkFailure, 内存占用=${OjoCacheManager.formatBytes(memoryCacheUsedBytes)}")
+    }
+}
+
+/**
+ * Coordinates Coil ImageLoader disk limit, runtime cache hit metrics,
+ * real disk/database size scanning, and manual cache cleanup.
+ */
+object OjoCacheManager {
+    private const val IMAGE_CACHE_DIR = "image_cache"
+    private const val VIDEO_CACHE_DIR = "video_cache"
+    private val TEMP_SUBDIRS = listOf("temp_share", "ai_collage", "share_cards")
+
+    private val memoryHitCount = AtomicLong(0L)
+    private val diskHitCount = AtomicLong(0L)
+    private val networkSuccessCount = AtomicLong(0L)
+    private val networkFailureCount = AtomicLong(0L)
+
+    private val metricsEventListener = object : EventListener {
+        override fun onSuccess(request: ImageRequest, result: SuccessResult) {
+            when (result.dataSource) {
+                DataSource.MEMORY_CACHE, DataSource.MEMORY -> memoryHitCount.incrementAndGet()
+                DataSource.DISK -> diskHitCount.incrementAndGet()
+                DataSource.NETWORK -> networkSuccessCount.incrementAndGet()
+            }
+        }
+
+        override fun onError(request: ImageRequest, result: ErrorResult) {
+            networkFailureCount.incrementAndGet()
+        }
+    }
+
+    fun buildImageLoader(
+        context: Context,
+        diskLimit: MediaDiskCacheLimit = MediaDiskCacheLimit.LIMIT_500M,
+    ): ImageLoader {
+        val appContext = context.applicationContext
+        val imageCacheDir = File(appContext.cacheDir, IMAGE_CACHE_DIR)
+        return ImageLoader.Builder(appContext)
+            .memoryCache {
+                MemoryCache.Builder(appContext)
+                    .maxSizePercent(0.20)
+                    .build()
+            }
+            .diskCache {
+                DiskCache.Builder()
+                    .directory(imageCacheDir)
+                    .maxSizeBytes(diskLimit.bytes)
+                    .build()
+            }
+            .eventListener(metricsEventListener)
+            .crossfade(false)
+            .build()
+    }
+
+    fun applyDiskCacheLimit(context: Context, diskLimit: MediaDiskCacheLimit) {
+        Coil.setImageLoader(buildImageLoader(context, diskLimit))
+    }
+
+    suspend fun scanStats(
+        context: Context,
+        config: CacheConfig,
+    ): CacheStatsSnapshot = withContext(Dispatchers.IO) {
+        val appContext = context.applicationContext
+        val imageDir = File(appContext.cacheDir, IMAGE_CACHE_DIR)
+        val videoDir = File(appContext.cacheDir, VIDEO_CACHE_DIR)
+
+        val (imageBytes, imageFiles) = measureDirectory(imageDir)
+        val (videoBytes, videoFiles) = measureDirectory(videoDir)
+        val (tempBytes, tempFiles) = measureTempFiles(appContext.cacheDir)
+        val dbBytes = measureTimelineDatabaseBytes(appContext)
+
+        val memUsedBytes = runCatching {
+            Coil.imageLoader(appContext).memoryCache?.size?.toLong() ?: 0L
+        }.getOrDefault(0L)
+
+        val totalUsed = dbBytes + imageBytes + videoBytes + tempBytes
+        CacheStatsSnapshot(
+            totalUsedBytes = totalUsed,
+            totalLimitBytes = config.totalMediaLimitBytes,
+            timelineItemCount = 0, // Connected to Room DAO in Phase 1
+            timelineDbBytes = dbBytes,
+            timelineTimeRange = if (dbBytes > 0L) "待同步时间范围" else "暂无缓存",
+            imageCacheBytes = imageBytes,
+            imageCacheLimitBytes = config.mediaDiskCacheLimit.bytes,
+            imageCacheFileCount = imageFiles,
+            videoCacheBytes = videoBytes,
+            videoCacheLimitBytes = config.mediaDiskCacheLimit.bytes,
+            videoCacheFileCount = videoFiles,
+            tempFileCount = tempFiles,
+            tempFileBytes = tempBytes,
+            memoryCacheUsedBytes = memUsedBytes,
+            memoryHits = memoryHitCount.get(),
+            diskHits = diskHitCount.get(),
+            networkSuccess = networkSuccessCount.get(),
+            networkFailure = networkFailureCount.get(),
+        )
+    }
+
+    @OptIn(ExperimentalCoilApi::class)
+    suspend fun clearMediaCache(context: Context) = withContext(Dispatchers.IO) {
+        val appContext = context.applicationContext
+        runCatching {
+            val loader = Coil.imageLoader(appContext)
+            loader.memoryCache?.clear()
+            loader.diskCache?.clear()
+        }
+        deleteDirectoryContents(File(appContext.cacheDir, IMAGE_CACHE_DIR))
+        deleteDirectoryContents(File(appContext.cacheDir, VIDEO_CACHE_DIR))
+        TEMP_SUBDIRS.forEach { dirName ->
+            deleteDirectoryContents(File(appContext.cacheDir, dirName))
+        }
+        appContext.cacheDir.listFiles()?.forEach { file ->
+            if (file.isFile && (file.name.endsWith(".tmp") || file.name.startsWith("ojo_temp_"))) {
+                file.delete()
+            }
+        }
+        OjoAppLogger.i("CacheManager", "已清空图片/视频磁盘缓存、内存缓存及临时文件")
+    }
+
+    suspend fun clearTimelineCache(context: Context) = withContext(Dispatchers.IO) {
+        val appContext = context.applicationContext
+        val dbDir = File(appContext.applicationInfo.dataDir, "databases")
+        if (dbDir.exists() && dbDir.isDirectory) {
+            dbDir.listFiles()?.forEach { file ->
+                if (file.isFile && file.name.startsWith("ojo_timeline")) {
+                    file.delete()
+                }
+            }
+        }
+        OjoAppLogger.i("CacheManager", "已清空时间线本地缓存（保留设置与屏蔽词）")
+    }
+
+    fun formatBytes(bytes: Long): String {
+        if (bytes <= 0L) return "0 KB"
+        val kb = bytes / 1024.0
+        if (kb < 1024.0) {
+            return String.format(Locale.US, "%.1f KB", kb)
+        }
+        val mb = kb / 1024.0
+        if (mb < 1024.0) {
+            return String.format(Locale.US, "%.1f MB", mb)
+        }
+        val gb = mb / 1024.0
+        return String.format(Locale.US, "%.2f GB", gb)
+    }
+
+    private fun measureDirectory(dir: File): Pair<Long, Int> {
+        if (!dir.exists() || !dir.isDirectory) return 0L to 0
+        var totalBytes = 0L
+        var fileCount = 0
+        dir.walkTopDown().forEach { file ->
+            if (file.isFile) {
+                totalBytes += file.length()
+                fileCount++
+            }
+        }
+        return totalBytes to fileCount
+    }
+
+    private fun measureTempFiles(cacheDir: File): Pair<Long, Int> {
+        var totalBytes = 0L
+        var fileCount = 0
+        TEMP_SUBDIRS.forEach { name ->
+            val (b, c) = measureDirectory(File(cacheDir, name))
+            totalBytes += b
+            fileCount += c
+        }
+        cacheDir.listFiles()?.forEach { file ->
+            if (file.isFile && (file.name.endsWith(".tmp") || file.name.startsWith("ojo_temp_"))) {
+                totalBytes += file.length()
+                fileCount++
+            }
+        }
+        return totalBytes to fileCount
+    }
+
+    private fun measureTimelineDatabaseBytes(context: Context): Long {
+        val dbDir = File(context.applicationInfo.dataDir, "databases")
+        if (!dbDir.exists() || !dbDir.isDirectory) return 0L
+        return dbDir.listFiles()
+            ?.filter { it.isFile && (it.name.endsWith(".db") || it.name.endsWith("-wal") || it.name.endsWith("-shm")) }
+            ?.sumOf { it.length() }
+            ?: 0L
+    }
+
+    private fun deleteDirectoryContents(dir: File) {
+        if (!dir.exists() || !dir.isDirectory) return
+        dir.listFiles()?.forEach { child ->
+            child.deleteRecursively()
+        }
+    }
+}

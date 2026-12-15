@@ -10,7 +10,9 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.ojo.app.data.cache.CacheConfig
 import com.ojo.app.data.preferences.ThemeMode
+import com.ojo.app.diagnostics.OjoAppLogger
 import com.ojo.app.ui.home.OjoHomeScreen
 import com.ojo.app.ui.theme.OjoTheme
 import com.ojo.app.ui.theme.isOjoDarkTheme
@@ -22,11 +24,16 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
 
-        val themePreferences = (application as OjoApplication).themePreferences
+        val app = application as OjoApplication
+        val themePreferences = app.themePreferences
+        val cachePreferences = app.cachePreferences
 
         setContent {
             val themeMode by themePreferences.themeMode.collectAsStateWithLifecycle(
                 initialValue = ThemeMode.SYSTEM,
+            )
+            val cacheConfig by cachePreferences.cacheConfig.collectAsStateWithLifecycle(
+                initialValue = CacheConfig(),
             )
             val darkTheme = isOjoDarkTheme(themeMode)
             val scope = rememberCoroutineScope()
@@ -50,10 +57,21 @@ class MainActivity : ComponentActivity() {
             OjoTheme(darkTheme = darkTheme) {
                 OjoHomeScreen(
                     themeMode = themeMode,
+                    cacheConfig = cacheConfig,
                     onSelectThemeMode = { mode ->
+                        OjoAppLogger.i("Theme", "切换外观主题 -> ${mode.label}")
                         scope.launch {
                             themePreferences.setThemeMode(mode)
                         }
+                    },
+                    onSelectAutoCleanDays = { days ->
+                        scope.launch { cachePreferences.setAutoCleanDays(days) }
+                    },
+                    onSelectTimelineMaxCount = { count ->
+                        scope.launch { cachePreferences.setTimelineMaxCount(count) }
+                    },
+                    onSelectMediaDiskCacheLimit = { limit ->
+                        scope.launch { cachePreferences.setMediaDiskCacheLimit(limit) }
                     },
                 )
             }
