@@ -1,0 +1,557 @@
+package com.ojo.app.data.feed
+
+import android.os.SystemClock
+import com.ojo.app.data.cache.CacheConfig
+import com.ojo.app.data.db.BlockFilter
+import com.ojo.app.data.db.OjoDatabase
+import com.ojo.app.data.db.entity.BlockRuleEntity
+import com.ojo.app.data.db.entity.FeedGroupEntity
+import com.ojo.app.data.db.entity.PostEntity
+import com.ojo.app.data.db.entity.ReadingAnchorEntity
+import com.ojo.app.data.network.PostChangeEvent
+import com.ojo.app.data.network.WeiboHttpClient
+import com.ojo.app.diagnostics.OjoAppLogger
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import java.util.concurrent.TimeUnit
+
+data class FeedRefreshResult(
+    val fetchedCount: Int,
+    val newInsertedCount: Int,
+    val blockedCount: Int,
+    val hasGapCreated: Boolean,
+    val nextCursor: String?,
+)
+
+data class DatabasePruneStats(
+    val expiredDeleted: Int,
+    val overflowDeleted: Int,
+    val remainingPosts: Int,
+)
+
+/**
+ * Single source of truth for Weibo following timelines, custom feed groups,
+ * gap detection & gap loading, reading anchors, local block filtering, and Room eviction.
+ */
+class FeedRepository(
+    private val database: OjoDatabase,
+    private val httpClient: WeiboHttpClient,
+    val longTextPreloader: LongTextPreloader,
+    private val repoScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+) {
+    private val postDao = database.postDao()
+    private val groupDao = database.feedGroupDao()
+    private val anchorDao = database.readingAnchorDao()
+    private val blockRuleDao = database.blockRuleDao()
+
+    init {
+        observeGlobalPostChanges()
+    }
+
+    suspend fun ensureDefaultGroup() = withContext(Dispatchers.IO) {
+        if (groupDao.getById(PostEntity.GROUP_ALL_FOLLOWING) == null) {
+            groupDao.upsert(FeedGroupEntity.defaultAllGroup())
+        }
+    }
+
+    fun observeFeedGroups(): Flow<List<FeedGroupEntity>> = groupDao.observeGroups()
+
+    /**
+     * Observes Room posts for [groupId] with live pre-render [BlockFilter] applied on [Dispatchers.Default].
+     */
+    fun observeGroupFeed(groupId: String): Flow<List<PostEntity>> =
+        combine(
+            postDao.observeGroupPosts(groupId),
+            blockRuleDao.observeRules(),
+        ) { posts, rules ->
+            BlockFilter.filterPosts(posts, rules)
+        }.flowOn(Dispatchers.Default)
+
+    fun observeReadingAnchor(groupId: String): Flow<ReadingAnchorEntity?> =
+        anchorDao.observeAnchor(groupId)
+
+    suspend fun getReadingAnchor(groupId: String): ReadingAnchorEntity? = withContext(Dispatchers.IO) {
+        anchorDao.getAnchor(groupId)
+    }
+
+    suspend fun saveReadingAnchor(
+        groupId: String,
+        anchorPostId: String,
+        firstVisibleItemIndex: Int,
+        firstVisibleItemScrollOffset: Int,
+    ) = withContext(Dispatchers.IO) {
+        if (anchorPostId.isBlank() || anchorPostId.startsWith(PostEntity.GAP_ID_PREFIX)) return@withContext
+        anchorDao.upsert(
+            ReadingAnchorEntity(
+                groupId = groupId,
+                anchorPostId = anchorPostId,
+                firstVisibleItemIndex = firstVisibleItemIndex,
+                firstVisibleItemScrollOffset = firstVisibleItemScrollOffset,
+                updatedAtMillis = System.currentTimeMillis(),
+            ),
+        )
+    }
+
+    fun observeBlockRules(): Flow<List<BlockRuleEntity>> = blockRuleDao.observeRules()
+
+    suspend fun addBlockRule(rule: BlockRuleEntity) = withContext(Dispatchers.IO) {
+        blockRuleDao.insert(rule)
+        OjoAppLogger.i("BlockRule", "新增本地屏蔽规则: ${rule.type}=${rule.value}")
+    }
+
+    suspend fun removeBlockRule(id: Long) = withContext(Dispatchers.IO) {
+        blockRuleDao.deleteById(id)
+    }
+
+    /**
+     * Syncs custom following groups from Weibo (desktop `allGroups` with mobile fallback)
+     * while always preserving the default "全部关注" group at sortOrder 0.
+     */
+    suspend fun syncFeedGroups(): List<FeedGroupEntity> = withContext(Dispatchers.IO) {
+        ensureDefaultGroup()
+        val parsed = runCatching {
+            val desktopRoot = httpClient.getDesktopJson(
+                "https://weibo.com/ajax/feed/allGroups?is_new_segment=1&fetch_hot=1",
+            )
+            WeiboFeedParser.parseFeedGroups(desktopRoot)
+        }.getOrElse { desktopErr ->
+            OjoAppLogger.d("Feed", "桌面端分组列表不可用，回退移动端路由: ${desktopErr.message}")
+            runCatching {
+                val mobileRoot = httpClient.getMobileJson(
+                    "https://m.weibo.cn/api/container/getIndex?containerid=100803",
+                )
+                WeiboFeedParser.parseFeedGroups(mobileRoot)
+            }.getOrDefault(listOf(FeedGroupEntity.defaultAllGroup()))
+        }
+
+        val groups = if (parsed.isEmpty()) listOf(FeedGroupEntity.defaultAllGroup()) else parsed
+        groupDao.upsertAll(groups)
+        val customIds = groups.filter { !it.isDefault }.map { it.gid }
+        if (customIds.isEmpty()) {
+            groupDao.deleteAllCustomGroups()
+        } else {
+            groupDao.deleteCustomGroupsNotIn(customIds)
+        }
+        OjoAppLogger.i("Feed", "已同步关注分组列表，共 ${groups.size} 个分组")
+        groups
+    }
+
+    /**
+     * Pull-to-refresh for [groupId]:
+     * - Fetches latest page from Weibo
+     * - Sorts & deduplicates on [Dispatchers.Default]
+     * - Applies pre-ingestion [BlockFilter]
+     * - Detects time gap against existing local newest post and inserts a clickable gap marker when disjoint
+     */
+    suspend fun refreshGroupFeed(groupId: String = PostEntity.GROUP_ALL_FOLLOWING): FeedRefreshResult {
+        val startMs = SystemClock.elapsedRealtime()
+        val localLatest = withContext(Dispatchers.IO) { postDao.getLatestRealPost(groupId) }
+        val existingIds = withContext(Dispatchers.IO) { postDao.getGroupRealPostIds(groupId).toHashSet() }
+        val rules = withContext(Dispatchers.IO) { blockRuleDao.getAllRules() }
+
+        val page = fetchFeedPageFromNetwork(groupId = groupId, cursor = null)
+
+        val processed = withContext(Dispatchers.Default) {
+            val sorted = page.posts
+                .distinctBy { it.id }
+                .sortedWith(
+                    compareByDescending<PostEntity> { it.createdAtMillis }
+                        .thenByDescending { it.id },
+                )
+            val filtered = BlockFilter.filterPosts(sorted, rules)
+            val blockedCount = (sorted.size - filtered.size).coerceAtLeast(0)
+            val newOnly = filtered.filter { it.id !in existingIds }
+
+            val hasOverlapWithLocal = localLatest != null && sorted.any { it.id in existingIds }
+            val oldestFetched = sorted.lastOrNull()
+            val shouldCreateGap = localLatest != null &&
+                sorted.isNotEmpty() &&
+                !hasOverlapWithLocal &&
+                !page.nextCursor.isNullOrBlank() &&
+                (oldestFetched == null || oldestFetched.createdAtMillis >= localLatest.createdAtMillis)
+
+            val gapMarker = if (shouldCreateGap && oldestFetched != null) {
+                buildGapMarker(
+                    groupId = groupId,
+                    gapMaxId = page.nextCursor!!,
+                    boundaryPostId = localLatest!!.id,
+                    timestampMillis = (oldestFetched.createdAtMillis - 1L).coerceAtLeast(localLatest.createdAtMillis + 1L),
+                )
+            } else {
+                null
+            }
+
+            Triple(filtered, Pair(newOnly.size, blockedCount), gapMarker)
+        }
+
+        val (filteredPosts, counts, gapMarker) = processed
+        val (newInsertedCount, blockedCount) = counts
+
+        withContext(Dispatchers.IO) {
+            val mergedToUpsert = preserveLocalStates(groupId, filteredPosts)
+            if (mergedToUpsert.isNotEmpty()) {
+                postDao.upsertAll(mergedToUpsert)
+            }
+            if (gapMarker != null) {
+                postDao.upsert(gapMarker)
+            }
+        }
+
+        val costMs = SystemClock.elapsedRealtime() - startMs
+        OjoAppLogger.i(
+            "Feed",
+            "刷新分组($groupId)完成: 拉取=${page.posts.size}, 新增=$newInsertedCount, 屏蔽=$blockedCount, 断层=${gapMarker != null} (${costMs}ms)",
+        )
+
+        return FeedRefreshResult(
+            fetchedCount = page.posts.size,
+            newInsertedCount = newInsertedCount,
+            blockedCount = blockedCount,
+            hasGapCreated = gapMarker != null,
+            nextCursor = page.nextCursor,
+        )
+    }
+
+    /**
+     * Gap Loading: fetches missing posts starting at [gapPost.gapMaxId] and either closes the gap
+     * once it overlaps local cached posts, or shifts the gap marker downward to continue loading.
+     */
+    suspend fun loadGap(
+        groupId: String,
+        gapPost: PostEntity,
+    ): FeedRefreshResult {
+        val cursor = gapPost.gapMaxId
+        if (!gapPost.isGapMarker || cursor.isNullOrBlank()) {
+            return FeedRefreshResult(0, 0, 0, false, null)
+        }
+
+        val startMs = SystemClock.elapsedRealtime()
+        val existingIds = withContext(Dispatchers.IO) { postDao.getGroupRealPostIds(groupId).toHashSet() }
+        val rules = withContext(Dispatchers.IO) { blockRuleDao.getAllRules() }
+        val boundaryPost = gapPost.gapBoundaryPostId?.let { boundaryId ->
+            withContext(Dispatchers.IO) { postDao.getPostById(groupId, boundaryId) }
+        }
+
+        val page = fetchFeedPageFromNetwork(groupId = groupId, cursor = cursor)
+
+        val processed = withContext(Dispatchers.Default) {
+            val sorted = page.posts
+                .distinctBy { it.id }
+                .sortedWith(
+                    compareByDescending<PostEntity> { it.createdAtMillis }
+                        .thenByDescending { it.id },
+                )
+            val filtered = BlockFilter.filterPosts(sorted, rules)
+            val blockedCount = (sorted.size - filtered.size).coerceAtLeast(0)
+            val newCount = filtered.count { it.id !in existingIds }
+
+            val hitBoundary = sorted.any { it.id in existingIds } ||
+                (boundaryPost != null && sorted.any { it.createdAtMillis <= boundaryPost.createdAtMillis })
+
+            val nextGapMarker = if (!hitBoundary && !page.nextCursor.isNullOrBlank() && sorted.isNotEmpty()) {
+                val oldestFetched = sorted.last()
+                buildGapMarker(
+                    groupId = groupId,
+                    gapMaxId = page.nextCursor,
+                    boundaryPostId = gapPost.gapBoundaryPostId,
+                    timestampMillis = oldestFetched.createdAtMillis - 1L,
+                )
+            } else {
+                null
+            }
+
+            Triple(filtered, Pair(newCount, blockedCount), nextGapMarker)
+        }
+
+        val (filteredPosts, counts, nextGapMarker) = processed
+        val (newCount, blockedCount) = counts
+
+        withContext(Dispatchers.IO) {
+            postDao.deleteByGroupAndId(groupId, gapPost.id)
+            val merged = preserveLocalStates(groupId, filteredPosts)
+            if (merged.isNotEmpty()) {
+                postDao.upsertAll(merged)
+            }
+            if (nextGapMarker != null) {
+                postDao.upsert(nextGapMarker)
+            }
+        }
+
+        val costMs = SystemClock.elapsedRealtime() - startMs
+        OjoAppLogger.i(
+            "Feed",
+            "断层补齐($groupId, max_id=$cursor): 拉取=${page.posts.size}, 新增=$newCount, 屏蔽=$blockedCount, 仍有断层=${nextGapMarker != null} (${costMs}ms)",
+        )
+
+        return FeedRefreshResult(
+            fetchedCount = page.posts.size,
+            newInsertedCount = newCount,
+            blockedCount = blockedCount,
+            hasGapCreated = nextGapMarker != null,
+            nextCursor = page.nextCursor,
+        )
+    }
+
+    /**
+     * Loads older posts below the oldest cached post in [groupId].
+     */
+    suspend fun loadMoreOlder(
+        groupId: String = PostEntity.GROUP_ALL_FOLLOWING,
+        explicitCursor: String? = null,
+    ): FeedRefreshResult {
+        val oldestLocal = withContext(Dispatchers.IO) { postDao.getOldestRealPost(groupId) }
+        val cursor = explicitCursor?.takeIf { it.isNotBlank() } ?: oldestLocal?.id
+        if (cursor.isNullOrBlank()) {
+            return refreshGroupFeed(groupId)
+        }
+
+        val existingIds = withContext(Dispatchers.IO) { postDao.getGroupRealPostIds(groupId).toHashSet() }
+        val rules = withContext(Dispatchers.IO) { blockRuleDao.getAllRules() }
+        val page = fetchFeedPageFromNetwork(groupId = groupId, cursor = cursor)
+
+        val (filtered, newCount, blockedCount) = withContext(Dispatchers.Default) {
+            val sorted = page.posts
+                .distinctBy { it.id }
+                .sortedWith(
+                    compareByDescending<PostEntity> { it.createdAtMillis }
+                        .thenByDescending { it.id },
+                )
+            val passed = BlockFilter.filterPosts(sorted, rules)
+            Triple(passed, passed.count { it.id !in existingIds }, (sorted.size - passed.size).coerceAtLeast(0))
+        }
+
+        withContext(Dispatchers.IO) {
+            val merged = preserveLocalStates(groupId, filtered)
+            if (merged.isNotEmpty()) {
+                postDao.upsertAll(merged)
+            }
+        }
+
+        OjoAppLogger.d(
+            "Feed",
+            "加载更多历史($groupId, cursor=$cursor): 拉取=${page.posts.size}, 新增=$newCount, 屏蔽=$blockedCount",
+        )
+        return FeedRefreshResult(
+            fetchedCount = page.posts.size,
+            newInsertedCount = newCount,
+            blockedCount = blockedCount,
+            hasGapCreated = false,
+            nextCursor = page.nextCursor,
+        )
+    }
+
+    /**
+     * Enforces configured retention days & max item cap while strictly protecting:
+     * - Current reading anchors across all groups + +/- 20 surrounding buffer posts
+     * - Liked or favorited posts
+     */
+    suspend fun pruneDatabase(config: CacheConfig): DatabasePruneStats = withContext(Dispatchers.IO) {
+        val protectedIds = collectProtectedPostIds()
+        val safeProtected = if (protectedIds.isEmpty()) listOf("__ojo_none__") else protectedIds.toList()
+
+        val cutoffMillis = System.currentTimeMillis() - TimeUnit.DAYS.toMillis(config.autoCleanDays.days.toLong())
+        val expiredDeleted = postDao.deleteExpiredUnprotected(
+            cutoffMillis = cutoffMillis,
+            protectedIds = safeProtected,
+        )
+
+        val overflowIds = postDao.findOverflowPostIds(
+            keepCount = config.timelineMaxCount.count,
+            protectedIds = safeProtected,
+        )
+        var overflowDeleted = 0
+        if (overflowIds.isNotEmpty()) {
+            overflowIds.chunked(400).forEach { batch ->
+                overflowDeleted += postDao.deleteByPostIds(batch)
+            }
+        }
+
+        val remaining = postDao.countAllRealPosts()
+        if (expiredDeleted > 0 || overflowDeleted > 0) {
+            OjoAppLogger.i(
+                "DBPrune",
+                "Room 自动淘汰完成: 过期清理=$expiredDeleted, 超额清理=$overflowDeleted, 保护锚点=${protectedIds.size}, 剩余=$remaining",
+            )
+        }
+        DatabasePruneStats(
+            expiredDeleted = expiredDeleted,
+            overflowDeleted = overflowDeleted,
+            remainingPosts = remaining,
+        )
+    }
+
+    private suspend fun collectProtectedPostIds(): Set<String> {
+        val protected = HashSet<String>()
+        val anchors = anchorDao.getAllAnchors()
+        anchors.forEach { anchor ->
+            protected += anchor.anchorPostId
+            val posts = postDao.getGroupPosts(anchor.groupId)
+            val idx = posts.indexOfFirst { it.id == anchor.anchorPostId }
+            if (idx >= 0) {
+                val from = (idx - ANCHOR_PROTECT_BUFFER).coerceAtLeast(0)
+                val to = (idx + ANCHOR_PROTECT_BUFFER).coerceAtMost(posts.lastIndex)
+                for (i in from..to) {
+                    protected += posts[i].id
+                }
+            }
+        }
+        return protected
+    }
+
+    private suspend fun fetchFeedPageFromNetwork(
+        groupId: String,
+        cursor: String?,
+    ): ParsedFeedPage = withContext(Dispatchers.IO) {
+        if (groupId == PostEntity.GROUP_ALL_FOLLOWING) {
+            val builder = "https://m.weibo.cn/feed/friends".toHttpUrl().newBuilder()
+            if (!cursor.isNullOrBlank()) {
+                builder.addQueryParameter("max_id", cursor)
+            }
+            val root = httpClient.getMobileJson(builder.build().toString())
+            val page = withContext(Dispatchers.Default) {
+                WeiboFeedParser.parseFeedPage(root, groupId)
+            }
+            if (page.posts.isNotEmpty() || !cursor.isNullOrBlank()) {
+                return@withContext page
+            }
+            // Fallback for first page when `/feed/friends` returns empty cards
+            val legacyRoot = httpClient.getMobileJson("https://m.weibo.cn/index/friends?format=cards")
+            return@withContext withContext(Dispatchers.Default) {
+                WeiboFeedParser.parseFeedPage(legacyRoot, groupId)
+            }
+        }
+
+        val group = groupDao.getById(groupId)
+        val groupUrl = "https://m.weibo.cn/feed/group".toHttpUrl().newBuilder()
+            .addQueryParameter("gid", groupId)
+            .apply {
+                if (!cursor.isNullOrBlank()) {
+                    addQueryParameter("max_id", cursor)
+                }
+            }
+            .build()
+            .toString()
+
+        val primaryResult = runCatching {
+            val root = httpClient.getMobileJson(groupUrl)
+            withContext(Dispatchers.Default) {
+                WeiboFeedParser.parseFeedPage(root, groupId)
+            }
+        }
+        if (primaryResult.isSuccess && primaryResult.getOrThrow().posts.isNotEmpty()) {
+            return@withContext primaryResult.getOrThrow()
+        }
+
+        val containerId = group?.containerId?.takeIf { it.isNotBlank() }
+        if (containerId != null) {
+            val containerUrl = "https://m.weibo.cn/api/container/getIndex".toHttpUrl().newBuilder()
+                .addQueryParameter("containerid", containerId)
+                .apply {
+                    if (!cursor.isNullOrBlank()) {
+                        addQueryParameter("since_id", cursor)
+                    }
+                }
+                .build()
+                .toString()
+            val containerRoot = httpClient.getMobileJson(containerUrl)
+            return@withContext withContext(Dispatchers.Default) {
+                WeiboFeedParser.parseFeedPage(containerRoot, groupId)
+            }
+        }
+
+        primaryResult.getOrThrow()
+    }
+
+    /**
+     * Preserves cached `longText`, `longTextHtml`, `liked`, and `favorited` flags when refreshing existing posts.
+     */
+    private suspend fun preserveLocalStates(
+        groupId: String,
+        incoming: List<PostEntity>,
+    ): List<PostEntity> {
+        return incoming.map { post ->
+            val existing = postDao.getPostById(groupId, post.id) ?: postDao.getAnyPostById(post.id)
+            if (existing == null) {
+                post
+            } else {
+                post.copy(
+                    longText = existing.longText ?: post.longText,
+                    longTextHtml = existing.longTextHtml ?: post.longTextHtml,
+                    liked = existing.liked || post.liked,
+                    favorited = existing.favorited || post.favorited,
+                )
+            }
+        }
+    }
+
+    private fun buildGapMarker(
+        groupId: String,
+        gapMaxId: String,
+        boundaryPostId: String?,
+        timestampMillis: Long,
+    ): PostEntity = PostEntity(
+        id = "${PostEntity.GAP_ID_PREFIX}${gapMaxId}",
+        mid = gapMaxId,
+        groupId = groupId,
+        authorId = "",
+        authorName = "",
+        authorAvatarUrl = "",
+        createdAtMillis = timestampMillis,
+        textPlain = "还有更多未读微博，点击向下加载",
+        isGapMarker = true,
+        gapMaxId = gapMaxId,
+        gapBoundaryPostId = boundaryPostId,
+        insertedAtMillis = System.currentTimeMillis(),
+    )
+
+    private fun observeGlobalPostChanges() {
+        repoScope.launch {
+            httpClient.postChangeBus.postChanges.collect { event ->
+                runCatching {
+                    when (event) {
+                        is PostChangeEvent.LikeChanged -> {
+                            postDao.updateLikeState(event.postId, event.liked, event.likesCount)
+                        }
+
+                        is PostChangeEvent.FavoriteChanged -> {
+                            postDao.updateFavoriteState(event.postId, event.favorited)
+                        }
+
+                        is PostChangeEvent.CommentCountChanged -> {
+                            val target = event.latestCount
+                                ?: postDao.getAnyPostById(event.postId)?.commentsCount?.plus(event.delta)?.coerceAtLeast(0)
+                            if (target != null) {
+                                postDao.updateCommentsCount(event.postId, target)
+                            }
+                        }
+
+                        is PostChangeEvent.RepostCountChanged -> {
+                            val target = event.latestCount
+                                ?: postDao.getAnyPostById(event.postId)?.repostsCount?.plus(event.delta)?.coerceAtLeast(0)
+                            if (target != null) {
+                                postDao.updateRepostsCount(event.postId, target)
+                            }
+                        }
+
+                        is PostChangeEvent.PostDeleted -> {
+                            postDao.deleteByPostId(event.postId)
+                        }
+
+                        is PostChangeEvent.PostCreated -> Unit
+                    }
+                }
+            }
+        }
+    }
+
+    companion object {
+        private const val ANCHOR_PROTECT_BUFFER = 20
+    }
+}

@@ -11,10 +11,14 @@ import coil.memory.MemoryCache
 import coil.request.ErrorResult
 import coil.request.ImageRequest
 import coil.request.SuccessResult
+import com.ojo.app.data.db.OjoDatabase
 import com.ojo.app.diagnostics.OjoAppLogger
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicLong
 
@@ -122,6 +126,22 @@ object OjoCacheManager {
         val (videoBytes, videoFiles) = measureDirectory(videoDir)
         val (tempBytes, tempFiles) = measureTempFiles(appContext.cacheDir)
         val dbBytes = measureTimelineDatabaseBytes(appContext)
+        val db = runCatching { OjoDatabase.getInstance(appContext) }.getOrNull()
+        val timelineCount = runCatching { db?.postDao()?.countAllRealPosts() ?: 0 }.getOrDefault(0)
+        val timeRangeLabel = if (timelineCount > 0 && db != null) {
+            runCatching {
+                val oldest = db.postDao().getOldestTimestampMillis()
+                val newest = db.postDao().getNewestTimestampMillis()
+                if (oldest != null && newest != null) {
+                    val fmt = DateTimeFormatter.ofPattern("MM-dd").withZone(ZoneId.systemDefault())
+                    "${fmt.format(Instant.ofEpochMilli(oldest))} ~ ${fmt.format(Instant.ofEpochMilli(newest))}"
+                } else {
+                    "已缓存 $timelineCount 条"
+                }
+            }.getOrDefault("已缓存 $timelineCount 条")
+        } else {
+            "暂无缓存"
+        }
 
         val memUsedBytes = runCatching {
             Coil.imageLoader(appContext).memoryCache?.size?.toLong() ?: 0L
@@ -131,9 +151,9 @@ object OjoCacheManager {
         CacheStatsSnapshot(
             totalUsedBytes = totalUsed,
             totalLimitBytes = config.totalMediaLimitBytes,
-            timelineItemCount = 0, // Connected to Room DAO in Phase 1
+            timelineItemCount = timelineCount,
             timelineDbBytes = dbBytes,
-            timelineTimeRange = if (dbBytes > 0L) "待同步时间范围" else "暂无缓存",
+            timelineTimeRange = timeRangeLabel,
             imageCacheBytes = imageBytes,
             imageCacheLimitBytes = config.mediaDiskCacheLimit.bytes,
             imageCacheFileCount = imageFiles,
@@ -173,15 +193,12 @@ object OjoCacheManager {
 
     suspend fun clearTimelineCache(context: Context) = withContext(Dispatchers.IO) {
         val appContext = context.applicationContext
-        val dbDir = File(appContext.applicationInfo.dataDir, "databases")
-        if (dbDir.exists() && dbDir.isDirectory) {
-            dbDir.listFiles()?.forEach { file ->
-                if (file.isFile && file.name.startsWith("ojo_timeline")) {
-                    file.delete()
-                }
-            }
+        runCatching {
+            val db = OjoDatabase.getInstance(appContext)
+            db.postDao().clearAllPosts()
+            db.readingAnchorDao().clearAll()
         }
-        OjoAppLogger.i("CacheManager", "已清空时间线本地缓存（保留设置与屏蔽词）")
+        OjoAppLogger.i("CacheManager", "已清空时间线本地缓存（保留设置、屏蔽词与关注分组）")
     }
 
     fun formatBytes(bytes: Long): String {

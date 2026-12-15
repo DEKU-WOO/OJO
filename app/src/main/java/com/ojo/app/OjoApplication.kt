@@ -7,7 +7,14 @@ import coil.ImageLoaderFactory
 import com.ojo.app.data.cache.CachePreferencesRepository
 import com.ojo.app.data.cache.MediaDiskCacheLimit
 import com.ojo.app.data.cache.OjoCacheManager
+import com.ojo.app.data.db.OjoDatabase
+import com.ojo.app.data.feed.FeedRepository
+import com.ojo.app.data.feed.LongTextPreloader
+import com.ojo.app.data.network.CaptchaManager
+import com.ojo.app.data.network.PostChangeBus
+import com.ojo.app.data.network.WeiboHttpClient
 import com.ojo.app.data.preferences.ThemePreferencesRepository
+import com.ojo.app.data.session.SessionStorage
 import com.ojo.app.diagnostics.OjoAppLogger
 import com.ojo.app.diagnostics.OjoCrashHandler
 import kotlinx.coroutines.CoroutineScope
@@ -23,6 +30,27 @@ class OjoApplication : Application(), ImageLoaderFactory {
     lateinit var cachePreferences: CachePreferencesRepository
         private set
 
+    lateinit var sessionStorage: SessionStorage
+        private set
+
+    lateinit var captchaManager: CaptchaManager
+        private set
+
+    lateinit var postChangeBus: PostChangeBus
+        private set
+
+    lateinit var weiboHttpClient: WeiboHttpClient
+        private set
+
+    lateinit var database: OjoDatabase
+        private set
+
+    lateinit var longTextPreloader: LongTextPreloader
+        private set
+
+    lateinit var feedRepository: FeedRepository
+        private set
+
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     override fun onCreate() {
@@ -33,16 +61,42 @@ class OjoApplication : Application(), ImageLoaderFactory {
         themePreferences = ThemePreferencesRepository(this)
         cachePreferences = CachePreferencesRepository(this)
 
+        sessionStorage = SessionStorage(this)
+        captchaManager = CaptchaManager()
+        postChangeBus = PostChangeBus()
+        weiboHttpClient = WeiboHttpClient(
+            sessionStorage = sessionStorage,
+            captchaManager = captchaManager,
+            postChangeBus = postChangeBus,
+        )
+        database = OjoDatabase.getInstance(this)
+        longTextPreloader = LongTextPreloader(
+            httpClient = weiboHttpClient,
+            postDao = database.postDao(),
+            scope = appScope,
+        )
+        feedRepository = FeedRepository(
+            database = database,
+            httpClient = weiboHttpClient,
+            longTextPreloader = longTextPreloader,
+            repoScope = appScope,
+        )
+
         OjoAppLogger.i(
             "App",
             "OJO 启动完成 (${BuildConfig.VERSION_NAME}, ${Build.MANUFACTURER} ${Build.MODEL}, Android ${Build.VERSION.RELEASE})",
         )
 
-        // Apply persisted media disk cache limit to Coil ImageLoader on startup
+        // Apply persisted media disk cache limit, ensure default feed group, and prune expired Room posts
         appScope.launch {
+            runCatching { feedRepository.ensureDefaultGroup() }
             val savedConfig = runCatching { cachePreferences.cacheConfig.first() }.getOrNull()
-            if (savedConfig != null && savedConfig.mediaDiskCacheLimit != MediaDiskCacheLimit.LIMIT_500M) {
-                OjoCacheManager.applyDiskCacheLimit(this@OjoApplication, savedConfig.mediaDiskCacheLimit)
+            if (savedConfig != null) {
+                if (savedConfig.mediaDiskCacheLimit != MediaDiskCacheLimit.LIMIT_500M) {
+                    OjoCacheManager.applyDiskCacheLimit(this@OjoApplication, savedConfig.mediaDiskCacheLimit)
+                }
+                runCatching { feedRepository.pruneDatabase(savedConfig) }
+                    .onFailure { t -> OjoAppLogger.e("DBPrune", "启动期数据库淘汰巡检失败", t) }
             }
         }
     }

@@ -1,0 +1,57 @@
+package com.ojo.app.data.db.model
+
+import kotlinx.serialization.Serializable
+
+@Serializable
+enum class MediaType {
+    IMAGE,
+    GIF,
+    LIVE_PHOTO,
+    VIDEO,
+}
+
+@Serializable
+data class VideoQualityVariant(
+    val label: String,
+    val url: String,
+    val height: Int = 0,
+    val isHls: Boolean = false,
+)
+
+@Serializable
+data class PostMediaItem(
+    val type: MediaType,
+    val thumbnailUrl: String = "",
+    val bmiddleUrl: String = "",
+    val largeUrl: String = "",
+    val width: Int = 0,
+    val height: Int = 0,
+    val livePhotoVideoUrl: String = "",
+    val videoDurationSeconds: Int = 0,
+    val videoVariants: List<VideoQualityVariant> = emptyList(),
+) {
+    val isUltraLongImage: Boolean
+        get() = width > 0 && height > 0 && (height.toFloat() / width.toFloat()) >= 3f
+}
+
+@Serializable
+data class RetweetedPostPayload(
+    val id: String = "",
+    val mid: String = "",
+    val authorId: String = "",
+    val authorName: String = "",
+    val authorAvatarUrl: String = "",
+    val authorVerified: Boolean = false,
+    val createdAtMillis: Long = 0L,
+    val createdAtRaw: String = "",
+    val source: String = "",
+    val textHtml: String = "",
+    val textPlain: String = "",
+    val isLongText: Boolean = false,
+    val longText: String? = null,
+    val media: List<PostMediaItem> = emptyList(),
+    val repostsCount: Int = 0,
+    val commentsCount: Int = 0,
+    val attitudesCount: Int = 0,
+    val webUrl: String = "",
+)
