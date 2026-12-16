@@ -5,6 +5,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -17,16 +18,23 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathFillType
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
-private val DangoGradientColors = listOf(
-    Color(0xFF7E60C4),
-    Color(0xFF6D4EB3),
-    Color(0xFF5B3E9E),
+private val DangoLightGradientColors = listOf(
+    Color(0xFFC084FC),
+    Color(0xFFA855F7),
+    Color(0xFF9333EA),
+)
+
+private val DangoDarkGradientColors = listOf(
+    Color(0xFFE9D5FF),
+    Color(0xFFD4B8FF),
+    Color(0xFFB784FF),
 )
 
 /**
@@ -41,6 +49,9 @@ fun OjoDangoAiIcon(
     iconSize: Dp = 19.dp,
     touchTargetSize: Dp = 36.dp,
 ) {
+    val isDarkTheme = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val gradientColors = if (isDarkTheme) DangoDarkGradientColors else DangoLightGradientColors
+
     Box(
         modifier = modifier
             .size(touchTargetSize)
@@ -54,7 +65,7 @@ fun OjoDangoAiIcon(
             val sy = size.height / 24f
 
             val gradientBrush = Brush.linearGradient(
-                colors = DangoGradientColors,
+                colors = gradientColors,
                 start = Offset(0f, 0f),
                 end = Offset(size.width, size.height),
             )
