@@ -33,12 +33,11 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -49,9 +48,14 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -71,9 +75,7 @@ import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Repeat
 import androidx.compose.material.icons.outlined.SentimentSatisfied
-import androidx.compose.material.icons.outlined.ThumbUp
 import androidx.compose.material.icons.rounded.Bookmark
-import androidx.compose.material.icons.rounded.ThumbUp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
@@ -90,8 +92,6 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -112,6 +112,7 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
@@ -124,6 +125,7 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventTimeoutCancellationException
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -150,6 +152,7 @@ import com.ojo.app.data.feed.WeiboFeedParser
 import com.ojo.app.ui.components.InlineVideoCard
 import com.ojo.app.ui.components.OjoDangoAiIcon
 import com.ojo.app.ui.components.OjoDangoWaveLoadingIndicator
+import com.ojo.app.ui.components.OjoThumbUpIcon
 import com.ojo.app.ui.components.OjoVerifiedBadge
 import com.ojo.app.ui.components.PostMediaCard
 import com.ojo.app.ui.components.RepostBlock
@@ -168,35 +171,6 @@ private val DetailJson = Json {
 }
 
 private const val DUAL_MODE_LONG_PRESS_MS = 280L
-
-private data class WeiboEmojiItem(
-    val code: String,
-    val glyph: String,
-    val shortLabel: String,
-)
-
-private val WEIBO_OFFICIAL_EMOJIS = listOf(
-    WeiboEmojiItem("[捂嘴哭]", "🤭", "捂嘴哭"),
-    WeiboEmojiItem("[笑cry]", "😂", "笑cry"),
-    WeiboEmojiItem("[doge]", "🐶", "doge"),
-    WeiboEmojiItem("[泪]", "😭", "泪"),
-    WeiboEmojiItem("[允悲]", "😂", "允悲"),
-    WeiboEmojiItem("[抱抱]", "🤗", "抱抱"),
-    WeiboEmojiItem("[心]", "❤️", "心"),
-    WeiboEmojiItem("[赞]", "👍", "赞"),
-    WeiboEmojiItem("[祈祷]", "🙏", "祈祷"),
-    WeiboEmojiItem("[吃瓜]", "🍉", "吃瓜"),
-    WeiboEmojiItem("[裂开]", "💔", "裂开"),
-    WeiboEmojiItem("[苦涩]", "🥹", "苦涩"),
-    WeiboEmojiItem("[打call]", "👏", "打call"),
-    WeiboEmojiItem("[锦鲤附体]", "🎏", "锦鲤"),
-    WeiboEmojiItem("[思考]", "🤔", "思考"),
-    WeiboEmojiItem("[爱你]", "😘", "爱你"),
-    WeiboEmojiItem("[拜拜]", "👋", "拜拜"),
-    WeiboEmojiItem("[摊手]", "🤷", "摊手"),
-    WeiboEmojiItem("[哇]", "🤩", "哇"),
-    WeiboEmojiItem("[awsl]", "🥰", "awsl"),
-)
 
 @OptIn(ExperimentalSharedTransitionApi::class, ExperimentalMaterial3Api::class)
 @Composable
@@ -219,7 +193,38 @@ fun PostDetailScreen(
     val keyboardController = LocalSoftwareKeyboardController.current
     val listState = rememberLazyListState()
     val displayCornerRadius = rememberDisplayCornerRadius()
-    val scrollBehavior = TopAppBarDefaults.enterAlwaysScrollBehavior()
+
+    // Unified collapsible top header state (matches OjoHomeScreen rigid push & status bar scrim)
+    var headerHeightPx by remember { mutableFloatStateOf(0f) }
+    var headerOffsetPx by remember { mutableFloatStateOf(0f) }
+    val backgroundColor = MaterialTheme.colorScheme.background
+    val barSurfaceColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f)
+    val statusBarTopDp = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val headerHeightDp = with(density) { headerHeightPx.toDp() }
+    val listTopPadding = if (headerHeightPx > 0f) headerHeightDp else statusBarTopDp + 56.dp
+    val statusBarScrimBrush = remember(backgroundColor) {
+        Brush.verticalGradient(
+            0.0f to backgroundColor.copy(alpha = 0.92f),
+            0.65f to backgroundColor.copy(alpha = 0.92f),
+            1.0f to Color.Transparent,
+        )
+    }
+
+    val detailHeaderScrollConnection = remember {
+        object : NestedScrollConnection {
+            override fun onPostScroll(
+                consumed: Offset,
+                available: Offset,
+                source: NestedScrollSource,
+            ): Offset {
+                val dy = consumed.y
+                if (dy != 0f && headerHeightPx > 0f) {
+                    headerOffsetPx = (headerOffsetPx + dy).coerceIn(-headerHeightPx, 0f)
+                }
+                return Offset.Zero
+            }
+        }
+    }
 
     // Ensure leaving detail screen clears active inline composer (saving edited draft in memory only)
     DisposableEffect(postId) {
@@ -276,7 +281,6 @@ fun PostDetailScreen(
 
     val pullNestedScrollConnection = remember(
         listState,
-        scrollBehavior,
         maxPullOffsetPx,
         triggerThresholdPx,
         indicatorHiddenOffsetPx,
@@ -306,7 +310,7 @@ fun PostDetailScreen(
                 source: NestedScrollSource,
             ): Offset {
                 val atListTop = listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0
-                val topBarExpanded = scrollBehavior.state.heightOffset >= -1f
+                val topBarExpanded = headerOffsetPx >= -1f
                 if (
                     source == NestedScrollSource.UserInput &&
                     available.y > 0f &&
@@ -435,10 +439,10 @@ fun PostDetailScreen(
     Scaffold(
         modifier = containerModifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
-            .nestedScroll(scrollBehavior.nestedScrollConnection)
+            .background(backgroundColor)
+            .nestedScroll(detailHeaderScrollConnection)
             .nestedScroll(pullNestedScrollConnection),
-        containerColor = MaterialTheme.colorScheme.background,
+        containerColor = backgroundColor,
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         snackbarHost = {
             SnackbarHost(
@@ -448,39 +452,13 @@ fun PostDetailScreen(
                     .navigationBarsPadding(),
             )
         },
-        topBar = {
-            TopAppBar(
-                title = {
-                    Text(
-                        text = "微博正文",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
-                },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                            contentDescription = "返回",
-                            tint = MaterialTheme.colorScheme.onSurface,
-                        )
-                    }
-                },
-                scrollBehavior = scrollBehavior,
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
-                    scrolledContainerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
-                ),
-            )
-        },
     ) { innerPadding ->
         val post = uiState.post
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
-                .clipToBounds(),
+                .background(backgroundColor),
         ) {
             when {
                 uiState.isLoadingPost && post == null -> {
@@ -540,7 +518,7 @@ fun PostDetailScreen(
                             }
                             .imePadding()
                             .navigationBarsPadding(),
-                        contentPadding = PaddingValues(bottom = 28.dp),
+                        contentPadding = PaddingValues(top = listTopPadding, bottom = 28.dp),
                     ) {
                         // Item 0: Post header & body
                         item(key = "detail_post_body_${post.id}") {
@@ -770,25 +748,82 @@ fun PostDetailScreen(
                 }
             }
 
-            // Clipped pull-to-refresh 4-dango wave indicator right beneath the TopAppBar
+            // Clipped pull-to-refresh 4-dango wave indicator right beneath the rigid header
             val pullProgress = (pullOffsetAnimatable.value / triggerThresholdPx).coerceIn(0f, 1f)
             if (uiState.isRefreshing || pullOffsetAnimatable.value > 2f) {
                 Box(
                     modifier = Modifier
-                        .align(Alignment.TopCenter)
-                        .padding(top = 12.dp)
+                        .fillMaxWidth()
+                        .padding(top = listTopPadding)
                         .graphicsLayer {
-                            translationY = indicatorSlideAnimatable.value
-                        },
+                            translationY = headerOffsetPx
+                        }
+                        .clipToBounds()
+                        .padding(vertical = 12.dp),
                     contentAlignment = Alignment.Center,
                 ) {
-                    if (uiState.isRefreshing) {
-                        OjoDangoWaveLoadingIndicator()
-                    } else {
-                        OjoDangoWaveLoadingIndicator(progress = pullProgress)
+                    Box(
+                        modifier = Modifier.graphicsLayer {
+                            translationY = indicatorSlideAnimatable.value
+                        },
+                    ) {
+                        if (uiState.isRefreshing) {
+                            OjoDangoWaveLoadingIndicator()
+                        } else {
+                            OjoDangoWaveLoadingIndicator(progress = pullProgress)
+                        }
                     }
                 }
             }
+
+            // Single rigid collapsible top header ("← 微博正文", statusBarsPadding + 56.dp)
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .align(Alignment.TopCenter)
+                    .onSizeChanged { size ->
+                        val nextHeight = size.height.toFloat()
+                        headerHeightPx = nextHeight
+                        headerOffsetPx = headerOffsetPx.coerceIn(-nextHeight, 0f)
+                    }
+                    .graphicsLayer {
+                        translationY = headerOffsetPx
+                    }
+                    .background(barSurfaceColor)
+                    .statusBarsPadding(),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(56.dp)
+                        .padding(horizontal = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    IconButton(onClick = onBack) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                            contentDescription = "返回",
+                            tint = MaterialTheme.colorScheme.onSurface,
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(
+                        text = "微博正文",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                }
+            }
+
+            // Persistent top status bar vertical gradient scrim (WindowInsets.statusBars + 16.dp)
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(statusBarTopDp + 16.dp)
+                    .align(Alignment.TopCenter)
+                    .background(statusBarScrimBrush),
+            )
         }
     }
 
@@ -1107,18 +1142,24 @@ private fun DetailPostActionRow(
             modifier = Modifier.weight(1f),
         )
 
-        DetailDualModeActionButton(
-            icon = if (post.liked) Icons.Rounded.ThumbUp else Icons.Outlined.ThumbUp,
+        val postLikeTint = if (post.liked) {
+            MaterialTheme.colorScheme.primary
+        } else {
+            MaterialTheme.colorScheme.onSurfaceVariant
+        }
+        DetailDualModeActionCustomButton(
             label = if (post.attitudesCount > 0) formatCount(post.attitudesCount) else "赞",
-            tint = if (post.liked) {
-                MaterialTheme.colorScheme.primary
-            } else {
-                MaterialTheme.colorScheme.onSurfaceVariant
-            },
+            tint = postLikeTint,
             onShortClick = null,
             onLongClick = onLongPressLike,
             modifier = Modifier.weight(1f),
-        )
+        ) {
+            OjoThumbUpIcon(
+                liked = post.liked,
+                size = 18.5.dp,
+                tint = postLikeTint,
+            )
+        }
 
         Box(
             modifier = Modifier
@@ -1200,6 +1241,31 @@ private fun DetailDualModeActionButton(
     onLongClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    DetailDualModeActionCustomButton(
+        label = label,
+        tint = tint,
+        onShortClick = onShortClick,
+        onLongClick = onLongClick,
+        modifier = modifier,
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = label,
+            tint = tint,
+            modifier = Modifier.size(18.5.dp),
+        )
+    }
+}
+
+@Composable
+private fun DetailDualModeActionCustomButton(
+    label: String,
+    tint: Color,
+    onShortClick: (() -> Unit)?,
+    onLongClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    iconContent: @Composable () -> Unit,
+) {
     Row(
         modifier = modifier
             .clip(RoundedCornerShape(12.dp))
@@ -1211,12 +1277,7 @@ private fun DetailDualModeActionButton(
         horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = label,
-            tint = tint,
-            modifier = Modifier.size(18.5.dp),
-        )
+        iconContent()
         Spacer(modifier = Modifier.width(5.dp))
         Text(
             text = label,
@@ -1545,12 +1606,17 @@ private fun CommentFourButtonBar(
             tint = muted,
             onLongClick = onLongPressCopy,
         )
-        CommentMiniActionButton(
-            icon = if (liked) Icons.Rounded.ThumbUp else Icons.Outlined.ThumbUp,
+        CommentMiniCustomActionButton(
             label = if (likesCount > 0) formatCount(likesCount) else "赞",
             tint = if (liked) accent else muted,
             onLongClick = onLongPressLike,
-        )
+        ) {
+            OjoThumbUpIcon(
+                liked = liked,
+                size = 14.5.dp,
+                tint = if (liked) accent else muted,
+            )
+        }
     }
 }
 
@@ -1560,6 +1626,27 @@ private fun CommentMiniActionButton(
     label: String,
     tint: Color,
     onLongClick: () -> Unit,
+) {
+    CommentMiniCustomActionButton(
+        label = label,
+        tint = tint,
+        onLongClick = onLongClick,
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = label,
+            tint = tint,
+            modifier = Modifier.size(14.5.dp),
+        )
+    }
+}
+
+@Composable
+private fun CommentMiniCustomActionButton(
+    label: String,
+    tint: Color,
+    onLongClick: () -> Unit,
+    iconContent: @Composable () -> Unit,
 ) {
     Row(
         modifier = Modifier
@@ -1572,12 +1659,7 @@ private fun CommentMiniActionButton(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = label,
-            tint = tint,
-            modifier = Modifier.size(14.5.dp),
-        )
+        iconContent()
         Text(
             text = label,
             fontSize = 11.5.sp,
@@ -1588,7 +1670,6 @@ private fun CommentMiniActionButton(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun InlineComposerCard(
     state: InlineComposerState,
@@ -1885,35 +1966,31 @@ private fun InlineComposerCard(
                         .fillMaxWidth()
                         .padding(top = 8.dp),
                 ) {
-                    FlowRow(
+                    LazyVerticalGrid(
+                        columns = GridCells.Fixed(7),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(8.dp),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                            .height(160.dp),
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
                     ) {
-                        WEIBO_OFFICIAL_EMOJIS.forEach { item ->
-                            Surface(
-                                shape = RoundedCornerShape(10.dp),
-                                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        gridItems(
+                            items = WeiboEmojiCatalog.defaultEmojis,
+                            key = { it.code },
+                        ) { item ->
+                            Box(
                                 modifier = Modifier
-                                    .clip(RoundedCornerShape(10.dp))
+                                    .fillMaxWidth()
+                                    .height(40.dp)
+                                    .clip(RoundedCornerShape(8.dp))
                                     .clickable(enabled = !state.isSubmitting) {
                                         onInsertEmoji(item.code)
                                     },
+                                contentAlignment = Alignment.Center,
                             ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(3.dp),
-                                ) {
-                                    Text(text = item.glyph, fontSize = 14.sp)
-                                    Text(
-                                        text = item.shortLabel,
-                                        fontSize = 11.sp,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
+                                Text(
+                                    text = item.glyph,
+                                    fontSize = 22.sp,
+                                )
                             }
                         }
                     }

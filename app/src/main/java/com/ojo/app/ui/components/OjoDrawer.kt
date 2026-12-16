@@ -34,7 +34,6 @@ import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.FilterAlt
 import androidx.compose.material.icons.outlined.PersonOutline
 import androidx.compose.material.icons.outlined.Settings
-import androidx.compose.material.icons.outlined.ThumbUp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -401,11 +400,17 @@ fun OjoDrawerContent(
                 title = "我的评论",
                 onClick = { onOpenInteractions(0) },
             )
-            DrawerPrimaryItem(
-                icon = Icons.Outlined.ThumbUp,
+            DrawerPrimaryCustomItem(
                 title = "我的点赞",
                 onClick = { onOpenInteractions(1) },
-            )
+            ) {
+                OjoThumbUpIcon(
+                    liked = false,
+                    size = 21.dp,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    contentDescription = "我的点赞",
+                )
+            }
             DrawerPrimaryItem(
                 icon = Icons.Outlined.BookmarkBorder,
                 title = "我的收藏",
@@ -527,6 +532,22 @@ private fun DrawerPrimaryItem(
     title: String,
     onClick: () -> Unit,
 ) {
+    DrawerPrimaryCustomItem(title = title, onClick = onClick) {
+        Icon(
+            imageVector = icon,
+            contentDescription = title,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(22.dp),
+        )
+    }
+}
+
+@Composable
+private fun DrawerPrimaryCustomItem(
+    title: String,
+    onClick: () -> Unit,
+    iconContent: @Composable () -> Unit,
+) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -534,12 +555,7 @@ private fun DrawerPrimaryItem(
             .padding(horizontal = 24.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = title,
-            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.size(22.dp),
-        )
+        iconContent()
         Spacer(modifier = Modifier.width(18.dp))
         Text(
             text = title,

@@ -29,12 +29,10 @@ import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Repeat
-import androidx.compose.material.icons.outlined.ThumbUp
 import androidx.compose.material.icons.outlined.UnfoldMore
 import androidx.compose.material.icons.outlined.VolumeOff
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.ThumbUp
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -365,15 +363,14 @@ fun FeedPostItem(
                 )
             }
             Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
-                FeedActionButton(
-                    icon = if (post.liked) Icons.Rounded.ThumbUp else Icons.Outlined.ThumbUp,
+                val likeTint = if (post.liked) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                }
+                FeedActionCustomButton(
                     count = post.attitudesCount,
-                    tint = if (post.liked) {
-                        MaterialTheme.colorScheme.primary
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    },
-                    contentDescription = "点赞",
+                    tint = likeTint,
                     onClick = {
                         if (onLikeClick != null) {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -382,7 +379,13 @@ fun FeedPostItem(
                             onActionClick("点赞 · Phase 2 接入")
                         }
                     },
-                )
+                ) {
+                    OjoThumbUpIcon(
+                        liked = post.liked,
+                        size = 18.dp,
+                        tint = likeTint,
+                    )
+                }
             }
             Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
                 Box(
@@ -978,6 +981,27 @@ private fun FeedActionButton(
     tint: Color = MaterialTheme.colorScheme.onSurfaceVariant,
     onClick: () -> Unit,
 ) {
+    FeedActionCustomButton(
+        count = count,
+        tint = tint,
+        onClick = onClick,
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = contentDescription,
+            tint = tint,
+            modifier = Modifier.size(18.dp),
+        )
+    }
+}
+
+@Composable
+private fun FeedActionCustomButton(
+    count: Int,
+    tint: Color = MaterialTheme.colorScheme.onSurfaceVariant,
+    onClick: () -> Unit,
+    iconContent: @Composable () -> Unit,
+) {
     Row(
         modifier = Modifier
             .clip(RoundedCornerShape(8.dp))
@@ -986,12 +1010,7 @@ private fun FeedActionButton(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(5.dp),
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = contentDescription,
-            tint = tint,
-            modifier = Modifier.size(18.dp),
-        )
+        iconContent()
         Text(
             text = formatCount(count),
             style = MaterialTheme.typography.labelMedium,
