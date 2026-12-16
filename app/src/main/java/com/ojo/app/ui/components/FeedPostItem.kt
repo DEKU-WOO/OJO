@@ -66,6 +66,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
+import coil3.request.ImageRequest
+import coil3.request.allowRgb565
 import com.ojo.app.data.db.entity.PostEntity
 import com.ojo.app.data.db.model.ExternalLinkCard
 import com.ojo.app.data.db.model.MediaType
@@ -105,6 +107,9 @@ fun FeedPostItem(
     onMoreClick: () -> Unit,
     modifier: Modifier = Modifier,
     onLikeClick: (() -> Unit)? = null,
+    onCommentClick: (() -> Unit)? = null,
+    onRepostClick: (() -> Unit)? = null,
+    onRetweetClick: ((RetweetedPostPayload) -> Unit)? = null,
 ) {
     val accentColor = MaterialTheme.colorScheme.primary
     val haptic = LocalHapticFeedback.current
@@ -252,25 +257,14 @@ fun FeedPostItem(
 
                 if (post.isLongText) {
                     Spacer(modifier = Modifier.height(6.dp))
-                    val hasCachedLongText = !post.longText.isNullOrBlank()
                     Text(
-                        text = when {
-                            isLongTextExpanded -> "收起全文"
-                            hasCachedLongText -> "查看全文"
-                            else -> "查看全文"
-                        },
+                        text = "查看全文",
                         style = MaterialTheme.typography.bodyMedium,
                         fontWeight = FontWeight.Medium,
                         color = MaterialTheme.colorScheme.primary,
                         modifier = Modifier
                             .clip(RoundedCornerShape(6.dp))
-                            .clickable {
-                                if (!isLongTextExpanded && !hasCachedLongText) {
-                                    onRequestLongText(post.id)
-                                    onActionClick("正在拉取完整长文…")
-                                }
-                                isLongTextExpanded = !isLongTextExpanded
-                            }
+                            .clickable(onClick = onPostClick)
                             .padding(vertical = 2.dp, horizontal = 2.dp),
                     )
                 }
@@ -281,6 +275,11 @@ fun FeedPostItem(
                         repost = retweeted,
                         onFetchLongText = onFetchRetweetLongText,
                         onActionClick = onActionClick,
+                        onClick = if (onRetweetClick != null && retweeted.id.isNotBlank()) {
+                            { onRetweetClick(retweeted) }
+                        } else {
+                            null
+                        },
                     )
                 }
 
@@ -336,7 +335,13 @@ fun FeedPostItem(
                     icon = Icons.Outlined.Repeat,
                     count = post.repostsCount,
                     contentDescription = "转发",
-                    onClick = { onActionClick("转发 · Phase 2 接入") },
+                    onClick = {
+                        if (onRepostClick != null) {
+                            onRepostClick()
+                        } else {
+                            onPostClick()
+                        }
+                    },
                 )
             }
             Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
@@ -344,7 +349,13 @@ fun FeedPostItem(
                     icon = Icons.Outlined.ChatBubbleOutline,
                     count = post.commentsCount,
                     contentDescription = "评论",
-                    onClick = { onActionClick("评论 · Phase 2 接入") },
+                    onClick = {
+                        if (onCommentClick != null) {
+                            onCommentClick()
+                        } else {
+                            onPostClick()
+                        }
+                    },
                 )
             }
             Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
@@ -470,10 +481,11 @@ fun FeedGapItem(
 }
 
 @Composable
-private fun RepostBlock(
+internal fun RepostBlock(
     repost: RetweetedPostPayload,
     onFetchLongText: suspend (String) -> Result<String>,
     onActionClick: (String) -> Unit,
+    onClick: (() -> Unit)? = null,
 ) {
     val accentColor = MaterialTheme.colorScheme.primary
     val scope = rememberCoroutineScope()
@@ -508,7 +520,17 @@ private fun RepostBlock(
         shape = RoundedCornerShape(12.dp),
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         tonalElevation = 0.dp,
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(
+                if (onClick != null) {
+                    Modifier
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable(onClick = onClick)
+                } else {
+                    Modifier
+                },
+            ),
     ) {
         Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
             Row(
@@ -719,7 +741,7 @@ private fun ExternalLinkSummaryCard(
 }
 
 @Composable
-private fun PostMediaCard(
+internal fun PostMediaCard(
     media: PostMediaItem,
     galleryHeight: Dp,
     maxCardWidth: Dp,
@@ -731,6 +753,12 @@ private fun PostMediaCard(
         minOf(galleryHeight * displayRatio, maxCardWidth)
     }
 
+    val context = LocalContext.current
+    val feedUrl = media.resolvedFeedUrl()
+    val fallbackUrl = media.resolvedFallbackUrl()
+    var useFallback by remember(feedUrl, fallbackUrl) { mutableStateOf(false) }
+    val activeUrl = if (useFallback && fallbackUrl.isNotBlank()) fallbackUrl else feedUrl
+
     Box(
         modifier = Modifier
             .width(cardWidth)
@@ -739,9 +767,19 @@ private fun PostMediaCard(
             .background(MaterialTheme.colorScheme.surfaceContainer),
     ) {
         AsyncImage(
-            model = media.bmiddleUrl,
+            model = remember(activeUrl, context) {
+                ImageRequest.Builder(context)
+                    .data(activeUrl)
+                    .allowRgb565(false)
+                    .build()
+            },
             contentDescription = "微博配图",
             contentScale = ContentScale.Crop,
+            onError = {
+                if (!useFallback && fallbackUrl.isNotBlank() && fallbackUrl != feedUrl) {
+                    useFallback = true
+                }
+            },
             modifier = Modifier.fillMaxSize(),
         )
 
@@ -796,7 +834,7 @@ private fun PostMediaCard(
 }
 
 @Composable
-private fun InlineVideoCard(
+internal fun InlineVideoCard(
     video: PostMediaItem,
     onActionClick: (String) -> Unit,
 ) {
@@ -814,11 +852,26 @@ private fun InlineVideoCard(
             .clip(RoundedCornerShape(12.dp))
             .background(MaterialTheme.colorScheme.surfaceContainerHigh),
     ) {
-        if (video.bmiddleUrl.isNotBlank()) {
+        if (video.resolvedFeedUrl().isNotBlank()) {
+            val context = LocalContext.current
+            val feedUrl = video.resolvedFeedUrl()
+            val fallbackUrl = video.resolvedFallbackUrl()
+            var useFallback by remember(feedUrl, fallbackUrl) { mutableStateOf(false) }
+            val activeUrl = if (useFallback && fallbackUrl.isNotBlank()) fallbackUrl else feedUrl
             AsyncImage(
-                model = video.bmiddleUrl,
+                model = remember(activeUrl, context) {
+                    ImageRequest.Builder(context)
+                        .data(activeUrl)
+                        .allowRgb565(false)
+                        .build()
+                },
                 contentDescription = "视频封面",
                 contentScale = ContentScale.Crop,
+                onError = {
+                    if (!useFallback && fallbackUrl.isNotBlank() && fallbackUrl != feedUrl) {
+                        useFallback = true
+                    }
+                },
                 modifier = Modifier.fillMaxSize(),
             )
         }
@@ -942,12 +995,12 @@ private fun resolveGalleryAspectRatio(width: Int, height: Int): Float {
     }
 }
 
-private fun formatCount(count: Int): String = when {
+internal fun formatCount(count: Int): String = when {
     count >= 10_000 -> String.format(Locale.US, "%.1f万", count / 10_000f)
     else -> count.toString()
 }
 
-private fun formatRelativeTime(createdAtMillis: Long, rawFallback: String): String {
+internal fun formatRelativeTime(createdAtMillis: Long, rawFallback: String): String {
     if (createdAtMillis <= 0L) return rawFallback.ifBlank { "刚刚" }
     val diffSec = (System.currentTimeMillis() - createdAtMillis) / 1000L
     return when {
@@ -958,7 +1011,7 @@ private fun formatRelativeTime(createdAtMillis: Long, rawFallback: String): Stri
     }
 }
 
-private fun highlightWeiboText(text: String, accentColor: Color): AnnotatedString =
+internal fun highlightWeiboText(text: String, accentColor: Color): AnnotatedString =
     buildAnnotatedString {
         append(text)
         HighlightTokenRegex.findAll(text).forEach { match ->

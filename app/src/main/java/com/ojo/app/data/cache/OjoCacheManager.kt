@@ -13,6 +13,7 @@ import coil3.network.okhttp.OkHttpNetworkFetcherFactory
 import coil3.request.ErrorResult
 import coil3.request.ImageRequest
 import coil3.request.SuccessResult
+import coil3.request.allowRgb565
 import coil3.request.crossfade
 import com.ojo.app.data.db.OjoDatabase
 import com.ojo.app.data.network.WeiboHttpClient
@@ -123,6 +124,7 @@ object OjoCacheManager {
                     .build()
             }
             .eventListener(metricsEventListener)
+            .allowRgb565(false)
             .crossfade(false)
             .build()
     }

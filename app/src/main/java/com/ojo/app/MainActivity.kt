@@ -41,6 +41,8 @@ class MainActivity : ComponentActivity() {
         val captchaManager = app.captchaManager
         val weiboHttpClient = app.weiboHttpClient
         val feedRepository = app.feedRepository
+        val postDetailRepository = app.postDetailRepository
+        val postChangeBus = app.postChangeBus
 
         setContent {
             val themeMode by themePreferences.themeMode.collectAsStateWithLifecycle(
@@ -82,6 +84,8 @@ class MainActivity : ComponentActivity() {
                             OjoHomeScreen(
                                 session = state.session,
                                 feedRepository = feedRepository,
+                                postDetailRepository = postDetailRepository,
+                                postChangeBus = postChangeBus,
                                 feedPreferences = feedPreferences,
                                 themeMode = themeMode,
                                 cacheConfig = cacheConfig,

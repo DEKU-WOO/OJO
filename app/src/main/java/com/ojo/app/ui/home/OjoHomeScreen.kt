@@ -1,6 +1,10 @@
 package com.ojo.app.ui.home
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.ExperimentalSharedTransitionApi
+import androidx.compose.animation.SharedTransitionLayout
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -96,6 +100,7 @@ import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
 import coil3.compose.AsyncImage
 import com.ojo.app.data.cache.AutoCleanDays
 import com.ojo.app.data.cache.CacheConfig
@@ -105,7 +110,10 @@ import com.ojo.app.data.db.entity.BlockRuleEntity
 import com.ojo.app.data.db.entity.BlockRuleType
 import com.ojo.app.data.db.entity.FeedGroupEntity
 import com.ojo.app.data.db.entity.PostEntity
+import com.ojo.app.data.detail.DetailTab
+import com.ojo.app.data.detail.PostDetailRepository
 import com.ojo.app.data.feed.FeedRepository
+import com.ojo.app.data.network.PostChangeBus
 import com.ojo.app.data.preferences.FeedPreferencesRepository
 import com.ojo.app.data.preferences.ThemeMode
 import com.ojo.app.data.session.WeiboSession
@@ -122,6 +130,8 @@ import com.ojo.app.ui.components.OjoDrawerContent
 import com.ojo.app.ui.components.OjoModalBottomSheet
 import com.ojo.app.ui.components.OjoParallaxDrawerLayout
 import com.ojo.app.ui.components.rememberOjoParallaxDrawerState
+import com.ojo.app.ui.detail.PostDetailScreen
+import com.ojo.app.ui.detail.PostDetailViewModel
 import com.ojo.app.ui.interactions.MyInteractionsScreen
 import com.ojo.app.ui.settings.OjoSettingsScreen
 import kotlinx.coroutines.Job
@@ -155,11 +165,19 @@ private data class PendingAnchorCompensation(
     val anchorScrollOffset: Int,
 )
 
-@OptIn(ExperimentalMaterial3Api::class)
+private data class DetailRoute(
+    val postId: String,
+    val initialTab: DetailTab = DetailTab.COMMENTS,
+    val sharedBoundsKey: String? = null,
+)
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalSharedTransitionApi::class)
 @Composable
 fun OjoHomeScreen(
     session: WeiboSession,
     feedRepository: FeedRepository,
+    postDetailRepository: PostDetailRepository,
+    postChangeBus: PostChangeBus,
     feedPreferences: FeedPreferencesRepository,
     themeMode: ThemeMode,
     cacheConfig: CacheConfig,
@@ -183,6 +201,10 @@ fun OjoHomeScreen(
 
     var showSettings by rememberSaveable { mutableStateOf(false) }
     var activeInteractionsTab by rememberSaveable { mutableStateOf<Int?>(null) }
+    var detailStack by remember { mutableStateOf<List<DetailRoute>>(emptyList()) }
+    BackHandler(enabled = detailStack.isNotEmpty() && !showSettings && activeInteractionsTab == null) {
+        detailStack = detailStack.dropLast(1)
+    }
     var selectedTabIndex by rememberSaveable { mutableIntStateOf(0) }
     var selectedGroupId by rememberSaveable { mutableStateOf(PostEntity.GROUP_ALL_FOLLOWING) }
     var initialGroupLoaded by remember { mutableStateOf(false) }
@@ -730,9 +752,15 @@ fun OjoHomeScreen(
     val feedBottomPadding = if (bottomBarHeightPx > 0f) bottomBarHeightDp + 12.dp else 88.dp
 
     Box(modifier = Modifier.fillMaxSize()) {
-        OjoParallaxDrawerLayout(
-            drawerState = drawerState,
-            gesturesEnabled = !showSettings && activeInteractionsTab == null,
+        SharedTransitionLayout(modifier = Modifier.fillMaxSize()) {
+            AnimatedContent(
+                targetState = detailStack.lastOrNull(),
+                label = "homeDetailTransition",
+            ) { activeDetail ->
+                if (activeDetail == null) {
+                    OjoParallaxDrawerLayout(
+                        drawerState = drawerState,
+                        gesturesEnabled = !showSettings && activeInteractionsTab == null && detailStack.isEmpty(),
             drawerContent = {
                 OjoDrawerContent(
                     userProfile = session.userProfile,
@@ -828,7 +856,42 @@ fun OjoHomeScreen(
                                                 } else {
                                                     FeedPostItem(
                                                         post = post,
-                                                        onPostClick = { showHint("微博正文详情页 · Phase 2 接入") },
+                                                        modifier = Modifier.sharedBounds(
+                                                            sharedContentState = rememberSharedContentState(
+                                                                key = "post_${post.id}",
+                                                            ),
+                                                            animatedVisibilityScope = this@AnimatedContent,
+                                                        ),
+                                                        onPostClick = {
+                                                            detailStack = detailStack + DetailRoute(
+                                                                postId = post.id,
+                                                                initialTab = DetailTab.COMMENTS,
+                                                                sharedBoundsKey = "post_${post.id}",
+                                                            )
+                                                        },
+                                                        onCommentClick = {
+                                                            detailStack = detailStack + DetailRoute(
+                                                                postId = post.id,
+                                                                initialTab = DetailTab.COMMENTS,
+                                                                sharedBoundsKey = "post_${post.id}",
+                                                            )
+                                                        },
+                                                        onRepostClick = {
+                                                            detailStack = detailStack + DetailRoute(
+                                                                postId = post.id,
+                                                                initialTab = DetailTab.REPOSTS,
+                                                                sharedBoundsKey = "post_${post.id}",
+                                                            )
+                                                        },
+                                                        onRetweetClick = { rt ->
+                                                            if (rt.id.isNotBlank()) {
+                                                                detailStack = detailStack + DetailRoute(
+                                                                    postId = rt.id,
+                                                                    initialTab = DetailTab.COMMENTS,
+                                                                    sharedBoundsKey = null,
+                                                                )
+                                                            }
+                                                        },
                                                         onActionClick = showHint,
                                                         onLikeClick = {
                                                             scope.launch {
@@ -1124,6 +1187,34 @@ fun OjoHomeScreen(
                             .graphicsLayer {
                                 translationY = bottomBarTranslationY
                             },
+                    )
+                }
+            }
+        }
+                } else {
+                    val detailVm: PostDetailViewModel = viewModel(
+                        key = "detail_${activeDetail.postId}_${detailStack.size}",
+                        factory = PostDetailViewModel.Factory(
+                            postId = activeDetail.postId,
+                            initialTab = activeDetail.initialTab,
+                            repository = postDetailRepository,
+                            postChangeBus = postChangeBus,
+                        ),
+                    )
+                    PostDetailScreen(
+                        postId = activeDetail.postId,
+                        viewModel = detailVm,
+                        onBack = { detailStack = detailStack.dropLast(1) },
+                        onOpenNestedPost = { nestedPostId ->
+                            detailStack = detailStack + DetailRoute(
+                                postId = nestedPostId,
+                                initialTab = DetailTab.COMMENTS,
+                                sharedBoundsKey = null,
+                            )
+                        },
+                        sharedTransitionScope = this@SharedTransitionLayout,
+                        animatedVisibilityScope = this@AnimatedContent,
+                        sharedBoundsKey = activeDetail.sharedBoundsKey,
                     )
                 }
             }

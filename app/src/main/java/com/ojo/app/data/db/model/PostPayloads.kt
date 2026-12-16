@@ -18,11 +18,24 @@ data class VideoQualityVariant(
     val isHls: Boolean = false,
 )
 
+private val SINA_SIZE_SEGMENT_REGEX = Regex("""/(?:orj360|wap360|thumbnail|bmiddle)/""")
+
+fun upgradeSinaImageToMw1024(url: String): String {
+    if (url.isBlank()) return url
+    return SINA_SIZE_SEGMENT_REGEX.replace(url, "/mw1024/")
+}
+
+fun upgradeSinaImageToLarge(url: String): String {
+    if (url.isBlank()) return url
+    return SINA_SIZE_SEGMENT_REGEX.replace(url, "/large/")
+}
+
 @Serializable
 data class PostMediaItem(
     val type: MediaType,
     val thumbnailUrl: String = "",
     val bmiddleUrl: String = "",
+    val fallbackBmiddleUrl: String = "",
     val largeUrl: String = "",
     val width: Int = 0,
     val height: Int = 0,
@@ -32,6 +45,10 @@ data class PostMediaItem(
 ) {
     val isUltraLongImage: Boolean
         get() = width > 0 && height > 0 && (height.toFloat() / width.toFloat()) >= 3f
+
+    fun resolvedFeedUrl(): String = upgradeSinaImageToMw1024(bmiddleUrl.ifBlank { largeUrl })
+
+    fun resolvedFallbackUrl(): String = fallbackBmiddleUrl.ifBlank { bmiddleUrl }
 }
 
 @Serializable

@@ -9,6 +9,7 @@ import com.ojo.app.data.cache.CachePreferencesRepository
 import com.ojo.app.data.cache.MediaDiskCacheLimit
 import com.ojo.app.data.cache.OjoCacheManager
 import com.ojo.app.data.db.OjoDatabase
+import com.ojo.app.data.detail.PostDetailRepository
 import com.ojo.app.data.feed.FeedRepository
 import com.ojo.app.data.feed.LongTextPreloader
 import com.ojo.app.data.network.CaptchaManager
@@ -64,6 +65,9 @@ class OjoApplication : Application(), SingletonImageLoader.Factory {
     lateinit var feedRepository: FeedRepository
         private set
 
+    lateinit var postDetailRepository: PostDetailRepository
+        private set
+
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     override fun onCreate() {
@@ -96,6 +100,12 @@ class OjoApplication : Application(), SingletonImageLoader.Factory {
             httpClient = weiboHttpClient,
             longTextPreloader = longTextPreloader,
             repoScope = appScope,
+        )
+        postDetailRepository = PostDetailRepository(
+            postDao = database.postDao(),
+            httpClient = weiboHttpClient,
+            feedRepository = feedRepository,
+            postChangeBus = postChangeBus,
         )
 
         OjoAppLogger.i(

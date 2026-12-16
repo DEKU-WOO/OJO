@@ -442,6 +442,120 @@ class WeiboHttpClient(
         throw WeiboAuthExpiredException("缺少写操作令牌 st，请重新登录")
     }
 
+    suspend fun createComment(
+        postId: String,
+        content: String,
+        mid: String = postId,
+    ): JsonObject {
+        val safeMid = mid.ifBlank { postId }
+        val root = postMobileForm(
+            pathOrUrl = "https://m.weibo.cn/api/comments/create",
+            params = mapOf(
+                "id" to postId,
+                "mid" to safeMid,
+                "content" to content,
+            ),
+            referer = "https://m.weibo.cn/detail/$safeMid",
+            requireWriteToken = true,
+            allowCaptchaRetry = true,
+        )
+        return requireSuccessWriteResponse(root, "发表评论失败")
+    }
+
+    suspend fun replyComment(
+        postId: String,
+        cid: String,
+        content: String,
+        mid: String = postId,
+        withoutMention: Boolean = false,
+    ): JsonObject {
+        val safeMid = mid.ifBlank { postId }
+        val params = buildMap {
+            put("id", postId)
+            put("mid", safeMid)
+            put("cid", cid)
+            put("reply", cid)
+            put("content", content)
+            if (withoutMention) {
+                put("without_mention", "1")
+            }
+        }
+        val root = postMobileForm(
+            pathOrUrl = "https://m.weibo.cn/api/comments/reply",
+            params = params,
+            referer = "https://m.weibo.cn/detail/$safeMid",
+            requireWriteToken = true,
+            allowCaptchaRetry = true,
+        )
+        return requireSuccessWriteResponse(root, "回复评论失败")
+    }
+
+    suspend fun repostPost(
+        postId: String,
+        content: String,
+        dualComment: Boolean = false,
+        mid: String = postId,
+    ): JsonObject {
+        val safeMid = mid.ifBlank { postId }
+        val root = postMobileForm(
+            pathOrUrl = "https://m.weibo.cn/api/statuses/repost",
+            params = mapOf(
+                "id" to postId,
+                "mid" to safeMid,
+                "content" to content,
+                "is_comment" to if (dualComment) "1" else "0",
+            ),
+            referer = "https://m.weibo.cn/detail/$safeMid",
+            requireWriteToken = true,
+            allowCaptchaRetry = true,
+        )
+        return requireSuccessWriteResponse(root, "转发微博失败")
+    }
+
+    suspend fun setAttitude(
+        postId: String,
+        like: Boolean,
+        mid: String = postId,
+    ): JsonObject {
+        val safeMid = mid.ifBlank { postId }
+        val endpoint = if (like) {
+            "https://m.weibo.cn/api/attitudes/create"
+        } else {
+            "https://m.weibo.cn/api/attitudes/destroy"
+        }
+        val root = postMobileForm(
+            pathOrUrl = endpoint,
+            params = mapOf(
+                "id" to postId,
+                "attitude" to "heart",
+            ),
+            referer = "https://m.weibo.cn/detail/$safeMid",
+            requireWriteToken = true,
+            allowCaptchaRetry = true,
+        )
+        val obj = root as? JsonObject ?: error(if (like) "点赞失败" else "取消点赞失败")
+        val ok = obj.intField("ok")
+        val msg = obj.strField("msg", "message")
+        val alreadyDone = (like && msg.contains("已赞")) || (!like && msg.contains("未赞"))
+        if (ok != 1 && !alreadyDone) {
+            error(msg.ifBlank { if (like) "点赞失败" else "取消点赞失败" })
+        }
+        return obj
+    }
+
+    private fun requireSuccessWriteResponse(
+        root: JsonElement,
+        fallbackError: String,
+    ): JsonObject {
+        val obj = root as? JsonObject ?: error(fallbackError)
+        val ok = obj.intField("ok")
+        if (ok != 1) {
+            val msg = obj.strField("msg", "message")
+            error(msg.ifBlank { fallbackError })
+        }
+        return obj
+    }
+
     private suspend fun fetchUserProfileObject(uid: String, mobileCookies: String): JsonObject? {
         return runCatching {
             val root = getMobileJson(

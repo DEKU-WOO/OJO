@@ -6,6 +6,8 @@ import com.ojo.app.data.db.model.ExternalLinkCard
 import com.ojo.app.data.db.model.MediaType
 import com.ojo.app.data.db.model.PostMediaItem
 import com.ojo.app.data.db.model.RetweetedPostPayload
+import com.ojo.app.data.db.model.upgradeSinaImageToLarge
+import com.ojo.app.data.db.model.upgradeSinaImageToMw1024
 import com.ojo.app.data.db.model.VideoQualityVariant
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -814,13 +816,14 @@ object WeiboFeedParser {
             val width = geoObj?.intValue("width") ?: 0
             val height = geoObj?.intValue("height") ?: 0
 
-            val bmiddle = normalizeUrl(pic.str("url", "bmiddle_pic"))
+            val rawBmiddle = normalizeUrl(pic.str("url", "bmiddle_pic"))
             val large = normalizeUrl(
                 largeObj?.str("url").orEmpty().ifBlank {
-                    pic.str("original_pic").ifBlank { bmiddle.replace("/orj360/", "/large/") }
+                    pic.str("original_pic").ifBlank { upgradeSinaImageToLarge(rawBmiddle) }
                 },
             )
-            val thumb = normalizeUrl(pic.str("thumbnail_pic").ifBlank { bmiddle })
+            val mw1024Url = upgradeSinaImageToMw1024(rawBmiddle.ifBlank { large })
+            val thumb = normalizeUrl(pic.str("thumbnail_pic").ifBlank { rawBmiddle })
 
             val liveVideo = normalizeUrl(
                 pic.str("videoSrc", "video_src", "live_photo_url", "video"),
@@ -837,12 +840,13 @@ object WeiboFeedParser {
                 else -> MediaType.IMAGE
             }
 
-            if (bmiddle.isNotBlank() || large.isNotBlank()) {
+            if (rawBmiddle.isNotBlank() || large.isNotBlank()) {
                 items += PostMediaItem(
                     type = mediaType,
                     thumbnailUrl = thumb,
-                    bmiddleUrl = bmiddle.ifBlank { large },
-                    largeUrl = large.ifBlank { bmiddle },
+                    bmiddleUrl = mw1024Url.ifBlank { large },
+                    fallbackBmiddleUrl = rawBmiddle,
+                    largeUrl = large.ifBlank { rawBmiddle },
                     width = width,
                     height = height,
                     livePhotoVideoUrl = liveVideo,
@@ -912,7 +916,8 @@ object WeiboFeedParser {
         return PostMediaItem(
             type = MediaType.VIDEO,
             thumbnailUrl = coverUrl,
-            bmiddleUrl = coverUrl,
+            bmiddleUrl = upgradeSinaImageToMw1024(coverUrl),
+            fallbackBmiddleUrl = coverUrl,
             largeUrl = coverUrl,
             videoDurationSeconds = duration,
             videoVariants = sortedVariants,
