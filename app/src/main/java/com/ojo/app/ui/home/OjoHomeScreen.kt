@@ -6,6 +6,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.BoundsTransform
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionLayout
 import androidx.compose.animation.animateContentSize
@@ -778,13 +779,26 @@ fun OjoHomeScreen(
         }
     }
 
-    Box(modifier = Modifier.fillMaxSize()) {
-        SharedTransitionLayout(modifier = Modifier.fillMaxSize()) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(backgroundColor),
+    ) {
+        SharedTransitionLayout(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(backgroundColor),
+        ) {
             AnimatedContent(
                 targetState = detailStack.lastOrNull(),
                 transitionSpec = {
-                    fadeIn(tween(durationMillis = 360, easing = FastOutSlowInEasing)) togetherWith
-                        fadeOut(tween(durationMillis = 360, easing = FastOutSlowInEasing))
+                    if (targetState != null) {
+                        fadeIn(tween(durationMillis = 320, easing = FastOutSlowInEasing)) togetherWith
+                            ExitTransition.KeepUntilTransitionsFinished
+                    } else {
+                        fadeIn(tween(durationMillis = 120, easing = FastOutSlowInEasing)) togetherWith
+                            fadeOut(tween(durationMillis = 320, easing = FastOutSlowInEasing))
+                    }
                 },
                 label = "homeDetailTransition",
             ) { activeDetail ->

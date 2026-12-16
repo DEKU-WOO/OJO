@@ -1,17 +1,21 @@
 package com.ojo.app
 
 import android.graphics.Color
+import android.graphics.drawable.ColorDrawable
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.toArgb
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.ojo.app.data.cache.CacheConfig
 import com.ojo.app.data.preferences.ThemeMode
@@ -21,6 +25,8 @@ import com.ojo.app.diagnostics.OjoAppLogger
 import com.ojo.app.ui.components.CaptchaDialog
 import com.ojo.app.ui.home.OjoHomeScreen
 import com.ojo.app.ui.login.LoginScreen
+import com.ojo.app.ui.theme.DarkBackground
+import com.ojo.app.ui.theme.LightBackground
 import com.ojo.app.ui.theme.OjoTheme
 import com.ojo.app.ui.theme.isOjoDarkTheme
 import kotlinx.coroutines.launch
@@ -61,8 +67,10 @@ class MainActivity : ComponentActivity() {
             val darkTheme = isOjoDarkTheme(themeMode)
             val scope = rememberCoroutineScope()
 
-            // Synchronize system status bar & navigation bar icon contrast in the exact same frame
+            // Synchronize system status bar, navigation bar & window background in the exact same frame
             SideEffect {
+                val windowBgColor = if (darkTheme) DarkBackground.toArgb() else LightBackground.toArgb()
+                window.setBackgroundDrawable(ColorDrawable(windowBgColor))
                 enableEdgeToEdge(
                     statusBarStyle = if (darkTheme) {
                         SystemBarStyle.dark(Color.TRANSPARENT)
@@ -78,7 +86,11 @@ class MainActivity : ComponentActivity() {
             }
 
             OjoTheme(darkTheme = darkTheme) {
-                Box(modifier = Modifier.fillMaxSize()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(MaterialTheme.colorScheme.background),
+                ) {
                     when (val state = authState) {
                         is AuthState.Authenticated -> {
                             OjoHomeScreen(
