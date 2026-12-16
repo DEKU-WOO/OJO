@@ -26,15 +26,15 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.Download
-import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Repeat
+import androidx.compose.material.icons.outlined.ThumbUp
 import androidx.compose.material.icons.outlined.UnfoldMore
 import androidx.compose.material.icons.outlined.VolumeOff
 import androidx.compose.material.icons.rounded.Bookmark
-import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.ThumbUp
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -366,7 +366,7 @@ fun FeedPostItem(
             }
             Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
                 FeedActionButton(
-                    icon = if (post.liked) Icons.Rounded.Favorite else Icons.Outlined.FavoriteBorder,
+                    icon = if (post.liked) Icons.Rounded.ThumbUp else Icons.Outlined.ThumbUp,
                     count = post.attitudesCount,
                     tint = if (post.liked) {
                         MaterialTheme.colorScheme.primary
@@ -948,6 +948,16 @@ private fun FallbackMediaAsyncImage(
             },
             contentDescription = contentDescription,
             contentScale = ContentScale.Crop,
+            onSuccess = { success ->
+                val img = success.result.image
+                if (img.width <= 2 || img.height <= 2) {
+                    val nextIndex = attemptIndex + 1
+                    if (nextIndex < candidates.size) {
+                        attemptIndex = nextIndex
+                        activeUrlState.value = candidates[nextIndex]
+                    }
+                }
+            },
             onError = {
                 val nextIndex = attemptIndex + 1
                 if (nextIndex < candidates.size) {

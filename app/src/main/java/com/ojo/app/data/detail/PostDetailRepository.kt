@@ -1,5 +1,9 @@
 package com.ojo.app.data.detail
 
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
 import com.ojo.app.data.db.dao.PostDao
 import com.ojo.app.data.db.entity.PostEntity
 import com.ojo.app.data.feed.FeedRepository
@@ -11,6 +15,7 @@ import com.ojo.app.diagnostics.OjoAppLogger
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import java.io.ByteArrayOutputStream
 
 class PostDetailRepository(
     private val postDao: PostDao,
@@ -18,6 +23,12 @@ class PostDetailRepository(
     private val feedRepository: FeedRepository,
     private val postChangeBus: PostChangeBus = httpClient.postChangeBus,
 ) {
+
+    fun getCachedUid(): String = httpClient.getCachedUid()
+
+    suspend fun resolveCurrentUid(): String = runCatching {
+        httpClient.resolveCurrentUid()
+    }.getOrDefault(httpClient.getCachedUid())
 
     suspend fun loadPost(postId: String): Result<PostEntity> = withContext(Dispatchers.IO) {
         runCatching {
@@ -28,33 +39,76 @@ class PostDetailRepository(
                 fetchRemoteSingleStatus(postId)
                     ?: error("未能获取微博详情")
             }
-
-            // If long text is not yet cached locally, silently fetch `/statuses/extend`
-            if (basePost.isLongText && basePost.longText.isNullOrBlank()) {
-                val fullText = runCatching {
-                    val url = "https://m.weibo.cn/statuses/extend".toHttpUrl().newBuilder()
-                        .addQueryParameter("id", basePost.id)
-                        .build()
-                        .toString()
-                    val root = httpClient.getMobileJson(
-                        pathOrUrl = url,
-                        referer = "https://m.weibo.cn/detail/${basePost.mid.ifBlank { basePost.id }}",
-                    )
-                    WeiboFeedParser.parseLongText(root)
-                }.getOrNull()
-
-                if (fullText != null) {
-                    if (local != null) {
-                        postDao.updateLongText(basePost.id, fullText.plain, fullText.html)
-                    }
-                    return@runCatching basePost.copy(
-                        longText = fullText.plain,
-                        longTextHtml = fullText.html,
-                    )
-                }
-            }
-            basePost
+            enrichLongTextIfNeeded(basePost, updateLocal = local != null)
         }
+    }
+
+    suspend fun refreshPostFromNetwork(postId: String): Result<PostEntity> = withContext(Dispatchers.IO) {
+        runCatching {
+            val local = postDao.getAnyPostById(postId)
+            val freshRemote = fetchRemoteSingleStatus(postId)
+                ?: error("未能刷新微博详情")
+            val merged = if (local != null) {
+                val resolvedLongText = local.longText ?: freshRemote.longText
+                val resolvedLongHtml = local.longTextHtml ?: freshRemote.longTextHtml
+                val mergedEntity = freshRemote.copy(
+                    groupId = local.groupId,
+                    insertedAtMillis = local.insertedAtMillis,
+                    longText = resolvedLongText,
+                    longTextHtml = resolvedLongHtml,
+                )
+                postDao.updateLikeState(postId, mergedEntity.liked, mergedEntity.attitudesCount)
+                postDao.updateFavoriteState(postId, mergedEntity.favorited)
+                postDao.updateCommentsCount(postId, mergedEntity.commentsCount)
+                postDao.updateRepostsCount(postId, mergedEntity.repostsCount)
+                postChangeBus.emit(
+                    PostChangeEvent.LikeChanged(postId, mergedEntity.liked, mergedEntity.attitudesCount),
+                )
+                postChangeBus.emit(
+                    PostChangeEvent.FavoriteChanged(postId, mergedEntity.favorited),
+                )
+                postChangeBus.emit(
+                    PostChangeEvent.CommentCountChanged(postId, delta = 0, latestCount = mergedEntity.commentsCount),
+                )
+                postChangeBus.emit(
+                    PostChangeEvent.RepostCountChanged(postId, delta = 0, latestCount = mergedEntity.repostsCount),
+                )
+                mergedEntity
+            } else {
+                freshRemote
+            }
+            enrichLongTextIfNeeded(merged, updateLocal = local != null)
+        }
+    }
+
+    private suspend fun enrichLongTextIfNeeded(
+        basePost: PostEntity,
+        updateLocal: Boolean,
+    ): PostEntity {
+        if (basePost.isLongText && basePost.longText.isNullOrBlank()) {
+            val fullText = runCatching {
+                val url = "https://m.weibo.cn/statuses/extend".toHttpUrl().newBuilder()
+                    .addQueryParameter("id", basePost.id)
+                    .build()
+                    .toString()
+                val root = httpClient.getMobileJson(
+                    pathOrUrl = url,
+                    referer = "https://m.weibo.cn/detail/${basePost.mid.ifBlank { basePost.id }}",
+                )
+                WeiboFeedParser.parseLongText(root)
+            }.getOrNull()
+
+            if (fullText != null) {
+                if (updateLocal) {
+                    postDao.updateLongText(basePost.id, fullText.plain, fullText.html)
+                }
+                return basePost.copy(
+                    longText = fullText.plain,
+                    longTextHtml = fullText.html,
+                )
+            }
+        }
+        return basePost
     }
 
     private suspend fun fetchRemoteSingleStatus(postId: String): PostEntity? {
@@ -87,26 +141,75 @@ class PostDetailRepository(
         sortMode: CommentSortMode,
         maxId: Long = 0L,
         maxIdType: Int = 0,
+        page: Int = 1,
     ): Result<CommentPageResult> = withContext(Dispatchers.IO) {
         runCatching {
             val safeMid = mid.ifBlank { postId }
-            val url = "https://m.weibo.cn/comments/hotflow".toHttpUrl().newBuilder()
-                .addQueryParameter("id", postId)
-                .addQueryParameter("mid", safeMid)
-                .addQueryParameter("max_id_type", maxIdType.toString())
-                .addQueryParameter("flow", sortMode.flow.toString())
-                .apply {
-                    if (maxId > 0L) {
-                        addQueryParameter("max_id", maxId.toString())
+
+            // Primary: desktop buildComments supports real `flow=0` (HOT) and `flow=1` (TIME)
+            val desktopAttempt = runCatching {
+                val url = "https://weibo.com/ajax/statuses/buildComments".toHttpUrl().newBuilder()
+                    .addQueryParameter("is_reload", "1")
+                    .addQueryParameter("id", postId)
+                    .addQueryParameter("is_show_bulletin", "2")
+                    .addQueryParameter("is_mix", "0")
+                    .addQueryParameter("count", "20")
+                    .addQueryParameter("flow", sortMode.flow.toString())
+                    .apply {
+                        if (maxId > 0L) {
+                            addQueryParameter("max_id", maxId.toString())
+                        }
                     }
+                    .build()
+                    .toString()
+                val root = httpClient.getDesktopJson(
+                    pathOrUrl = url,
+                    referer = WeiboHttpClient.DESKTOP_ORIGIN_REFERER,
+                )
+                val parsed = WeiboDetailParser.parseBuildComments(root)
+                // If desktop returns empty error payload without ok=1, trigger fallback
+                val ok = ((root as? kotlinx.serialization.json.JsonObject)?.get("ok") as? kotlinx.serialization.json.JsonPrimitive)
+                    ?.content?.toIntOrNull()
+                if (ok != 1 && parsed.items.isEmpty()) {
+                    error("desktop buildComments returned ok=$ok")
                 }
-                .build()
-                .toString()
-            val root = httpClient.getMobileJson(
-                pathOrUrl = url,
-                referer = "https://m.weibo.cn/detail/$safeMid",
-            )
-            WeiboDetailParser.parseHotFlowComments(root)
+                parsed
+            }
+            if (desktopAttempt.isSuccess) {
+                return@runCatching desktopAttempt.getOrThrow()
+            }
+
+            // Fallback per sort mode
+            if (sortMode == CommentSortMode.TIME) {
+                val showUrl = "https://m.weibo.cn/api/comments/show".toHttpUrl().newBuilder()
+                    .addQueryParameter("id", postId)
+                    .addQueryParameter("page", page.coerceAtLeast(1).toString())
+                    .build()
+                    .toString()
+                val root = httpClient.getMobileJson(
+                    pathOrUrl = showUrl,
+                    referer = "https://m.weibo.cn/detail/$safeMid",
+                )
+                WeiboDetailParser.parseMobileCommentsShow(root, currentPage = page.coerceAtLeast(1))
+            } else {
+                val hotflowUrl = "https://m.weibo.cn/comments/hotflow".toHttpUrl().newBuilder()
+                    .addQueryParameter("id", postId)
+                    .addQueryParameter("mid", safeMid)
+                    .addQueryParameter("max_id_type", maxIdType.toString())
+                    .addQueryParameter("flow", sortMode.flow.toString())
+                    .apply {
+                        if (maxId > 0L) {
+                            addQueryParameter("max_id", maxId.toString())
+                        }
+                    }
+                    .build()
+                    .toString()
+                val root = httpClient.getMobileJson(
+                    pathOrUrl = hotflowUrl,
+                    referer = "https://m.weibo.cn/detail/$safeMid",
+                )
+                WeiboDetailParser.parseHotFlowComments(root)
+            }
         }
     }
 
@@ -145,17 +248,82 @@ class PostDetailRepository(
         }
     }
 
+    suspend fun uploadCommentImage(
+        context: Context,
+        imageUri: Uri,
+    ): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val rawBytes = context.contentResolver.openInputStream(imageUri)?.use { it.readBytes() }
+                ?: error("无法读取所选图片")
+            val compressedBytes = compressCommentImageIfNeeded(rawBytes)
+            httpClient.uploadCommentPic(compressedBytes)
+        }
+    }
+
+    private fun compressCommentImageIfNeeded(rawBytes: ByteArray): ByteArray {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, bounds)
+        val width = bounds.outWidth
+        val height = bounds.outHeight
+        if (width <= 0 || height <= 0) {
+            return rawBytes
+        }
+
+        val maxSide = maxOf(width, height)
+        val needsResize = maxSide > MAX_UPLOAD_IMAGE_SIDE_PX
+        val needsShrink = rawBytes.size > MAX_UPLOAD_IMAGE_BYTES
+        if (!needsResize && !needsShrink) {
+            return rawBytes
+        }
+
+        var sampleSize = 1
+        while (maxSide / sampleSize > MAX_UPLOAD_IMAGE_SIDE_PX * 2) {
+            sampleSize *= 2
+        }
+        val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+        val decoded = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, decodeOpts)
+            ?: return rawBytes
+
+        val currentMax = maxOf(decoded.width, decoded.height)
+        val scaled = if (currentMax > MAX_UPLOAD_IMAGE_SIDE_PX) {
+            val ratio = MAX_UPLOAD_IMAGE_SIDE_PX.toFloat() / currentMax.toFloat()
+            val targetW = (decoded.width * ratio).toInt().coerceAtLeast(1)
+            val targetH = (decoded.height * ratio).toInt().coerceAtLeast(1)
+            Bitmap.createScaledBitmap(decoded, targetW, targetH, true).also {
+                if (it !== decoded) decoded.recycle()
+            }
+        } else {
+            decoded
+        }
+
+        return try {
+            var result = ByteArray(0)
+            for (quality in listOf(90, 80, 68, 56)) {
+                val out = ByteArrayOutputStream()
+                scaled.compress(Bitmap.CompressFormat.JPEG, quality, out)
+                result = out.toByteArray()
+                if (result.size <= MAX_UPLOAD_IMAGE_BYTES) break
+            }
+            result
+        } finally {
+            scaled.recycle()
+        }
+    }
+
     suspend fun createComment(
         post: PostEntity,
         content: String,
+        picId: String? = null,
     ): Result<WeiboCommentItem?> = withContext(Dispatchers.IO) {
         runCatching {
             val trimmed = content.trim()
-            require(trimmed.isNotBlank()) { "评论内容不能为空" }
+            val finalContent = if (trimmed.isBlank() && !picId.isNullOrBlank()) "图片评论" else trimmed
+            require(finalContent.isNotBlank() || !picId.isNullOrBlank()) { "评论内容不能为空" }
             val root = httpClient.createComment(
                 postId = post.id,
-                content = trimmed,
+                content = finalContent,
                 mid = post.mid,
+                picId = picId,
             )
             val newCount = post.commentsCount + 1
             postDao.updateCommentsCount(post.id, newCount)
@@ -166,7 +334,7 @@ class PostDetailRepository(
                     latestCount = newCount,
                 ),
             )
-            OjoAppLogger.i("Comment", "发表评论成功 postId=${post.id}")
+            OjoAppLogger.i("Comment", "发表评论成功 postId=${post.id}, hasPic=${!picId.isNullOrBlank()}")
             WeiboDetailParser.parseSingleCreatedComment(root)
         }
     }
@@ -175,15 +343,18 @@ class PostDetailRepository(
         post: PostEntity,
         targetCommentId: String,
         content: String,
+        picId: String? = null,
     ): Result<WeiboCommentItem?> = withContext(Dispatchers.IO) {
         runCatching {
             val trimmed = content.trim()
-            require(trimmed.isNotBlank()) { "回复内容不能为空" }
+            val finalContent = if (trimmed.isBlank() && !picId.isNullOrBlank()) "图片评论" else trimmed
+            require(finalContent.isNotBlank() || !picId.isNullOrBlank()) { "回复内容不能为空" }
             val root = httpClient.replyComment(
                 postId = post.id,
                 cid = targetCommentId,
-                content = trimmed,
+                content = finalContent,
                 mid = post.mid,
+                picId = picId,
             )
             val newCount = post.commentsCount + 1
             postDao.updateCommentsCount(post.id, newCount)
@@ -194,8 +365,25 @@ class PostDetailRepository(
                     latestCount = newCount,
                 ),
             )
-            OjoAppLogger.i("Comment", "回复评论成功 postId=${post.id}, cid=$targetCommentId")
+            OjoAppLogger.i("Comment", "回复评论成功 postId=${post.id}, cid=$targetCommentId, hasPic=${!picId.isNullOrBlank()}")
             WeiboDetailParser.parseSingleCreatedComment(root)
+        }
+    }
+
+    suspend fun deleteComment(
+        post: PostEntity,
+        commentId: String,
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        feedRepository.deleteMyComment(commentId).onSuccess {
+            val newCount = (post.commentsCount - 1).coerceAtLeast(0)
+            postDao.updateCommentsCount(post.id, newCount)
+            postChangeBus.emit(
+                PostChangeEvent.CommentCountChanged(
+                    postId = post.id,
+                    delta = -1,
+                    latestCount = newCount,
+                ),
+            )
         }
     }
 
@@ -258,4 +446,9 @@ class PostDetailRepository(
     suspend fun toggleFavorite(post: PostEntity): Result<Boolean> = feedRepository.toggleFavorite(post)
 
     suspend fun fetchRetweetLongText(rtId: String): Result<String> = feedRepository.fetchLongTextDirect(rtId)
+
+    companion object {
+        private const val MAX_UPLOAD_IMAGE_BYTES = 4 * 1024 * 1024
+        private const val MAX_UPLOAD_IMAGE_SIDE_PX = 2048
+    }
 }

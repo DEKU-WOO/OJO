@@ -1,5 +1,9 @@
 package com.ojo.app.ui.detail
 
+import android.content.Context
+import android.net.Uri
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -11,6 +15,8 @@ import com.ojo.app.data.detail.WeiboCommentItem
 import com.ojo.app.data.detail.WeiboRepostItem
 import com.ojo.app.data.network.PostChangeBus
 import com.ojo.app.data.network.PostChangeEvent
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -20,10 +26,25 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
+/**
+ * In-memory single-slot composer draft store (never persisted; automatically cleared when App process exits).
+ */
+data class InlineComposerDraft(
+    val targetKey: String,
+    val text: String,
+    val alsoChecked: Boolean,
+)
+
+object InlineComposerDraftStore {
+    @Volatile
+    var latestDraft: InlineComposerDraft? = null
+}
+
 data class CommentBucketState(
     val items: List<WeiboCommentItem> = emptyList(),
     val nextMaxId: Long = 0L,
     val nextMaxIdType: Int = 0,
+    val nextPage: Int = 1,
     val totalCount: Int = 0,
     val hasMore: Boolean = false,
     val isLoading: Boolean = false,
@@ -80,14 +101,22 @@ sealed interface InlineComposerTarget {
 
 data class InlineComposerState(
     val target: InlineComposerTarget,
-    val text: String = "",
+    val textFieldValue: TextFieldValue = TextFieldValue(""),
     val dualComment: Boolean = false,
+    val selectedImageUri: Uri? = null,
+    val showEmojiPanel: Boolean = false,
     val isSubmitting: Boolean = false,
-)
+    val hasUserEdited: Boolean = false,
+    val restorableDraft: InlineComposerDraft? = null,
+) {
+    val text: String get() = textFieldValue.text
+}
 
 data class PostDetailUiState(
+    val currentUid: String = "",
     val post: PostEntity? = null,
     val isLoadingPost: Boolean = true,
+    val isRefreshing: Boolean = false,
     val postError: String? = null,
     val activeTab: DetailTab = DetailTab.COMMENTS,
     val commentSortMode: CommentSortMode = CommentSortMode.HOT,
@@ -96,6 +125,8 @@ data class PostDetailUiState(
     val repostsBucket: RepostBucketState = RepostBucketState(),
     val activeFloorSheet: FloorThreadState? = null,
     val inlineComposer: InlineComposerState? = null,
+    val pendingDeleteComment: WeiboCommentItem? = null,
+    val isDeletingComment: Boolean = false,
 ) {
     val activeCommentBucket: CommentBucketState
         get() = when (commentSortMode) {
@@ -112,7 +143,10 @@ class PostDetailViewModel(
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(
-        PostDetailUiState(activeTab = initialTab),
+        PostDetailUiState(
+            currentUid = repository.getCachedUid(),
+            activeTab = initialTab,
+        ),
     )
     val uiState: StateFlow<PostDetailUiState> = _uiState.asStateFlow()
 
@@ -121,7 +155,18 @@ class PostDetailViewModel(
 
     init {
         observePostChanges()
+        resolveCurrentUid()
         loadInitial()
+    }
+
+    private fun resolveCurrentUid() {
+        if (_uiState.value.currentUid.isNotBlank()) return
+        viewModelScope.launch {
+            val uid = repository.resolveCurrentUid()
+            if (uid.isNotBlank()) {
+                _uiState.update { it.copy(currentUid = uid) }
+            }
+        }
     }
 
     private fun observePostChanges() {
@@ -178,12 +223,106 @@ class PostDetailViewModel(
         }
     }
 
+    fun refreshDetailPage() {
+        if (_uiState.value.isRefreshing) return
+        _uiState.update { it.copy(isRefreshing = true) }
+
+        viewModelScope.launch {
+            val currentPost = _uiState.value.post
+            val activeTab = _uiState.value.activeTab
+            val sortMode = _uiState.value.commentSortMode
+
+            coroutineScope {
+                val postDeferred = async { repository.refreshPostFromNetwork(postId) }
+                val listDeferred = async {
+                    val mid = currentPost?.mid?.ifBlank { postId } ?: postId
+                    when (activeTab) {
+                        DetailTab.COMMENTS -> repository.fetchComments(
+                            postId = postId,
+                            mid = mid,
+                            sortMode = sortMode,
+                            maxId = 0L,
+                            maxIdType = 0,
+                            page = 1,
+                        )
+                        DetailTab.REPOSTS -> repository.fetchReposts(
+                            postId = postId,
+                            page = 1,
+                        )
+                    }
+                }
+
+                postDeferred.await()
+                    .onSuccess { refreshedPost ->
+                        _uiState.update { it.copy(post = refreshedPost, postError = null) }
+                    }
+                    .onFailure { t ->
+                        _toastEvents.tryEmit(t.message ?: "刷新微博详情失败")
+                    }
+
+                val listResult = listDeferred.await()
+                when (activeTab) {
+                    DetailTab.COMMENTS -> {
+                        @Suppress("UNCHECKED_CAST")
+                        val cmtResult = listResult as Result<com.ojo.app.data.detail.CommentPageResult>
+                        cmtResult.onSuccess { page ->
+                            updateCommentBucket(sortMode) {
+                                it.copy(
+                                    items = page.items,
+                                    nextMaxId = page.nextMaxId,
+                                    nextMaxIdType = page.nextMaxIdType,
+                                    nextPage = page.nextPage,
+                                    totalCount = page.totalCount,
+                                    hasMore = page.hasMore,
+                                    isLoading = false,
+                                    isLoadingMore = false,
+                                    hasLoadedOnce = true,
+                                    errorMessage = null,
+                                )
+                            }
+                        }.onFailure { t ->
+                            _toastEvents.tryEmit(t.message ?: "刷新评论失败")
+                        }
+                    }
+
+                    DetailTab.REPOSTS -> {
+                        @Suppress("UNCHECKED_CAST")
+                        val rpResult = listResult as Result<com.ojo.app.data.detail.RepostPageResult>
+                        rpResult.onSuccess { page ->
+                            _uiState.update {
+                                it.copy(
+                                    repostsBucket = RepostBucketState(
+                                        items = page.items,
+                                        nextPage = page.nextPage,
+                                        totalCount = page.totalCount,
+                                        hasMore = page.hasMore,
+                                        isLoading = false,
+                                        isLoadingMore = false,
+                                        hasLoadedOnce = true,
+                                        errorMessage = null,
+                                    ),
+                                )
+                            }
+                        }.onFailure { t ->
+                            _toastEvents.tryEmit(t.message ?: "刷新转发失败")
+                        }
+                    }
+                }
+            }
+
+            _uiState.update { it.copy(isRefreshing = false) }
+        }
+    }
+
     fun selectTab(tab: DetailTab) {
         if (_uiState.value.activeTab == tab) return
         _uiState.update { state ->
             val composer = state.inlineComposer
             val shouldClosePostComposer = composer?.target is InlineComposerTarget.PostComment ||
                 composer?.target is InlineComposerTarget.PostRepost
+            if (shouldClosePostComposer && composer != null) {
+                saveDraftIfNeeded(composer)
+            }
             state.copy(
                 activeTab = tab,
                 inlineComposer = if (shouldClosePostComposer) null else composer,
@@ -244,12 +383,14 @@ class PostDetailViewModel(
                 sortMode = mode,
                 maxId = 0L,
                 maxIdType = 0,
+                page = 1,
             ).onSuccess { page ->
                 updateCommentBucket(mode) {
                     it.copy(
                         items = page.items,
                         nextMaxId = page.nextMaxId,
                         nextMaxIdType = page.nextMaxIdType,
+                        nextPage = page.nextPage,
                         totalCount = page.totalCount,
                         hasMore = page.hasMore,
                         isLoading = false,
@@ -272,7 +413,8 @@ class PostDetailViewModel(
     private fun loadMoreComments(mode: CommentSortMode) {
         val post = _uiState.value.post ?: return
         val bucket = bucketFor(mode)
-        if (bucket.isLoading || bucket.isLoadingMore || !bucket.hasMore || bucket.nextMaxId <= 0L) return
+        if (bucket.isLoading || bucket.isLoadingMore || !bucket.hasMore) return
+        if (bucket.nextMaxId <= 0L && bucket.nextPage <= 1) return
 
         updateCommentBucket(mode) { it.copy(isLoadingMore = true) }
         viewModelScope.launch {
@@ -282,6 +424,7 @@ class PostDetailViewModel(
                 sortMode = mode,
                 maxId = bucket.nextMaxId,
                 maxIdType = bucket.nextMaxIdType,
+                page = bucket.nextPage,
             ).onSuccess { page ->
                 updateCommentBucket(mode) { existing ->
                     val existingIds = existing.items.asSequence().map { it.id }.toHashSet()
@@ -290,6 +433,7 @@ class PostDetailViewModel(
                         items = existing.items + appended,
                         nextMaxId = page.nextMaxId,
                         nextMaxIdType = page.nextMaxIdType,
+                        nextPage = page.nextPage,
                         totalCount = page.totalCount.coerceAtLeast(existing.totalCount),
                         hasMore = page.hasMore && appended.isNotEmpty(),
                         isLoadingMore = false,
@@ -376,6 +520,7 @@ class PostDetailViewModel(
     }
 
     fun openFloorThread(comment: WeiboCommentItem) {
+        _uiState.value.inlineComposer?.let(::saveDraftIfNeeded)
         _uiState.update {
             it.copy(
                 activeFloorSheet = FloorThreadState(
@@ -458,6 +603,9 @@ class PostDetailViewModel(
     fun dismissFloorThread() {
         _uiState.update { state ->
             val composer = state.inlineComposer
+            if (composer?.target?.inFloorSheet == true) {
+                saveDraftIfNeeded(composer)
+            }
             state.copy(
                 activeFloorSheet = null,
                 inlineComposer = if (composer?.target?.inFloorSheet == true) null else composer,
@@ -466,15 +614,11 @@ class PostDetailViewModel(
     }
 
     fun openPostCommentComposer() {
-        _uiState.update {
-            it.copy(inlineComposer = InlineComposerState(target = InlineComposerTarget.PostComment))
-        }
+        openComposerWithDraft(target = InlineComposerTarget.PostComment, defaultText = "")
     }
 
     fun openPostRepostComposer() {
-        _uiState.update {
-            it.copy(inlineComposer = InlineComposerState(target = InlineComposerTarget.PostRepost))
-        }
+        openComposerWithDraft(target = InlineComposerTarget.PostRepost, defaultText = "")
     }
 
     fun openReplyComposer(
@@ -483,18 +627,15 @@ class PostDetailViewModel(
         replyToUserName: String,
         inFloorSheet: Boolean,
     ) {
-        _uiState.update {
-            it.copy(
-                inlineComposer = InlineComposerState(
-                    target = InlineComposerTarget.ReplyComment(
-                        rootCommentId = rootCommentId,
-                        targetCommentId = targetCommentId,
-                        replyToUserName = replyToUserName,
-                        inFloorSheet = inFloorSheet,
-                    ),
-                ),
-            )
-        }
+        openComposerWithDraft(
+            target = InlineComposerTarget.ReplyComment(
+                rootCommentId = rootCommentId,
+                targetCommentId = targetCommentId,
+                replyToUserName = replyToUserName,
+                inFloorSheet = inFloorSheet,
+            ),
+            defaultText = "",
+        )
     }
 
     fun openCommentRepostComposer(
@@ -502,38 +643,168 @@ class PostDetailViewModel(
         inFloorSheet: Boolean,
     ) {
         val defaultQuote = "//@${comment.authorName}:${comment.textPlain}"
-        _uiState.update {
-            it.copy(
-                inlineComposer = InlineComposerState(
-                    target = InlineComposerTarget.RepostComment(
-                        comment = comment,
-                        inFloorSheet = inFloorSheet,
+        openComposerWithDraft(
+            target = InlineComposerTarget.RepostComment(
+                comment = comment,
+                inFloorSheet = inFloorSheet,
+            ),
+            defaultText = defaultQuote,
+        )
+    }
+
+    private fun openComposerWithDraft(
+        target: InlineComposerTarget,
+        defaultText: String,
+    ) {
+        _uiState.value.inlineComposer?.let(::saveDraftIfNeeded)
+        val key = buildTargetKey(target)
+        val draft = InlineComposerDraftStore.latestDraft
+        val initialState = if (draft != null && draft.targetKey == key && draft.text.isNotBlank()) {
+            InlineComposerState(
+                target = target,
+                textFieldValue = TextFieldValue(
+                    text = draft.text,
+                    selection = TextRange(draft.text.length),
+                ),
+                dualComment = draft.alsoChecked,
+                hasUserEdited = true,
+                restorableDraft = null,
+            )
+        } else {
+            val restorable = draft?.takeIf { it.targetKey != key && it.text.isNotBlank() }
+            InlineComposerState(
+                target = target,
+                textFieldValue = TextFieldValue(
+                    text = defaultText,
+                    selection = TextRange(0),
+                ),
+                dualComment = false,
+                hasUserEdited = false,
+                restorableDraft = restorable,
+            )
+        }
+        _uiState.update { it.copy(inlineComposer = initialState) }
+    }
+
+    fun restoreLastDraft() {
+        _uiState.update { state ->
+            val composer = state.inlineComposer ?: return@update state
+            val draft = composer.restorableDraft ?: return@update state
+            state.copy(
+                inlineComposer = composer.copy(
+                    textFieldValue = TextFieldValue(
+                        text = draft.text,
+                        selection = TextRange(draft.text.length),
                     ),
-                    text = defaultQuote,
+                    dualComment = draft.alsoChecked,
+                    hasUserEdited = true,
+                    restorableDraft = null,
                 ),
             )
         }
     }
 
-    fun dismissInlineComposer() {
+    fun dismissInlineComposer(saveDraft: Boolean = true) {
+        val current = _uiState.value.inlineComposer
+        if (saveDraft && current != null) {
+            saveDraftIfNeeded(current)
+        }
         _uiState.update { it.copy(inlineComposer = null) }
     }
 
-    fun updateComposerText(text: String) {
+    fun clearInlineComposerWithoutDraft() {
+        _uiState.update { it.copy(inlineComposer = null) }
+    }
+
+    private fun saveDraftIfNeeded(composer: InlineComposerState) {
+        if (composer.hasUserEdited && composer.text.isNotBlank()) {
+            InlineComposerDraftStore.latestDraft = InlineComposerDraft(
+                targetKey = buildTargetKey(composer.target),
+                text = composer.text,
+                alsoChecked = composer.dualComment,
+            )
+        }
+    }
+
+    private fun buildTargetKey(target: InlineComposerTarget): String = when (target) {
+        is InlineComposerTarget.PostComment -> "post_cmt:$postId"
+        is InlineComposerTarget.PostRepost -> "post_rp:$postId"
+        is InlineComposerTarget.ReplyComment -> "reply:$postId:${target.targetCommentId}"
+        is InlineComposerTarget.RepostComment -> "rp_cmt:$postId:${target.comment.id}"
+    }
+
+    fun updateComposerTextField(value: TextFieldValue) {
         _uiState.update { state ->
             val composer = state.inlineComposer ?: return@update state
-            state.copy(inlineComposer = composer.copy(text = text))
+            val edited = composer.hasUserEdited || value.text != composer.text
+            state.copy(
+                inlineComposer = composer.copy(
+                    textFieldValue = value,
+                    hasUserEdited = edited,
+                ),
+            )
+        }
+    }
+
+    fun insertEmoji(emojiToken: String) {
+        _uiState.update { state ->
+            val composer = state.inlineComposer ?: return@update state
+            val current = composer.textFieldValue
+            val start = current.selection.min.coerceIn(0, current.text.length)
+            val end = current.selection.max.coerceIn(start, current.text.length)
+            val newText = buildString {
+                append(current.text, 0, start)
+                append(emojiToken)
+                append(current.text, end, current.text.length)
+            }
+            val newCursor = start + emojiToken.length
+            state.copy(
+                inlineComposer = composer.copy(
+                    textFieldValue = TextFieldValue(
+                        text = newText,
+                        selection = TextRange(newCursor),
+                    ),
+                    hasUserEdited = true,
+                ),
+            )
+        }
+    }
+
+    fun toggleEmojiPanel() {
+        _uiState.update { state ->
+            val composer = state.inlineComposer ?: return@update state
+            state.copy(inlineComposer = composer.copy(showEmojiPanel = !composer.showEmojiPanel))
+        }
+    }
+
+    fun hideEmojiPanel() {
+        _uiState.update { state ->
+            val composer = state.inlineComposer ?: return@update state
+            if (!composer.showEmojiPanel) return@update state
+            state.copy(inlineComposer = composer.copy(showEmojiPanel = false))
+        }
+    }
+
+    fun setComposerImage(uri: Uri?) {
+        _uiState.update { state ->
+            val composer = state.inlineComposer ?: return@update state
+            state.copy(inlineComposer = composer.copy(selectedImageUri = uri))
         }
     }
 
     fun updateComposerDualComment(checked: Boolean) {
         _uiState.update { state ->
             val composer = state.inlineComposer ?: return@update state
-            state.copy(inlineComposer = composer.copy(dualComment = checked))
+            state.copy(
+                inlineComposer = composer.copy(
+                    dualComment = checked,
+                    hasUserEdited = true,
+                ),
+            )
         }
     }
 
-    fun submitInlineComposer() {
+    fun submitInlineComposer(context: Context) {
         val state = _uiState.value
         val post = state.post ?: return
         val composer = state.inlineComposer ?: return
@@ -544,10 +815,27 @@ class PostDetailViewModel(
         }
 
         viewModelScope.launch {
+            val uploadedPicId = if (composer.selectedImageUri != null &&
+                (composer.target is InlineComposerTarget.PostComment || composer.target is InlineComposerTarget.ReplyComment)
+            ) {
+                val uploadRes = repository.uploadCommentImage(context, composer.selectedImageUri)
+                if (uploadRes.isFailure) {
+                    _uiState.update { s ->
+                        s.copy(inlineComposer = s.inlineComposer?.copy(isSubmitting = false))
+                    }
+                    _toastEvents.tryEmit(uploadRes.exceptionOrNull()?.message ?: "评论图片上传失败")
+                    return@launch
+                }
+                uploadRes.getOrNull()
+            } else {
+                null
+            }
+
             when (val target = composer.target) {
                 is InlineComposerTarget.PostComment -> {
-                    repository.createComment(post, composer.text)
+                    repository.createComment(post, composer.text, picId = uploadedPicId)
                         .onSuccess { created ->
+                            InlineComposerDraftStore.latestDraft = null
                             _uiState.update { it.copy(inlineComposer = null) }
                             _toastEvents.tryEmit("评论已发送")
                             if (created != null) {
@@ -565,8 +853,9 @@ class PostDetailViewModel(
                 }
 
                 is InlineComposerTarget.ReplyComment -> {
-                    repository.replyComment(post, target.targetCommentId, composer.text)
+                    repository.replyComment(post, target.targetCommentId, composer.text, picId = uploadedPicId)
                         .onSuccess { created ->
+                            InlineComposerDraftStore.latestDraft = null
                             _uiState.update { it.copy(inlineComposer = null) }
                             _toastEvents.tryEmit("回复已发送")
                             val floorSheet = _uiState.value.activeFloorSheet
@@ -602,6 +891,7 @@ class PostDetailViewModel(
                 -> {
                     repository.repostPost(post, composer.text, composer.dualComment)
                         .onSuccess {
+                            InlineComposerDraftStore.latestDraft = null
                             _uiState.update { it.copy(inlineComposer = null) }
                             _toastEvents.tryEmit("转发成功")
                             if (_uiState.value.repostsBucket.hasLoadedOnce) {
@@ -616,6 +906,45 @@ class PostDetailViewModel(
                         }
                 }
             }
+        }
+    }
+
+    fun requestDeleteComment(comment: WeiboCommentItem) {
+        _uiState.update { it.copy(pendingDeleteComment = comment) }
+    }
+
+    fun dismissDeleteCommentDialog() {
+        if (_uiState.value.isDeletingComment) return
+        _uiState.update { it.copy(pendingDeleteComment = null) }
+    }
+
+    fun confirmDeleteComment() {
+        val post = _uiState.value.post ?: return
+        val target = _uiState.value.pendingDeleteComment ?: return
+        if (_uiState.value.isDeletingComment) return
+
+        _uiState.update { it.copy(isDeletingComment = true) }
+        viewModelScope.launch {
+            repository.deleteComment(post, target.id)
+                .onSuccess {
+                    removeCommentFromLists(target.id)
+                    _uiState.update {
+                        it.copy(
+                            pendingDeleteComment = null,
+                            isDeletingComment = false,
+                        )
+                    }
+                    _toastEvents.tryEmit("评论已删除")
+                }
+                .onFailure { t ->
+                    _uiState.update {
+                        it.copy(
+                            pendingDeleteComment = null,
+                            isDeletingComment = false,
+                        )
+                    }
+                    _toastEvents.tryEmit(t.message ?: "删除评论失败")
+                }
         }
     }
 
@@ -662,6 +991,55 @@ class PostDetailViewModel(
     }
 
     suspend fun fetchRetweetLongText(rtId: String): Result<String> = repository.fetchRetweetLongText(rtId)
+
+    private fun removeCommentFromLists(commentId: String) {
+        fun filterList(list: List<WeiboCommentItem>): List<WeiboCommentItem> = list
+            .filterNot { it.id == commentId }
+            .map { item ->
+                val filteredPreview = item.previewReplies.filterNot { it.id == commentId }
+                if (filteredPreview.size != item.previewReplies.size) {
+                    item.copy(
+                        previewReplies = filteredPreview,
+                        totalReplyCount = (item.totalReplyCount - 1).coerceAtLeast(0),
+                    )
+                } else {
+                    item
+                }
+            }
+
+        _uiState.update { state ->
+            val currentFloor = state.activeFloorSheet
+            val updatedFloor = when {
+                currentFloor == null -> null
+                currentFloor.rootComment.id == commentId -> null
+                else -> {
+                    val newReplies = currentFloor.replies.filterNot { it.id == commentId }
+                    val removed = newReplies.size != currentFloor.replies.size
+                    currentFloor.copy(
+                        replies = newReplies,
+                        rootComment = if (removed) {
+                            currentFloor.rootComment.copy(
+                                totalReplyCount = (currentFloor.rootComment.totalReplyCount - 1).coerceAtLeast(0),
+                            )
+                        } else {
+                            currentFloor.rootComment
+                        },
+                    )
+                }
+            }
+            state.copy(
+                hotCommentsBucket = state.hotCommentsBucket.copy(
+                    items = filterList(state.hotCommentsBucket.items),
+                    totalCount = (state.hotCommentsBucket.totalCount - 1).coerceAtLeast(0),
+                ),
+                timeCommentsBucket = state.timeCommentsBucket.copy(
+                    items = filterList(state.timeCommentsBucket.items),
+                    totalCount = (state.timeCommentsBucket.totalCount - 1).coerceAtLeast(0),
+                ),
+                activeFloorSheet = updatedFloor,
+            )
+        }
+    }
 
     private fun applyCommentLikeUpdate(commentId: String, liked: Boolean, likesCount: Int) {
         fun updateList(list: List<WeiboCommentItem>): List<WeiboCommentItem> = list.map { item ->

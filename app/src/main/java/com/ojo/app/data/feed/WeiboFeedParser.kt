@@ -847,10 +847,12 @@ object WeiboFeedParser {
             val rawPicUrl = normalizeUrl(pic.str("url", "bmiddle_pic"))
             val rawBmiddle = firstStaticImageUrl(
                 pic.str("url", "bmiddle_pic"),
+                largeObj?.str("url").orEmpty(),
                 infoBmiddleObj?.str("url").orEmpty(),
                 (pic["bmiddle"] as? JsonObject)?.str("url").orEmpty(),
-                infoOriginalObj?.str("url").orEmpty(),
                 infoLargeObj?.str("url").orEmpty(),
+                infoOriginalObj?.str("url").orEmpty(),
+                infoThumbObj?.str("url").orEmpty(),
             )
             val large = firstStaticImageUrl(
                 largeObj?.str("url").orEmpty(),

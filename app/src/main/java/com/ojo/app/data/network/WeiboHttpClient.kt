@@ -16,6 +16,7 @@ import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.longOrNull
 import okhttp3.FormBody
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -324,6 +325,9 @@ class WeiboHttpClient(
             ?: current?.xsrfToken.orEmpty()
     }
 
+    fun getCachedUid(): String =
+        sessionStorage.getSessionSnapshot()?.userProfile?.uid?.trim().orEmpty()
+
     /**
      * Resolves the currently logged-in user's UID from local session cache,
      * falling back to `GET /api/config` and persisting it back into [SessionStorage] if absent.
@@ -446,15 +450,20 @@ class WeiboHttpClient(
         postId: String,
         content: String,
         mid: String = postId,
+        picId: String? = null,
     ): JsonObject {
         val safeMid = mid.ifBlank { postId }
+        val params = buildMap {
+            put("id", postId)
+            put("mid", safeMid)
+            put("content", content)
+            if (!picId.isNullOrBlank()) {
+                put("pic_id", picId)
+            }
+        }
         val root = postMobileForm(
             pathOrUrl = "https://m.weibo.cn/api/comments/create",
-            params = mapOf(
-                "id" to postId,
-                "mid" to safeMid,
-                "content" to content,
-            ),
+            params = params,
             referer = "https://m.weibo.cn/detail/$safeMid",
             requireWriteToken = true,
             allowCaptchaRetry = true,
@@ -468,6 +477,7 @@ class WeiboHttpClient(
         content: String,
         mid: String = postId,
         withoutMention: Boolean = false,
+        picId: String? = null,
     ): JsonObject {
         val safeMid = mid.ifBlank { postId }
         val params = buildMap {
@@ -479,6 +489,9 @@ class WeiboHttpClient(
             if (withoutMention) {
                 put("without_mention", "1")
             }
+            if (!picId.isNullOrBlank()) {
+                put("pic_id", picId)
+            }
         }
         val root = postMobileForm(
             pathOrUrl = "https://m.weibo.cn/api/comments/reply",
@@ -488,6 +501,87 @@ class WeiboHttpClient(
             allowCaptchaRetry = true,
         )
         return requireSuccessWriteResponse(root, "回复评论失败")
+    }
+
+    suspend fun uploadCommentPic(imageBytes: ByteArray): String {
+        val uploadUrl = "https://m.weibo.cn/api/statuses/uploadPic"
+        var token = ensureWriteToken(forceRefresh = false)
+
+        suspend fun executeOnce(activeToken: String): JsonElement = executeWithRiskRetry(
+            domain = WeiboDomain.MOBILE,
+            url = uploadUrl,
+            allowCaptchaRetry = true,
+        ) {
+            val session = sessionStorage.getSessionSnapshot()
+            val cookies = SessionStorage.normalizeCookieHeader(session?.mobileCookies.orEmpty())
+            val effectiveToken = activeToken.ifBlank {
+                SessionStorage.extractCookieValue(cookies, "XSRF-TOKEN").orEmpty()
+            }
+            val cookieHeader = if (effectiveToken.isNotBlank()) {
+                SessionStorage.mergeCookieHeaders(cookies, "XSRF-TOKEN=$effectiveToken")
+            } else {
+                cookies
+            }
+            val bodyBuilder = MultipartBody.Builder()
+                .setType(MultipartBody.FORM)
+                .addFormDataPart("type", "json")
+                .addFormDataPart(
+                    "pic",
+                    "comment_pic.jpg",
+                    imageBytes.toRequestBody("image/jpeg".toMediaType()),
+                )
+            if (effectiveToken.isNotBlank()) {
+                bodyBuilder.addFormDataPart("st", effectiveToken)
+            }
+
+            Request.Builder()
+                .url(uploadUrl)
+                .post(bodyBuilder.build())
+                .header("User-Agent", MOBILE_USER_AGENT)
+                .header("Accept", ACCEPT_JSON)
+                .header("Accept-Language", ACCEPT_LANGUAGE)
+                .header("Referer", MOBILE_ORIGIN_REFERER)
+                .header("Origin", MOBILE_ORIGIN)
+                .header("X-Requested-With", X_REQUESTED_WITH)
+                .header("MWeibo-Pwa", "1")
+                .apply {
+                    if (cookieHeader.isNotBlank()) {
+                        header("Cookie", cookieHeader)
+                    }
+                    if (effectiveToken.isNotBlank()) {
+                        header("X-XSRF-TOKEN", effectiveToken)
+                    }
+                }
+                .build()
+        }
+
+        val firstResult = executeOnce(token)
+        val firstObj = firstResult as? JsonObject
+        val firstOk = firstObj?.intField("ok")
+        val firstMsg = firstObj?.strField("msg", "message").orEmpty()
+        val staleToken = firstOk == 0 && (
+            firstMsg.contains("st", ignoreCase = true) ||
+                firstMsg.contains("token", ignoreCase = true) ||
+                firstMsg.contains("验证") ||
+                firstMsg.contains("非法") ||
+                firstMsg.contains("过期")
+            )
+        val finalResult = if (staleToken) {
+            token = ensureWriteToken(forceRefresh = true)
+            executeOnce(token)
+        } else {
+            firstResult
+        }
+
+        val obj = finalResult as? JsonObject ?: error("评论配图上传失败")
+        val picId = obj.strField("pic_id").ifBlank {
+            (obj["data"] as? JsonObject)?.strField("pic_id").orEmpty()
+        }
+        if (picId.isBlank()) {
+            val msg = obj.strField("msg", "message")
+            error(msg.ifBlank { "未返回图片 pic_id，上传失败" })
+        }
+        return picId
     }
 
     suspend fun repostPost(

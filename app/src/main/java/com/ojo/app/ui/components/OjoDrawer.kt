@@ -31,10 +31,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Logout
 import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
-import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.FilterAlt
 import androidx.compose.material.icons.outlined.PersonOutline
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.ThumbUp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -402,7 +402,7 @@ fun OjoDrawerContent(
                 onClick = { onOpenInteractions(0) },
             )
             DrawerPrimaryItem(
-                icon = Icons.Outlined.FavoriteBorder,
+                icon = Icons.Outlined.ThumbUp,
                 title = "我的点赞",
                 onClick = { onOpenInteractions(1) },
             )

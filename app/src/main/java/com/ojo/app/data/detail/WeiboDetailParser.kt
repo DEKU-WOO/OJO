@@ -35,6 +35,59 @@ object WeiboDetailParser {
         return WeiboFeedParser.parsePost(dataObj, groupId)
     }
 
+    fun parseBuildComments(root: JsonElement): CommentPageResult {
+        val rootObj = root as? JsonObject
+            ?: return CommentPageResult(emptyList(), 0L, 0, 0, false)
+        val rawData = rootObj["data"]
+        val array: JsonArray
+        val metaObj: JsonObject
+        when (rawData) {
+            is JsonArray -> {
+                array = rawData
+                metaObj = rootObj
+            }
+            is JsonObject -> {
+                array = rawData["data"] as? JsonArray ?: JsonArray(emptyList())
+                metaObj = rawData
+            }
+            else -> return CommentPageResult(emptyList(), 0L, 0, 0, false)
+        }
+        val items = array.mapNotNull { el ->
+            (el as? JsonObject)?.let { parseCommentObject(it) }
+        }
+        val nextMaxId = metaObj.longValue("max_id") ?: rootObj.longValue("max_id") ?: 0L
+        val nextMaxIdType = metaObj.intValue("max_id_type") ?: rootObj.intValue("max_id_type") ?: 0
+        val totalCount = metaObj.intValue("total_number") ?: rootObj.intValue("total_number") ?: items.size
+        return CommentPageResult(
+            items = items,
+            nextMaxId = nextMaxId,
+            nextMaxIdType = nextMaxIdType,
+            totalCount = totalCount,
+            hasMore = nextMaxId > 0L && items.isNotEmpty(),
+        )
+    }
+
+    fun parseMobileCommentsShow(root: JsonElement, currentPage: Int): CommentPageResult {
+        val rootObj = root as? JsonObject
+            ?: return CommentPageResult(emptyList(), 0L, 0, 0, false, currentPage)
+        val dataObj = rootObj["data"] as? JsonObject
+            ?: return CommentPageResult(emptyList(), 0L, 0, 0, false, currentPage)
+        val array = dataObj["data"] as? JsonArray ?: JsonArray(emptyList())
+        val items = array.mapNotNull { el ->
+            (el as? JsonObject)?.let { parseCommentObject(it) }
+        }
+        val totalCount = dataObj.intValue("total_number") ?: items.size
+        val maxPage = dataObj.intValue("max") ?: currentPage
+        return CommentPageResult(
+            items = items,
+            nextMaxId = 0L,
+            nextMaxIdType = 0,
+            totalCount = totalCount,
+            hasMore = currentPage < maxPage && items.isNotEmpty(),
+            nextPage = currentPage + 1,
+        )
+    }
+
     fun parseHotFlowComments(root: JsonElement): CommentPageResult {
         val rootObj = root as? JsonObject
             ?: return CommentPageResult(emptyList(), 0L, 0, 0, false)
@@ -148,22 +201,30 @@ object WeiboDetailParser {
         if (id.isBlank() || authorName.isBlank()) return null
 
         val rootCommentId = obj.str("rootidstr", "rootid").ifBlank { id }
-        val textHtml = obj.str("text")
+        val textHtml = obj.str("text").ifBlank { obj.str("text_raw") }
         val textPlain = htmlToCommentPlainText(textHtml)
         val createdAtDisplay = formatCreatedAt(obj.str("created_at"))
-        val source = htmlToCommentPlainText(obj.str("source"))
+        val rawSource = htmlToCommentPlainText(obj.str("source"))
+        val regionSource = obj.str("region_name").removePrefix("发布于").trim()
+        val source = rawSource.ifBlank { regionSource }
         val likesCount = obj.intValue("like_count", "like_counts", "attitudes_count") ?: 0
         val liked = obj.boolValue("liked") == true
-        val totalReplyCount = obj.intValue("total_number") ?: 0
+        val totalReplyCount = obj.intValue("total_number", "comments_count") ?: 0
 
         val previewReplies = (obj["comments"] as? JsonArray)?.mapNotNull { childEl ->
             (childEl as? JsonObject)?.let { parseCommentObject(it) }
         }.orEmpty()
 
         val picObj = obj["pic"] as? JsonObject
-        val rawPicUrl = normalizeUrl(picObj?.str("url").orEmpty())
+            ?: (obj["pic_infos"] as? JsonObject)?.values?.firstOrNull() as? JsonObject
+        val rawPicUrl = normalizeUrl(
+            picObj?.str("url").orEmpty()
+                .ifBlank { (picObj?.get("bmiddle") as? JsonObject)?.str("url").orEmpty() },
+        )
         val largePicUrl = normalizeUrl(
-            (picObj?.get("large") as? JsonObject)?.str("url").orEmpty().ifBlank { rawPicUrl },
+            (picObj?.get("large") as? JsonObject)?.str("url").orEmpty()
+                .ifBlank { (picObj?.get("original") as? JsonObject)?.str("url").orEmpty() }
+                .ifBlank { rawPicUrl },
         )
         val displayPicUrl = upgradeSinaImageToMw1024(rawPicUrl.ifBlank { largePicUrl })
 

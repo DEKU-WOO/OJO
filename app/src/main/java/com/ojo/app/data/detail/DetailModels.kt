@@ -48,6 +48,7 @@ data class CommentPageResult(
     val nextMaxIdType: Int,
     val totalCount: Int,
     val hasMore: Boolean,
+    val nextPage: Int = 1,
 )
 
 data class RepostPageResult(

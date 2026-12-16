@@ -3,14 +3,22 @@ package com.ojo.app.ui.detail
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.net.Uri
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.AnimatedVisibilityScope
 import androidx.compose.animation.BoundsTransform
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionScope
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -25,10 +33,13 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -38,7 +49,6 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -54,12 +64,17 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCopy
-import androidx.compose.material.icons.outlined.FavoriteBorder
+import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Repeat
+import androidx.compose.material.icons.outlined.SentimentSatisfied
+import androidx.compose.material.icons.outlined.ThumbUp
 import androidx.compose.material.icons.rounded.Bookmark
-import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.ThumbUp
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
@@ -75,11 +90,15 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -89,12 +108,18 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventTimeoutCancellationException
 import androidx.compose.ui.input.pointer.pointerInput
@@ -104,7 +129,9 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -133,6 +160,7 @@ import com.ojo.app.ui.components.rememberDisplayCornerRadius
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
+import kotlin.math.exp
 
 private val DetailJson = Json {
     ignoreUnknownKeys = true
@@ -140,6 +168,35 @@ private val DetailJson = Json {
 }
 
 private const val DUAL_MODE_LONG_PRESS_MS = 280L
+
+private data class WeiboEmojiItem(
+    val code: String,
+    val glyph: String,
+    val shortLabel: String,
+)
+
+private val WEIBO_OFFICIAL_EMOJIS = listOf(
+    WeiboEmojiItem("[捂嘴哭]", "🤭", "捂嘴哭"),
+    WeiboEmojiItem("[笑cry]", "😂", "笑cry"),
+    WeiboEmojiItem("[doge]", "🐶", "doge"),
+    WeiboEmojiItem("[泪]", "😭", "泪"),
+    WeiboEmojiItem("[允悲]", "😂", "允悲"),
+    WeiboEmojiItem("[抱抱]", "🤗", "抱抱"),
+    WeiboEmojiItem("[心]", "❤️", "心"),
+    WeiboEmojiItem("[赞]", "👍", "赞"),
+    WeiboEmojiItem("[祈祷]", "🙏", "祈祷"),
+    WeiboEmojiItem("[吃瓜]", "🍉", "吃瓜"),
+    WeiboEmojiItem("[裂开]", "💔", "裂开"),
+    WeiboEmojiItem("[苦涩]", "🥹", "苦涩"),
+    WeiboEmojiItem("[打call]", "👏", "打call"),
+    WeiboEmojiItem("[锦鲤附体]", "🎏", "锦鲤"),
+    WeiboEmojiItem("[思考]", "🤔", "思考"),
+    WeiboEmojiItem("[爱你]", "😘", "爱你"),
+    WeiboEmojiItem("[拜拜]", "👋", "拜拜"),
+    WeiboEmojiItem("[摊手]", "🤷", "摊手"),
+    WeiboEmojiItem("[哇]", "🤩", "哇"),
+    WeiboEmojiItem("[awsl]", "🥰", "awsl"),
+)
 
 @OptIn(ExperimentalSharedTransitionApi::class, ExperimentalMaterial3Api::class)
 @Composable
@@ -157,8 +214,26 @@ fun PostDetailScreen(
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
+    val density = LocalDensity.current
+    val haptic = LocalHapticFeedback.current
+    val keyboardController = LocalSoftwareKeyboardController.current
     val listState = rememberLazyListState()
     val displayCornerRadius = rememberDisplayCornerRadius()
+    val scrollBehavior = TopAppBarDefaults.enterAlwaysScrollBehavior()
+
+    // Ensure leaving detail screen clears active inline composer (saving edited draft in memory only)
+    DisposableEffect(postId) {
+        onDispose {
+            keyboardController?.hide()
+            viewModel.dismissInlineComposer(saveDraft = true)
+        }
+    }
+
+    // System back closes inline composer & soft keyboard first before navigating back
+    BackHandler(enabled = uiState.inlineComposer != null) {
+        keyboardController?.hide()
+        viewModel.dismissInlineComposer(saveDraft = true)
+    }
 
     fun showMessage(msg: String) {
         scope.launch {
@@ -170,6 +245,127 @@ fun PostDetailScreen(
     LaunchedEffect(viewModel) {
         viewModel.toastEvents.collect { message ->
             showMessage(message)
+        }
+    }
+
+    // Pull-to-refresh state machine clipped directly beneath TopAppBar
+    val maxPullOffsetPx = remember(density) { with(density) { 96.dp.toPx() } }
+    val triggerThresholdPx = remember(density) { with(density) { 64.dp.toPx() } }
+    val indicatorHiddenOffsetPx = remember(density) { with(density) { -60.dp.toPx() } }
+    var rawPullAccumulatorPx by remember { mutableFloatStateOf(0f) }
+    var thresholdHapticFired by remember { mutableStateOf(false) }
+    val pullOffsetAnimatable = remember { Animatable(0f) }
+    val indicatorSlideAnimatable = remember { Animatable(indicatorHiddenOffsetPx) }
+    var wasRefreshing by remember { mutableStateOf(false) }
+
+    LaunchedEffect(uiState.isRefreshing) {
+        if (uiState.isRefreshing) {
+            wasRefreshing = true
+            indicatorSlideAnimatable.animateTo(
+                targetValue = 0f,
+                animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
+            )
+        } else if (wasRefreshing) {
+            wasRefreshing = false
+            indicatorSlideAnimatable.animateTo(
+                targetValue = indicatorHiddenOffsetPx,
+                animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
+            )
+        }
+    }
+
+    val pullNestedScrollConnection = remember(
+        listState,
+        scrollBehavior,
+        maxPullOffsetPx,
+        triggerThresholdPx,
+        indicatorHiddenOffsetPx,
+    ) {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (source == NestedScrollSource.UserInput && available.y < 0f && pullOffsetAnimatable.value > 0f) {
+                    val newPull = (rawPullAccumulatorPx + available.y).coerceAtLeast(0f)
+                    val consumedY = if (newPull == 0f) -pullOffsetAnimatable.value else available.y
+                    rawPullAccumulatorPx = newPull
+                    val damped = maxPullOffsetPx * (1f - exp((-newPull / (maxPullOffsetPx * 1.4f)).toDouble()).toFloat())
+                    scope.launch {
+                        pullOffsetAnimatable.snapTo(damped)
+                        if (!uiState.isRefreshing) {
+                            val progress = (damped / triggerThresholdPx).coerceIn(0f, 1f)
+                            indicatorSlideAnimatable.snapTo(indicatorHiddenOffsetPx * (1f - progress))
+                        }
+                    }
+                    return Offset(0f, consumedY)
+                }
+                return Offset.Zero
+            }
+
+            override fun onPostScroll(
+                consumed: Offset,
+                available: Offset,
+                source: NestedScrollSource,
+            ): Offset {
+                val atListTop = listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0
+                val topBarExpanded = scrollBehavior.state.heightOffset >= -1f
+                if (
+                    source == NestedScrollSource.UserInput &&
+                    available.y > 0f &&
+                    atListTop &&
+                    topBarExpanded &&
+                    !uiState.isRefreshing
+                ) {
+                    rawPullAccumulatorPx += available.y
+                    val damped = maxPullOffsetPx *
+                        (1f - exp((-rawPullAccumulatorPx / (maxPullOffsetPx * 1.4f)).toDouble()).toFloat())
+                    if (damped >= triggerThresholdPx && !thresholdHapticFired) {
+                        thresholdHapticFired = true
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    } else if (damped < triggerThresholdPx) {
+                        thresholdHapticFired = false
+                    }
+                    val progress = (damped / triggerThresholdPx).coerceIn(0f, 1f)
+                    scope.launch {
+                        pullOffsetAnimatable.snapTo(damped)
+                        indicatorSlideAnimatable.snapTo(indicatorHiddenOffsetPx * (1f - progress))
+                    }
+                    return Offset(0f, available.y)
+                }
+                return Offset.Zero
+            }
+
+            override suspend fun onPreFling(available: Velocity): Velocity {
+                if (pullOffsetAnimatable.value > 0f) {
+                    val shouldTrigger = pullOffsetAnimatable.value >= triggerThresholdPx && !uiState.isRefreshing
+                    rawPullAccumulatorPx = 0f
+                    thresholdHapticFired = false
+                    if (shouldTrigger) {
+                        viewModel.refreshDetailPage()
+                        pullOffsetAnimatable.animateTo(
+                            targetValue = 0f,
+                            animationSpec = spring(
+                                dampingRatio = Spring.DampingRatioNoBouncy,
+                                stiffness = Spring.StiffnessMediumLow,
+                            ),
+                        )
+                    } else {
+                        scope.launch {
+                            indicatorSlideAnimatable.animateTo(
+                                targetValue = indicatorHiddenOffsetPx,
+                                animationSpec = tween(durationMillis = 160),
+                            )
+                        }
+                        pullOffsetAnimatable.animateTo(
+                            targetValue = 0f,
+                            animationSpec = spring(
+                                dampingRatio = Spring.DampingRatioNoBouncy,
+                                stiffness = Spring.StiffnessMediumLow,
+                            ),
+                        )
+                    }
+                    return available
+                }
+                return Velocity.Zero
+            }
         }
     }
 
@@ -214,10 +410,34 @@ fun PostDetailScreen(
         Modifier
     }
 
+    // Keep viewport anchored at the 5-button action row (index 1) when switching tab/sort below body
+    val switchTabPreservingAnchor: (DetailTab) -> Unit = { tab ->
+        if (uiState.activeTab != tab) {
+            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            val pastBody = listState.firstVisibleItemIndex >= 2
+            viewModel.selectTab(tab)
+            if (pastBody) {
+                scope.launch { listState.scrollToItem(1) }
+            }
+        }
+    }
+    val switchSortPreservingAnchor: (CommentSortMode) -> Unit = { mode ->
+        if (uiState.commentSortMode != mode) {
+            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            val pastBody = listState.firstVisibleItemIndex >= 2
+            viewModel.selectCommentSortMode(mode)
+            if (pastBody) {
+                scope.launch { listState.scrollToItem(1) }
+            }
+        }
+    }
+
     Scaffold(
         modifier = containerModifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background),
+            .background(MaterialTheme.colorScheme.background)
+            .nestedScroll(scrollBehavior.nestedScrollConnection)
+            .nestedScroll(pullNestedScrollConnection),
         containerColor = MaterialTheme.colorScheme.background,
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         snackbarHost = {
@@ -229,18 +449,16 @@ fun PostDetailScreen(
             )
         },
         topBar = {
-            Surface(
-                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
-                tonalElevation = 0.dp,
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .statusBarsPadding()
-                        .height(56.dp)
-                        .padding(horizontal = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
+            TopAppBar(
+                title = {
+                    Text(
+                        text = "微博正文",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                },
+                navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
@@ -248,258 +466,326 @@ fun PostDetailScreen(
                             tint = MaterialTheme.colorScheme.onSurface,
                         )
                     }
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text(
-                        text = "微博正文",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
-                }
-            }
+                },
+                scrollBehavior = scrollBehavior,
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
+                    scrolledContainerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
+                ),
+            )
         },
     ) { innerPadding ->
         val post = uiState.post
-        when {
-            uiState.isLoadingPost && post == null -> {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(innerPadding)
-                        .navigationBarsPadding(),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        OjoDangoWaveLoadingIndicator()
-                        Spacer(modifier = Modifier.height(10.dp))
-                        Text(
-                            text = "正在加载微博正文…",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
-            }
-
-            post == null -> {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(innerPadding)
-                        .navigationBarsPadding()
-                        .padding(horizontal = 24.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text(
-                            text = uiState.postError ?: "未能加载微博内容",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        Spacer(modifier = Modifier.height(12.dp))
-                        Button(onClick = { viewModel.loadInitial() }) {
-                            Text("重新加载")
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+                .clipToBounds(),
+        ) {
+            when {
+                uiState.isLoadingPost && post == null -> {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .navigationBarsPadding(),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            OjoDangoWaveLoadingIndicator()
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Text(
+                                text = "正在加载微博正文…",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
                         }
                     }
                 }
-            }
 
-            else -> {
-                val activeComposer = uiState.inlineComposer
-                val postComposerExpanded = activeComposer != null &&
-                    !activeComposer.target.inFloorSheet &&
-                    (activeComposer.target is InlineComposerTarget.PostComment ||
-                        activeComposer.target is InlineComposerTarget.PostRepost)
+                post == null -> {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .navigationBarsPadding()
+                            .padding(horizontal = 24.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text(
+                                text = uiState.postError ?: "未能加载微博内容",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Spacer(modifier = Modifier.height(12.dp))
+                            Button(onClick = { viewModel.loadInitial() }) {
+                                Text("重新加载")
+                            }
+                        }
+                    }
+                }
 
-                LazyColumn(
-                    state = listState,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(innerPadding)
-                        .imePadding()
-                        .navigationBarsPadding(),
-                    contentPadding = PaddingValues(bottom = 28.dp),
-                ) {
-                    // Single non-sticky scrollable header: post content + centered 5-button bar + inline post composer + sort capsule
-                    item(key = "detail_post_header_${post.id}") {
-                        Column(modifier = Modifier.fillMaxWidth()) {
+                else -> {
+                    val activeComposer = uiState.inlineComposer
+                    val postComposerExpanded = activeComposer != null &&
+                        !activeComposer.target.inFloorSheet &&
+                        (activeComposer.target is InlineComposerTarget.PostComment ||
+                            activeComposer.target is InlineComposerTarget.PostRepost)
+
+                    LazyColumn(
+                        state = listState,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer {
+                                translationY = pullOffsetAnimatable.value
+                            }
+                            .imePadding()
+                            .navigationBarsPadding(),
+                        contentPadding = PaddingValues(bottom = 28.dp),
+                    ) {
+                        // Item 0: Post header & body
+                        item(key = "detail_post_body_${post.id}") {
                             DetailPostHeaderBody(
                                 post = post,
                                 onFetchRetweetLongText = { rtId -> viewModel.fetchRetweetLongText(rtId) },
                                 onOpenRetweetPost = { rtId -> onOpenNestedPost(rtId) },
                                 onHint = ::showMessage,
                             )
+                        }
 
-                            DetailPostActionRow(
-                                post = post,
-                                activeTab = uiState.activeTab,
-                                onShortPressRepost = { viewModel.selectTab(DetailTab.REPOSTS) },
-                                onLongPressRepost = { viewModel.openPostRepostComposer() },
-                                onShortPressComment = { viewModel.selectTab(DetailTab.COMMENTS) },
-                                onLongPressComment = { viewModel.openPostCommentComposer() },
-                                onLongPressLike = { viewModel.toggleLike() },
-                                onToggleFavorite = { viewModel.toggleFavorite() },
-                                onLongImageSharePlaceholder = { showMessage("生成长图分享 · Phase 2B 接入") },
-                                onCopyText = {
-                                    val content = post.longText?.takeIf { it.isNotBlank() } ?: post.textPlain
-                                    copyToClipboard(context, "微博正文", content)
-                                    showMessage("已复制微博正文")
-                                },
-                                onCopyLink = {
-                                    copyToClipboard(context, "微博链接", post.webUrl)
-                                    showMessage("已复制微博链接")
-                                },
-                            )
+                        // Item 1: Centered 5-button action row + inline post composer + comment sort capsule
+                        item(key = "detail_action_bar_${post.id}") {
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                DetailPostActionRow(
+                                    post = post,
+                                    activeTab = uiState.activeTab,
+                                    onShortPressRepost = { switchTabPreservingAnchor(DetailTab.REPOSTS) },
+                                    onLongPressRepost = { viewModel.openPostRepostComposer() },
+                                    onShortPressComment = { switchTabPreservingAnchor(DetailTab.COMMENTS) },
+                                    onLongPressComment = { viewModel.openPostCommentComposer() },
+                                    onLongPressLike = { viewModel.toggleLike() },
+                                    onToggleFavorite = { viewModel.toggleFavorite() },
+                                    onLongImageSharePlaceholder = { showMessage("生成长图分享 · Phase 2B 接入") },
+                                    onCopyText = {
+                                        val content = post.longText?.takeIf { it.isNotBlank() } ?: post.textPlain
+                                        copyToClipboard(context, "微博正文", content)
+                                        showMessage("已复制微博正文")
+                                    },
+                                    onCopyLink = {
+                                        copyToClipboard(context, "微博链接", post.webUrl)
+                                        showMessage("已复制微博链接")
+                                    },
+                                )
 
-                            AnimatedVisibility(
-                                visible = postComposerExpanded,
-                                enter = expandVertically(expandFrom = Alignment.Top) + fadeIn(),
-                                exit = shrinkVertically(shrinkTowards = Alignment.Top) + fadeOut(),
-                            ) {
-                                if (activeComposer != null) {
-                                    InlineComposerCard(
-                                        state = activeComposer,
-                                        onTextChange = viewModel::updateComposerText,
-                                        onDualCommentChange = viewModel::updateComposerDualComment,
-                                        onCancel = viewModel::dismissInlineComposer,
-                                        onSubmit = viewModel::submitInlineComposer,
-                                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
-                                    )
+                                AnimatedVisibility(
+                                    visible = postComposerExpanded,
+                                    enter = expandVertically(expandFrom = Alignment.Top) + fadeIn(),
+                                    exit = shrinkVertically(shrinkTowards = Alignment.Top) + fadeOut(),
+                                ) {
+                                    if (activeComposer != null) {
+                                        InlineComposerCard(
+                                            state = activeComposer,
+                                            onTextFieldChange = viewModel::updateComposerTextField,
+                                            onDualCommentChange = viewModel::updateComposerDualComment,
+                                            onImageSelected = viewModel::setComposerImage,
+                                            onToggleEmojiPanel = viewModel::toggleEmojiPanel,
+                                            onHideEmojiPanel = viewModel::hideEmojiPanel,
+                                            onInsertEmoji = viewModel::insertEmoji,
+                                            onRestoreDraft = viewModel::restoreLastDraft,
+                                            onCancel = {
+                                                keyboardController?.hide()
+                                                viewModel.dismissInlineComposer(saveDraft = true)
+                                            },
+                                            onSubmit = { viewModel.submitInlineComposer(context) },
+                                            modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
+                                        )
+                                    }
+                                }
+
+                                if (uiState.activeTab == DetailTab.COMMENTS) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 6.dp),
+                                        contentAlignment = Alignment.CenterEnd,
+                                    ) {
+                                        CommentSortCapsule(
+                                            sortMode = uiState.commentSortMode,
+                                            onSelectSortMode = switchSortPreservingAnchor,
+                                        )
+                                    }
+                                } else {
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                }
+                            }
+                        }
+
+                        when (uiState.activeTab) {
+                            DetailTab.COMMENTS -> {
+                                when {
+                                    activeCommentBucket.isLoading && activeCommentBucket.items.isEmpty() -> {
+                                        item(key = "comments_loading") {
+                                            DetailMinHeightSection {
+                                                DetailLoadingRow("正在加载评论…")
+                                            }
+                                        }
+                                    }
+
+                                    activeCommentBucket.errorMessage != null && activeCommentBucket.items.isEmpty() -> {
+                                        item(key = "comments_error") {
+                                            DetailMinHeightSection {
+                                                DetailErrorRetryRow(
+                                                    message = activeCommentBucket.errorMessage,
+                                                    onRetry = viewModel::refreshActiveTab,
+                                                )
+                                            }
+                                        }
+                                    }
+
+                                    activeCommentBucket.items.isEmpty() -> {
+                                        item(key = "comments_empty") {
+                                            DetailMinHeightSection {
+                                                DetailEmptyRow("暂无评论，长按上方「评论」抢沙发")
+                                            }
+                                        }
+                                    }
+
+                                    else -> {
+                                        items(
+                                            items = activeCommentBucket.items,
+                                            key = { "cmt_${uiState.commentSortMode.flow}_${it.id}" },
+                                        ) { comment ->
+                                            val isCommentInlineExpanded = activeComposer != null &&
+                                                !activeComposer.target.inFloorSheet &&
+                                                when (val t = activeComposer.target) {
+                                                    is InlineComposerTarget.ReplyComment -> t.targetCommentId == comment.id
+                                                    is InlineComposerTarget.RepostComment -> t.comment.id == comment.id
+                                                    else -> false
+                                                }
+                                            val canDelete = uiState.currentUid.isNotBlank() &&
+                                                comment.authorId == uiState.currentUid
+                                            DetailCommentRow(
+                                                comment = comment,
+                                                canDelete = canDelete,
+                                                showPreviewThread = true,
+                                                inlineComposer = if (isCommentInlineExpanded) activeComposer else null,
+                                                onOpenFloorThread = { viewModel.openFloorThread(comment) },
+                                                onDeleteClick = { viewModel.requestDeleteComment(comment) },
+                                                onLongPressReply = {
+                                                    viewModel.openReplyComposer(
+                                                        rootCommentId = comment.id,
+                                                        targetCommentId = comment.id,
+                                                        replyToUserName = comment.authorName,
+                                                        inFloorSheet = false,
+                                                    )
+                                                },
+                                                onLongPressRepost = {
+                                                    viewModel.openCommentRepostComposer(
+                                                        comment = comment,
+                                                        inFloorSheet = false,
+                                                    )
+                                                },
+                                                onLongPressCopy = {
+                                                    copyToClipboard(context, "评论内容", comment.textPlain)
+                                                    showMessage("已复制评论内容")
+                                                },
+                                                onLongPressLike = { viewModel.toggleCommentLike(comment) },
+                                                onComposerTextFieldChange = viewModel::updateComposerTextField,
+                                                onComposerDualCommentChange = viewModel::updateComposerDualComment,
+                                                onComposerImageSelected = viewModel::setComposerImage,
+                                                onComposerToggleEmoji = viewModel::toggleEmojiPanel,
+                                                onComposerHideEmoji = viewModel::hideEmojiPanel,
+                                                onComposerInsertEmoji = viewModel::insertEmoji,
+                                                onComposerRestoreDraft = viewModel::restoreLastDraft,
+                                                onComposerCancel = {
+                                                    keyboardController?.hide()
+                                                    viewModel.dismissInlineComposer(saveDraft = true)
+                                                },
+                                                onComposerSubmit = { viewModel.submitInlineComposer(context) },
+                                                onPreviewImageClick = { showMessage("全屏看图 · Phase 2B 接入") },
+                                            )
+                                        }
+                                        if (activeCommentBucket.isLoadingMore) {
+                                            item(key = "comments_loading_more") {
+                                                DetailLoadingRow("正在加载更多评论…", compact = true)
+                                            }
+                                        } else if (activeCommentBucket.items.size < 4) {
+                                            item(key = "comments_tail_spacer") {
+                                                Spacer(modifier = Modifier.height(340.dp))
+                                            }
+                                        }
+                                    }
                                 }
                             }
 
-                            if (uiState.activeTab == DetailTab.COMMENTS) {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 6.dp),
-                                    contentAlignment = Alignment.CenterEnd,
-                                ) {
-                                    CommentSortCapsule(
-                                        sortMode = uiState.commentSortMode,
-                                        onSelectSortMode = viewModel::selectCommentSortMode,
-                                    )
+                            DetailTab.REPOSTS -> {
+                                when {
+                                    repostsBucket.isLoading && repostsBucket.items.isEmpty() -> {
+                                        item(key = "reposts_loading") {
+                                            DetailMinHeightSection {
+                                                DetailLoadingRow("正在加载转发记录…")
+                                            }
+                                        }
+                                    }
+
+                                    repostsBucket.errorMessage != null && repostsBucket.items.isEmpty() -> {
+                                        item(key = "reposts_error") {
+                                            DetailMinHeightSection {
+                                                DetailErrorRetryRow(
+                                                    message = repostsBucket.errorMessage,
+                                                    onRetry = viewModel::refreshActiveTab,
+                                                )
+                                            }
+                                        }
+                                    }
+
+                                    repostsBucket.items.isEmpty() -> {
+                                        item(key = "reposts_empty") {
+                                            DetailMinHeightSection {
+                                                DetailEmptyRow("暂无转发记录，长按上方「转发」表达态度")
+                                            }
+                                        }
+                                    }
+
+                                    else -> {
+                                        items(
+                                            items = repostsBucket.items,
+                                            key = { "rp_${it.id}" },
+                                        ) { repost ->
+                                            DetailRepostRow(repost = repost)
+                                        }
+                                        if (repostsBucket.isLoadingMore) {
+                                            item(key = "reposts_loading_more") {
+                                                DetailLoadingRow("正在加载更多转发…", compact = true)
+                                            }
+                                        } else if (repostsBucket.items.size < 4) {
+                                            item(key = "reposts_tail_spacer") {
+                                                Spacer(modifier = Modifier.height(340.dp))
+                                            }
+                                        }
+                                    }
                                 }
-                            } else {
-                                Spacer(modifier = Modifier.height(6.dp))
                             }
                         }
                     }
+                }
+            }
 
-                    when (uiState.activeTab) {
-                        DetailTab.COMMENTS -> {
-                            when {
-                                activeCommentBucket.isLoading && activeCommentBucket.items.isEmpty() -> {
-                                    item(key = "comments_loading") {
-                                        DetailLoadingRow("正在加载评论…")
-                                    }
-                                }
-
-                                activeCommentBucket.errorMessage != null && activeCommentBucket.items.isEmpty() -> {
-                                    item(key = "comments_error") {
-                                        DetailErrorRetryRow(
-                                            message = activeCommentBucket.errorMessage,
-                                            onRetry = viewModel::refreshActiveTab,
-                                        )
-                                    }
-                                }
-
-                                activeCommentBucket.items.isEmpty() -> {
-                                    item(key = "comments_empty") {
-                                        DetailEmptyRow("暂无评论，长按上方「评论」抢沙发")
-                                    }
-                                }
-
-                                else -> {
-                                    items(
-                                        items = activeCommentBucket.items,
-                                        key = { "cmt_${uiState.commentSortMode.flow}_${it.id}" },
-                                    ) { comment ->
-                                        val isCommentInlineExpanded = activeComposer != null &&
-                                            !activeComposer.target.inFloorSheet &&
-                                            when (val t = activeComposer.target) {
-                                                is InlineComposerTarget.ReplyComment -> t.targetCommentId == comment.id
-                                                is InlineComposerTarget.RepostComment -> t.comment.id == comment.id
-                                                else -> false
-                                            }
-                                        DetailCommentRow(
-                                            comment = comment,
-                                            showPreviewThread = true,
-                                            inlineComposer = if (isCommentInlineExpanded) activeComposer else null,
-                                            onOpenFloorThread = { viewModel.openFloorThread(comment) },
-                                            onLongPressReply = {
-                                                viewModel.openReplyComposer(
-                                                    rootCommentId = comment.id,
-                                                    targetCommentId = comment.id,
-                                                    replyToUserName = comment.authorName,
-                                                    inFloorSheet = false,
-                                                )
-                                            },
-                                            onLongPressRepost = {
-                                                viewModel.openCommentRepostComposer(
-                                                    comment = comment,
-                                                    inFloorSheet = false,
-                                                )
-                                            },
-                                            onLongPressCopy = {
-                                                copyToClipboard(context, "评论内容", comment.textPlain)
-                                                showMessage("已复制评论内容")
-                                            },
-                                            onLongPressLike = { viewModel.toggleCommentLike(comment) },
-                                            onComposerTextChange = viewModel::updateComposerText,
-                                            onComposerDualCommentChange = viewModel::updateComposerDualComment,
-                                            onComposerCancel = viewModel::dismissInlineComposer,
-                                            onComposerSubmit = viewModel::submitInlineComposer,
-                                            onPreviewImageClick = { showMessage("全屏看图 · Phase 2B 接入") },
-                                        )
-                                    }
-                                    if (activeCommentBucket.isLoadingMore) {
-                                        item(key = "comments_loading_more") {
-                                            DetailLoadingRow("正在加载更多评论…", compact = true)
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        DetailTab.REPOSTS -> {
-                            when {
-                                repostsBucket.isLoading && repostsBucket.items.isEmpty() -> {
-                                    item(key = "reposts_loading") {
-                                        DetailLoadingRow("正在加载转发记录…")
-                                    }
-                                }
-
-                                repostsBucket.errorMessage != null && repostsBucket.items.isEmpty() -> {
-                                    item(key = "reposts_error") {
-                                        DetailErrorRetryRow(
-                                            message = repostsBucket.errorMessage,
-                                            onRetry = viewModel::refreshActiveTab,
-                                        )
-                                    }
-                                }
-
-                                repostsBucket.items.isEmpty() -> {
-                                    item(key = "reposts_empty") {
-                                        DetailEmptyRow("暂无转发记录，长按上方「转发」表达态度")
-                                    }
-                                }
-
-                                else -> {
-                                    items(
-                                        items = repostsBucket.items,
-                                        key = { "rp_${it.id}" },
-                                    ) { repost ->
-                                        DetailRepostRow(repost = repost)
-                                    }
-                                    if (repostsBucket.isLoadingMore) {
-                                        item(key = "reposts_loading_more") {
-                                            DetailLoadingRow("正在加载更多转发…", compact = true)
-                                        }
-                                    }
-                                }
-                            }
-                        }
+            // Clipped pull-to-refresh 4-dango wave indicator right beneath the TopAppBar
+            val pullProgress = (pullOffsetAnimatable.value / triggerThresholdPx).coerceIn(0f, 1f)
+            if (uiState.isRefreshing || pullOffsetAnimatable.value > 2f) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(top = 12.dp)
+                        .graphicsLayer {
+                            translationY = indicatorSlideAnimatable.value
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (uiState.isRefreshing) {
+                        OjoDangoWaveLoadingIndicator()
+                    } else {
+                        OjoDangoWaveLoadingIndicator(progress = pullProgress)
                     }
                 }
             }
@@ -510,15 +796,22 @@ fun PostDetailScreen(
     val floorSheet = uiState.activeFloorSheet
     if (floorSheet != null) {
         val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        val floorInlineComposer = uiState.inlineComposer?.takeIf { it.target.inFloorSheet }
         ModalBottomSheet(
             onDismissRequest = viewModel::dismissFloorThread,
             sheetState = sheetState,
             shape = RoundedCornerShape(topStart = displayCornerRadius, topEnd = displayCornerRadius),
             containerColor = MaterialTheme.colorScheme.surface,
         ) {
+            BackHandler(enabled = floorInlineComposer != null) {
+                keyboardController?.hide()
+                viewModel.dismissInlineComposer(saveDraft = true)
+            }
             FloorThreadSheetContent(
                 state = floorSheet,
-                inlineComposer = uiState.inlineComposer?.takeIf { it.target.inFloorSheet },
+                currentUid = uiState.currentUid,
+                inlineComposer = floorInlineComposer,
+                onDeleteClick = viewModel::requestDeleteComment,
                 onLongPressReply = { target ->
                     viewModel.openReplyComposer(
                         rootCommentId = floorSheet.rootComment.id,
@@ -538,13 +831,61 @@ fun PostDetailScreen(
                     viewModel.emitHint("已复制评论内容")
                 },
                 onLongPressLike = { target -> viewModel.toggleCommentLike(target) },
-                onComposerTextChange = viewModel::updateComposerText,
+                onComposerTextFieldChange = viewModel::updateComposerTextField,
                 onComposerDualCommentChange = viewModel::updateComposerDualComment,
-                onComposerCancel = viewModel::dismissInlineComposer,
-                onComposerSubmit = viewModel::submitInlineComposer,
+                onComposerImageSelected = viewModel::setComposerImage,
+                onComposerToggleEmoji = viewModel::toggleEmojiPanel,
+                onComposerHideEmoji = viewModel::hideEmojiPanel,
+                onComposerInsertEmoji = viewModel::insertEmoji,
+                onComposerRestoreDraft = viewModel::restoreLastDraft,
+                onComposerCancel = {
+                    keyboardController?.hide()
+                    viewModel.dismissInlineComposer(saveDraft = true)
+                },
+                onComposerSubmit = { viewModel.submitInlineComposer(context) },
                 onLoadMore = viewModel::loadMoreFloorReplies,
             )
         }
+    }
+
+    // Delete comment confirmation AlertDialog
+    if (uiState.pendingDeleteComment != null) {
+        AlertDialog(
+            onDismissRequest = viewModel::dismissDeleteCommentDialog,
+            title = { Text("删除评论") },
+            text = { Text("确定要删除这条评论吗？此操作无法撤销。") },
+            dismissButton = {
+                TextButton(
+                    onClick = viewModel::dismissDeleteCommentDialog,
+                    enabled = !uiState.isDeletingComment,
+                ) {
+                    Text("取消")
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = viewModel::confirmDeleteComment,
+                    enabled = !uiState.isDeletingComment,
+                ) {
+                    Text(
+                        text = if (uiState.isDeletingComment) "删除中…" else "删除",
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+            },
+        )
+    }
+}
+
+@Composable
+private fun DetailMinHeightSection(content: @Composable () -> Unit) {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = 520.dp),
+        contentAlignment = Alignment.TopCenter,
+    ) {
+        content()
     }
 }
 
@@ -607,22 +948,36 @@ private fun DetailPostHeaderBody(
             Spacer(modifier = Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    Text(
-                        text = post.authorName,
-                        fontSize = 15.5.sp,
-                        lineHeight = 20.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false),
-                    )
-                    if (post.authorVerified) {
-                        OjoVerifiedBadge(size = 14.dp)
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .align(Alignment.Bottom),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        Text(
+                            text = post.authorName,
+                            fontSize = 15.5.sp,
+                            lineHeight = 20.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        if (post.authorVerified) {
+                            OjoVerifiedBadge(size = 14.dp)
+                        }
                     }
+                    OjoDangoAiIcon(
+                        onClick = { onHint("团子 AI 摘要 · Phase 4 接入") },
+                        iconSize = 19.dp,
+                        touchTargetSize = 26.dp,
+                        modifier = Modifier.align(Alignment.Bottom),
+                    )
                 }
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(
@@ -634,10 +989,6 @@ private fun DetailPostHeaderBody(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            OjoDangoAiIcon(
-                onClick = { onHint("团子 AI 摘要 · Phase 4 接入") },
-                iconSize = 20.dp,
-            )
         }
 
         if (displayBody.isNotBlank()) {
@@ -730,7 +1081,6 @@ private fun DetailPostActionRow(
             .padding(horizontal = 16.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        // 1. Repost: short press switches list to reposts, long press opens inline repost composer
         DetailDualModeActionButton(
             icon = Icons.Outlined.Repeat,
             label = if (post.repostsCount > 0) formatCount(post.repostsCount) else "转发",
@@ -744,7 +1094,6 @@ private fun DetailPostActionRow(
             modifier = Modifier.weight(1f),
         )
 
-        // 2. Comment: short press switches list to comments, long press opens inline comment composer
         DetailDualModeActionButton(
             icon = Icons.Outlined.ChatBubbleOutline,
             label = if (post.commentsCount > 0) formatCount(post.commentsCount) else "评论",
@@ -758,9 +1107,8 @@ private fun DetailPostActionRow(
             modifier = Modifier.weight(1f),
         )
 
-        // 3. Like: short press intentionally ignored to prevent accidental touches; long press toggles like
         DetailDualModeActionButton(
-            icon = if (post.liked) Icons.Rounded.Favorite else Icons.Outlined.FavoriteBorder,
+            icon = if (post.liked) Icons.Rounded.ThumbUp else Icons.Outlined.ThumbUp,
             label = if (post.attitudesCount > 0) formatCount(post.attitudesCount) else "赞",
             tint = if (post.liked) {
                 MaterialTheme.colorScheme.primary
@@ -772,7 +1120,6 @@ private fun DetailPostActionRow(
             modifier = Modifier.weight(1f),
         )
 
-        // 4. Favorite
         Box(
             modifier = Modifier
                 .weight(0.85f)
@@ -796,7 +1143,6 @@ private fun DetailPostActionRow(
             )
         }
 
-        // 5. More
         Box(
             modifier = Modifier.weight(0.75f),
             contentAlignment = Alignment.Center,
@@ -924,15 +1270,22 @@ private fun CommentSortCapsule(
 @Composable
 private fun DetailCommentRow(
     comment: WeiboCommentItem,
+    canDelete: Boolean,
     showPreviewThread: Boolean,
     inlineComposer: InlineComposerState?,
     onOpenFloorThread: (() -> Unit)?,
+    onDeleteClick: () -> Unit,
     onLongPressReply: () -> Unit,
     onLongPressRepost: () -> Unit,
     onLongPressCopy: () -> Unit,
     onLongPressLike: () -> Unit,
-    onComposerTextChange: (String) -> Unit,
+    onComposerTextFieldChange: (TextFieldValue) -> Unit,
     onComposerDualCommentChange: (Boolean) -> Unit,
+    onComposerImageSelected: (Uri?) -> Unit,
+    onComposerToggleEmoji: () -> Unit,
+    onComposerHideEmoji: () -> Unit,
+    onComposerInsertEmoji: (String) -> Unit,
+    onComposerRestoreDraft: () -> Unit,
     onComposerCancel: () -> Unit,
     onComposerSubmit: () -> Unit,
     onPreviewImageClick: () -> Unit,
@@ -951,9 +1304,14 @@ private fun DetailCommentRow(
         if (comment.source.isNotBlank()) "${comment.createdAtDisplay} · ${comment.source}" else comment.createdAtDisplay
     }
 
-    // Keep both the target comment text and the inline composer action buttons visible above IME
     val isExpanded = inlineComposer != null
-    LaunchedEffect(isExpanded, inlineComposer?.text?.length, imeBottomPx) {
+    LaunchedEffect(
+        isExpanded,
+        inlineComposer?.text?.length,
+        inlineComposer?.showEmojiPanel,
+        inlineComposer?.selectedImageUri,
+        imeBottomPx,
+    ) {
         if (isExpanded) {
             delay(90)
             runCatching { itemBringIntoViewRequester.bringIntoView() }
@@ -1019,6 +1377,22 @@ private fun DetailCommentRow(
                     )
                 }
             }
+            if (canDelete) {
+                Box(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .clickable(onClick = onDeleteClick)
+                        .padding(6.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.DeleteOutline,
+                        contentDescription = "删除评论",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+            }
         }
 
         Column(modifier = Modifier.padding(start = 44.dp)) {
@@ -1053,7 +1427,6 @@ private fun DetailCommentRow(
                 )
             }
 
-            // Compact 4-button long-press-only interaction bar: Reply / Repost / Copy / Like
             Spacer(modifier = Modifier.height(8.dp))
             CommentFourButtonBar(
                 likesCount = comment.likesCount,
@@ -1064,7 +1437,6 @@ private fun DetailCommentRow(
                 onLongPressLike = onLongPressLike,
             )
 
-            // Inline 3-line dynamic composer pushed down in place right under the 4-button bar
             AnimatedVisibility(
                 visible = inlineComposer != null,
                 enter = expandVertically(expandFrom = Alignment.Top) + fadeIn(),
@@ -1073,8 +1445,13 @@ private fun DetailCommentRow(
                 if (inlineComposer != null) {
                     InlineComposerCard(
                         state = inlineComposer,
-                        onTextChange = onComposerTextChange,
+                        onTextFieldChange = onComposerTextFieldChange,
                         onDualCommentChange = onComposerDualCommentChange,
+                        onImageSelected = onComposerImageSelected,
+                        onToggleEmojiPanel = onComposerToggleEmoji,
+                        onHideEmojiPanel = onComposerHideEmoji,
+                        onInsertEmoji = onComposerInsertEmoji,
+                        onRestoreDraft = onComposerRestoreDraft,
                         onCancel = onComposerCancel,
                         onSubmit = onComposerSubmit,
                         modifier = Modifier
@@ -1169,7 +1546,7 @@ private fun CommentFourButtonBar(
             onLongClick = onLongPressCopy,
         )
         CommentMiniActionButton(
-            icon = if (liked) Icons.Rounded.Favorite else Icons.Outlined.FavoriteBorder,
+            icon = if (liked) Icons.Rounded.ThumbUp else Icons.Outlined.ThumbUp,
             label = if (likesCount > 0) formatCount(likesCount) else "赞",
             tint = if (liked) accent else muted,
             onLongClick = onLongPressLike,
@@ -1211,11 +1588,17 @@ private fun CommentMiniActionButton(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun InlineComposerCard(
     state: InlineComposerState,
-    onTextChange: (String) -> Unit,
+    onTextFieldChange: (TextFieldValue) -> Unit,
     onDualCommentChange: (Boolean) -> Unit,
+    onImageSelected: (Uri?) -> Unit,
+    onToggleEmojiPanel: () -> Unit,
+    onHideEmojiPanel: () -> Unit,
+    onInsertEmoji: (String) -> Unit,
+    onRestoreDraft: () -> Unit,
     onCancel: () -> Unit,
     onSubmit: () -> Unit,
     modifier: Modifier = Modifier,
@@ -1225,6 +1608,18 @@ private fun InlineComposerCard(
     val density = LocalDensity.current
     val imeBottomPx = WindowInsets.ime.getBottom(density)
     val selfBringIntoViewRequester = remember { BringIntoViewRequester() }
+    val imagePickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia(),
+    ) { uri ->
+        if (uri != null) {
+            onImageSelected(uri)
+        }
+    }
+
+    val isCommentOrReply = state.target is InlineComposerTarget.PostComment ||
+        state.target is InlineComposerTarget.ReplyComment
+    val isRepostMode = state.target is InlineComposerTarget.PostRepost ||
+        state.target is InlineComposerTarget.RepostComment
 
     val placeholder = when (val t = state.target) {
         is InlineComposerTarget.PostComment -> "友善评论，说说你的看法…"
@@ -1232,10 +1627,8 @@ private fun InlineComposerCard(
         is InlineComposerTarget.ReplyComment -> "回复 @${t.replyToUserName}…"
         is InlineComposerTarget.RepostComment -> "转发评论并分享…"
     }
-    val showDualCommentCheck = state.target is InlineComposerTarget.PostRepost ||
-        state.target is InlineComposerTarget.RepostComment
     val canSubmit = !state.isSubmitting &&
-        (showDualCommentCheck || state.text.isNotBlank())
+        (isRepostMode || state.text.isNotBlank() || state.selectedImageUri != null)
 
     LaunchedEffect(Unit) {
         delay(60)
@@ -1243,7 +1636,17 @@ private fun InlineComposerCard(
         keyboardController?.show()
     }
 
-    LaunchedEffect(state.text.length, imeBottomPx) {
+    LaunchedEffect(state.showEmojiPanel) {
+        if (state.showEmojiPanel) {
+            keyboardController?.hide()
+        } else {
+            delay(40)
+            runCatching { focusRequester.requestFocus() }
+            keyboardController?.show()
+        }
+    }
+
+    LaunchedEffect(state.text.length, state.showEmojiPanel, state.selectedImageUri, imeBottomPx) {
         delay(60)
         runCatching { selfBringIntoViewRequester.bringIntoView() }
     }
@@ -1261,6 +1664,66 @@ private fun InlineComposerCard(
                 .fillMaxWidth()
                 .padding(start = 12.dp, end = 10.dp, top = 10.dp, bottom = 8.dp),
         ) {
+            if (state.restorableDraft != null) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 6.dp),
+                    contentAlignment = Alignment.CenterEnd,
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable(enabled = !state.isSubmitting, onClick = onRestoreDraft),
+                    ) {
+                        Text(
+                            text = "恢复上次草稿",
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        )
+                    }
+                }
+            }
+
+            if (state.selectedImageUri != null) {
+                Box(
+                    modifier = Modifier
+                        .padding(bottom = 8.dp)
+                        .size(72.dp),
+                ) {
+                    AsyncImage(
+                        model = state.selectedImageUri,
+                        contentDescription = "待上传评论图片",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+                    )
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(3.dp)
+                            .size(20.dp)
+                            .clip(CircleShape)
+                            .background(Color.Black.copy(alpha = 0.56f))
+                            .clickable(enabled = !state.isSubmitting) { onImageSelected(null) },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Close,
+                            contentDescription = "移除图片",
+                            tint = Color.White,
+                            modifier = Modifier.size(13.dp),
+                        )
+                    }
+                }
+            }
+
             Box(modifier = Modifier.fillMaxWidth()) {
                 if (state.text.isEmpty()) {
                     Text(
@@ -1273,8 +1736,11 @@ private fun InlineComposerCard(
                     )
                 }
                 BasicTextField(
-                    value = state.text,
-                    onValueChange = onTextChange,
+                    value = state.textFieldValue,
+                    onValueChange = {
+                        if (state.showEmojiPanel) onHideEmojiPanel()
+                        onTextFieldChange(it)
+                    },
                     enabled = !state.isSubmitting,
                     minLines = 3,
                     textStyle = MaterialTheme.typography.bodyMedium.copy(
@@ -1289,6 +1755,30 @@ private fun InlineComposerCard(
                 )
             }
 
+            if (isRepostMode) {
+                Spacer(modifier = Modifier.height(6.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable(enabled = !state.isSubmitting) {
+                            onDualCommentChange(!state.dualComment)
+                        }
+                        .padding(end = 6.dp),
+                ) {
+                    Checkbox(
+                        checked = state.dualComment,
+                        onCheckedChange = if (state.isSubmitting) null else onDualCommentChange,
+                        modifier = Modifier.size(30.dp),
+                    )
+                    Text(
+                        text = "同时评论给原博",
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+
             Spacer(modifier = Modifier.height(6.dp))
 
             Row(
@@ -1296,31 +1786,57 @@ private fun InlineComposerCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                if (showDualCommentCheck) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
+                // Bottom-left: single image upload (comment/reply only) + Weibo emoji panel toggle
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    if (isCommentOrReply) {
+                        Box(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .clickable(enabled = !state.isSubmitting) {
+                                    imagePickerLauncher.launch(
+                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                                    )
+                                }
+                                .padding(6.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Image,
+                                contentDescription = "上传图片",
+                                tint = if (state.selectedImageUri != null) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                    }
+
+                    Box(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable(enabled = !state.isSubmitting) {
-                                onDualCommentChange(!state.dualComment)
-                            }
-                            .padding(end = 6.dp),
+                            .clip(CircleShape)
+                            .clickable(enabled = !state.isSubmitting, onClick = onToggleEmojiPanel)
+                            .padding(6.dp),
+                        contentAlignment = Alignment.Center,
                     ) {
-                        Checkbox(
-                            checked = state.dualComment,
-                            onCheckedChange = if (state.isSubmitting) null else onDualCommentChange,
-                            modifier = Modifier.size(32.dp),
-                        )
-                        Text(
-                            text = "同时评论给原博",
-                            fontSize = 12.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        Icon(
+                            imageVector = Icons.Outlined.SentimentSatisfied,
+                            contentDescription = "微博表情",
+                            tint = if (state.showEmojiPanel) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            modifier = Modifier.size(20.dp),
                         )
                     }
-                } else {
-                    Spacer(modifier = Modifier.width(1.dp))
                 }
 
+                // Bottom-right: Cancel + Primary Send pill
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -1353,6 +1869,53 @@ private fun InlineComposerCard(
                             color = MaterialTheme.colorScheme.onPrimary,
                             modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
                         )
+                    }
+                }
+            }
+
+            AnimatedVisibility(
+                visible = state.showEmojiPanel,
+                enter = expandVertically(expandFrom = Alignment.Top) + fadeIn(),
+                exit = shrinkVertically(shrinkTowards = Alignment.Top) + fadeOut(),
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 8.dp),
+                ) {
+                    FlowRow(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        WEIBO_OFFICIAL_EMOJIS.forEach { item ->
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable(enabled = !state.isSubmitting) {
+                                        onInsertEmoji(item.code)
+                                    },
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                ) {
+                                    Text(text = item.glyph, fontSize = 14.sp)
+                                    Text(
+                                        text = item.shortLabel,
+                                        fontSize = 11.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -1430,13 +1993,20 @@ private fun DetailRepostRow(repost: WeiboRepostItem) {
 @Composable
 private fun FloorThreadSheetContent(
     state: FloorThreadState,
+    currentUid: String,
     inlineComposer: InlineComposerState?,
+    onDeleteClick: (WeiboCommentItem) -> Unit,
     onLongPressReply: (WeiboCommentItem) -> Unit,
     onLongPressRepost: (WeiboCommentItem) -> Unit,
     onLongPressCopy: (WeiboCommentItem) -> Unit,
     onLongPressLike: (WeiboCommentItem) -> Unit,
-    onComposerTextChange: (String) -> Unit,
+    onComposerTextFieldChange: (TextFieldValue) -> Unit,
     onComposerDualCommentChange: (Boolean) -> Unit,
+    onComposerImageSelected: (Uri?) -> Unit,
+    onComposerToggleEmoji: () -> Unit,
+    onComposerHideEmoji: () -> Unit,
+    onComposerInsertEmoji: (String) -> Unit,
+    onComposerRestoreDraft: () -> Unit,
     onComposerCancel: () -> Unit,
     onComposerSubmit: () -> Unit,
     onLoadMore: () -> Unit,
@@ -1488,21 +2058,29 @@ private fun FloorThreadSheetContent(
                     is InlineComposerTarget.RepostComment -> t.comment.id == state.rootComment.id
                     else -> false
                 }
+                val canDeleteRoot = currentUid.isNotBlank() && state.rootComment.authorId == currentUid
                 Surface(
                     color = MaterialTheme.colorScheme.surfaceContainerLow,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     DetailCommentRow(
                         comment = state.rootComment.copy(previewReplies = emptyList(), totalReplyCount = 0),
+                        canDelete = canDeleteRoot,
                         showPreviewThread = false,
                         inlineComposer = if (rootComposerExpanded) inlineComposer else null,
                         onOpenFloorThread = null,
+                        onDeleteClick = { onDeleteClick(state.rootComment) },
                         onLongPressReply = { onLongPressReply(state.rootComment) },
                         onLongPressRepost = { onLongPressRepost(state.rootComment) },
                         onLongPressCopy = { onLongPressCopy(state.rootComment) },
                         onLongPressLike = { onLongPressLike(state.rootComment) },
-                        onComposerTextChange = onComposerTextChange,
+                        onComposerTextFieldChange = onComposerTextFieldChange,
                         onComposerDualCommentChange = onComposerDualCommentChange,
+                        onComposerImageSelected = onComposerImageSelected,
+                        onComposerToggleEmoji = onComposerToggleEmoji,
+                        onComposerHideEmoji = onComposerHideEmoji,
+                        onComposerInsertEmoji = onComposerInsertEmoji,
+                        onComposerRestoreDraft = onComposerRestoreDraft,
                         onComposerCancel = onComposerCancel,
                         onComposerSubmit = onComposerSubmit,
                         onPreviewImageClick = {},
@@ -1539,17 +2117,25 @@ private fun FloorThreadSheetContent(
                             is InlineComposerTarget.RepostComment -> t.comment.id == child.id
                             else -> false
                         }
+                        val canDeleteChild = currentUid.isNotBlank() && child.authorId == currentUid
                         DetailCommentRow(
                             comment = child.copy(previewReplies = emptyList(), totalReplyCount = 0),
+                            canDelete = canDeleteChild,
                             showPreviewThread = false,
                             inlineComposer = if (childComposerExpanded) inlineComposer else null,
                             onOpenFloorThread = null,
+                            onDeleteClick = { onDeleteClick(child) },
                             onLongPressReply = { onLongPressReply(child) },
                             onLongPressRepost = { onLongPressRepost(child) },
                             onLongPressCopy = { onLongPressCopy(child) },
                             onLongPressLike = { onLongPressLike(child) },
-                            onComposerTextChange = onComposerTextChange,
+                            onComposerTextFieldChange = onComposerTextFieldChange,
                             onComposerDualCommentChange = onComposerDualCommentChange,
+                            onComposerImageSelected = onComposerImageSelected,
+                            onComposerToggleEmoji = onComposerToggleEmoji,
+                            onComposerHideEmoji = onComposerHideEmoji,
+                            onComposerInsertEmoji = onComposerInsertEmoji,
+                            onComposerRestoreDraft = onComposerRestoreDraft,
                             onComposerCancel = onComposerCancel,
                             onComposerSubmit = onComposerSubmit,
                             onPreviewImageClick = {},

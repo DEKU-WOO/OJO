@@ -1,5 +1,7 @@
 package com.ojo.app.ui.home
 
+import android.app.Activity
+import android.os.SystemClock
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
@@ -72,6 +74,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -94,6 +97,7 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
@@ -555,6 +559,25 @@ fun OjoHomeScreen(
         scope.launch {
             snackbarHostState.currentSnackbarData?.dismiss()
             snackbarHostState.showSnackbar(message)
+        }
+    }
+
+    val hostContext = LocalContext.current
+    var lastBackPressElapsed by remember { mutableLongStateOf(0L) }
+    val isHomeRootActive = detailStack.isEmpty() &&
+        !showSettings &&
+        activeInteractionsTab == null &&
+        !drawerState.isOpen &&
+        moreSheetPost == null &&
+        !showKeywordBlockDialog &&
+        startupUpdateRelease == null
+    BackHandler(enabled = isHomeRootActive) {
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastBackPressElapsed <= 2_000L) {
+            (hostContext as? Activity)?.finish()
+        } else {
+            lastBackPressElapsed = now
+            showHint("再按一次退出大眼仔")
         }
     }
 

@@ -19,13 +19,16 @@ data class VideoQualityVariant(
 )
 
 private val SINA_SIZE_SEGMENT_REGEX = Regex("""/(?:orj360|wap360|thumbnail|bmiddle)/""")
-private val VIDEO_URL_PATH_REGEX = Regex("""\.(?:mp4|mov|m3u8|webm|flv|avi)(?:[?#].*)?$""", RegexOption.IGNORE_CASE)
+private val VIDEO_URL_PATH_REGEX = Regex("""\.(?:mp4|mov|m3u8|webm|flv|avi)$""")
 
 fun isVideoMediaUrl(url: String): Boolean {
     val trimmed = url.trim()
     if (trimmed.isBlank()) return false
-    if (VIDEO_URL_PATH_REGEX.containsMatchIn(trimmed)) return true
-    return trimmed.contains("video.weibocdn.com", ignoreCase = true)
+    val cleanUrl = trimmed.substringBefore('?').substringBefore('#').lowercase()
+    if (VIDEO_URL_PATH_REGEX.containsMatchIn(cleanUrl)) return true
+    return cleanUrl.contains("livephoto.us.sinaimg.cn") ||
+        cleanUrl.contains("f.video.weibocdn.com") ||
+        cleanUrl.contains("video.weibocdn.com")
 }
 
 fun nonVideoImageUrl(url: String): String {
