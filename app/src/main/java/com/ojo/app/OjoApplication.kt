@@ -2,8 +2,9 @@ package com.ojo.app
 
 import android.app.Application
 import android.os.Build
-import coil.ImageLoader
-import coil.ImageLoaderFactory
+import coil3.ImageLoader
+import coil3.PlatformContext
+import coil3.SingletonImageLoader
 import com.ojo.app.data.cache.CachePreferencesRepository
 import com.ojo.app.data.cache.MediaDiskCacheLimit
 import com.ojo.app.data.cache.OjoCacheManager
@@ -26,7 +27,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
-class OjoApplication : Application(), ImageLoaderFactory {
+class OjoApplication : Application(), SingletonImageLoader.Factory {
     lateinit var themePreferences: ThemePreferencesRepository
         private set
 
@@ -116,6 +117,6 @@ class OjoApplication : Application(), ImageLoaderFactory {
         }
     }
 
-    override fun newImageLoader(): ImageLoader =
+    override fun newImageLoader(context: PlatformContext): ImageLoader =
         OjoCacheManager.buildImageLoader(this, MediaDiskCacheLimit.LIMIT_500M)
 }

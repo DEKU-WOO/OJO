@@ -31,12 +31,12 @@ val computedVersionName = "v${versionMajor}.${versionPhase}.${versionPatch}-r${r
 
 android {
     namespace = "com.ojo.app"
-    compileSdk = 35
+    compileSdk = 36
 
     defaultConfig {
         applicationId = "com.ojo.app"
         minSdk = 26
-        targetSdk = 35
+        targetSdk = 36
         versionCode = runNumber
         versionName = computedVersionName
 
@@ -128,6 +128,7 @@ dependencies {
 
     implementation(libs.coil.compose)
     implementation(libs.coil.gif)
+    implementation(libs.coil.network.okhttp)
 
     implementation(libs.androidx.media3.exoplayer)
     implementation(libs.androidx.media3.exoplayer.hls)

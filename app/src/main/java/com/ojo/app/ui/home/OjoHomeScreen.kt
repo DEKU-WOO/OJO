@@ -99,7 +99,7 @@ import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import coil.compose.AsyncImage
+import coil3.compose.AsyncImage
 import com.ojo.app.data.cache.AutoCleanDays
 import com.ojo.app.data.cache.CacheConfig
 import com.ojo.app.data.cache.MediaDiskCacheLimit

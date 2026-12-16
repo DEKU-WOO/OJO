@@ -1,16 +1,19 @@
 package com.ojo.app.data.cache
 
 import android.content.Context
-import coil.Coil
-import coil.EventListener
-import coil.ImageLoader
-import coil.annotation.ExperimentalCoilApi
-import coil.decode.DataSource
-import coil.disk.DiskCache
-import coil.memory.MemoryCache
-import coil.request.ErrorResult
-import coil.request.ImageRequest
-import coil.request.SuccessResult
+import coil3.EventListener
+import coil3.ImageLoader
+import coil3.SingletonImageLoader
+import coil3.annotation.ExperimentalCoilApi
+import coil3.decode.DataSource
+import coil3.disk.DiskCache
+import coil3.disk.directory
+import coil3.memory.MemoryCache
+import coil3.network.okhttp.OkHttpNetworkFetcherFactory
+import coil3.request.ErrorResult
+import coil3.request.ImageRequest
+import coil3.request.SuccessResult
+import coil3.request.crossfade
 import com.ojo.app.data.db.OjoDatabase
 import com.ojo.app.data.network.WeiboHttpClient
 import com.ojo.app.diagnostics.OjoAppLogger
@@ -75,7 +78,7 @@ object OjoCacheManager {
     private val networkSuccessCount = AtomicLong(0L)
     private val networkFailureCount = AtomicLong(0L)
 
-    private val metricsEventListener = object : EventListener {
+    private val metricsEventListener = object : EventListener() {
         override fun onSuccess(request: ImageRequest, result: SuccessResult) {
             when (result.dataSource) {
                 DataSource.MEMORY_CACHE, DataSource.MEMORY -> memoryHitCount.incrementAndGet()
@@ -105,10 +108,12 @@ object OjoCacheManager {
             }
             .build()
         return ImageLoader.Builder(appContext)
-            .okHttpClient(imageHttpClient)
+            .components {
+                add(OkHttpNetworkFetcherFactory(callFactory = { imageHttpClient }))
+            }
             .memoryCache {
-                MemoryCache.Builder(appContext)
-                    .maxSizePercent(0.20)
+                MemoryCache.Builder()
+                    .maxSizePercent(appContext, 0.20)
                     .build()
             }
             .diskCache {
@@ -123,7 +128,7 @@ object OjoCacheManager {
     }
 
     fun applyDiskCacheLimit(context: Context, diskLimit: MediaDiskCacheLimit) {
-        Coil.setImageLoader(buildImageLoader(context, diskLimit))
+        SingletonImageLoader.setUnsafe(buildImageLoader(context, diskLimit))
     }
 
     suspend fun scanStats(
@@ -156,7 +161,7 @@ object OjoCacheManager {
         }
 
         val memUsedBytes = runCatching {
-            Coil.imageLoader(appContext).memoryCache?.size?.toLong() ?: 0L
+            SingletonImageLoader.get(appContext).memoryCache?.size ?: 0L
         }.getOrDefault(0L)
 
         val totalUsed = dbBytes + imageBytes + videoBytes + tempBytes
@@ -186,7 +191,7 @@ object OjoCacheManager {
     suspend fun clearMediaCache(context: Context) = withContext(Dispatchers.IO) {
         val appContext = context.applicationContext
         runCatching {
-            val loader = Coil.imageLoader(appContext)
+            val loader = SingletonImageLoader.get(appContext)
             loader.memoryCache?.clear()
             loader.diskCache?.clear()
         }
