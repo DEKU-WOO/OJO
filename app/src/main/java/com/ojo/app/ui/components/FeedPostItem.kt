@@ -148,11 +148,12 @@ fun FeedPostItem(
             .clickable(onClick = onPostClick)
             .padding(vertical = 16.dp),
     ) {
+        // Header row: 40.dp avatar vertically centered with two-line author/time block, 10.dp horizontal gap
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 20.dp),
-            verticalAlignment = Alignment.Top,
+            verticalAlignment = Alignment.CenterVertically,
         ) {
             // Avatar (40.dp) loaded via Coil with initial fallback
             Box(
@@ -179,7 +180,7 @@ fun FeedPostItem(
                 }
             }
 
-            Spacer(modifier = Modifier.width(14.dp))
+            Spacer(modifier = Modifier.width(10.dp))
 
             Column(modifier = Modifier.weight(1f)) {
                 // Author line (15.sp SemiBold) + 14.dp mooncake verified badge, with Dango AI icon bottom-aligned to author line
@@ -214,7 +215,7 @@ fun FeedPostItem(
                     OjoDangoAiIcon(
                         onClick = { onActionClick("AI 助手功能将在后续版本正式上线") },
                         iconSize = 19.dp,
-                        touchTargetSize = 26.dp,
+                        touchTargetSize = 22.dp,
                         modifier = Modifier.align(Alignment.Bottom),
                     )
                 }
@@ -229,9 +230,19 @@ fun FeedPostItem(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+            }
+        }
 
+        // Body, long-text toggle, repost block & inline video aligned to content left edge (70.dp = 20 + 40 + 10)
+        // Preserve generous 10.dp vertical spacing between header block and body text
+        if (displayBody.isNotBlank() || post.isLongText || retweeted != null || videoItem != null) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 70.dp, end = 20.dp),
+            ) {
                 if (displayBody.isNotBlank()) {
-                    Spacer(modifier = Modifier.height(8.dp))
+                    Spacer(modifier = Modifier.height(10.dp))
                     Text(
                         text = annotatedBody,
                         style = MaterialTheme.typography.bodyLarge,
@@ -283,16 +294,16 @@ fun FeedPostItem(
             }
         }
 
-        // Full-bleed horizontal media gallery aligned to content left edge (74.dp)
+        // Full-bleed horizontal media gallery aligned to content left edge (70.dp)
         // 3-tier aspect ratio (4:3 / 1:1 / 3:4) + fixed 186.dp height + 82% max content width cap
         if (imageItems.isNotEmpty()) {
             Spacer(modifier = Modifier.height(10.dp))
             BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-                val maxContentWidth = (maxWidth - 74.dp - 20.dp).coerceAtLeast(160.dp)
+                val maxContentWidth = (maxWidth - 70.dp - 20.dp).coerceAtLeast(160.dp)
                 val maxCardWidth = (maxContentWidth * 0.82f).coerceAtLeast(120.dp)
                 LazyRow(
                     modifier = Modifier.fillMaxWidth(),
-                    contentPadding = PaddingValues(start = 74.dp, end = 20.dp),
+                    contentPadding = PaddingValues(start = 70.dp, end = 20.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     itemsIndexed(
@@ -313,11 +324,11 @@ fun FeedPostItem(
 
         Spacer(modifier = Modifier.height(12.dp))
 
-        // Equal 5-slot bottom action bar aligned with content left edge (74.dp) to right edge
+        // Equal 5-slot bottom action bar aligned with content left edge (70.dp) to right edge
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 68.dp, end = 12.dp),
+                .padding(start = 64.dp, end = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
