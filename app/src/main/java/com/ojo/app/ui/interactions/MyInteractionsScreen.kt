@@ -313,20 +313,21 @@ private fun MyCommentsTab(
     }
 
     val pullState = rememberPullToRefreshState()
+    val showTopPullIndicator = isRefreshing && comments.isNotEmpty()
     PullToRefreshBox(
         state = pullState,
-        isRefreshing = isRefreshing,
+        isRefreshing = showTopPullIndicator,
         onRefresh = { loadPage(1, reset = true) },
         modifier = Modifier.fillMaxSize(),
         indicator = {
-            if (isRefreshing || pullState.distanceFraction > 0.04f) {
+            if (showTopPullIndicator || (comments.isNotEmpty() && pullState.distanceFraction > 0.04f)) {
                 Box(
                     modifier = Modifier
                         .align(Alignment.TopCenter)
                         .padding(top = 14.dp),
                 ) {
                     OjoDangoWaveLoadingIndicator(
-                        progress = if (isRefreshing) null else pullState.distanceFraction.coerceIn(0f, 1f),
+                        progress = if (showTopPullIndicator) null else pullState.distanceFraction.coerceIn(0f, 1f),
                     )
                 }
             }
@@ -662,20 +663,21 @@ private fun MyArchivePostsTab(
     }
 
     val pullState = rememberPullToRefreshState()
+    val showTopPullIndicator = isRefreshing && posts.isNotEmpty()
     PullToRefreshBox(
         state = pullState,
-        isRefreshing = isRefreshing,
+        isRefreshing = showTopPullIndicator,
         onRefresh = { loadPage(1, reset = true) },
         modifier = Modifier.fillMaxSize(),
         indicator = {
-            if (isRefreshing || pullState.distanceFraction > 0.04f) {
+            if (showTopPullIndicator || (posts.isNotEmpty() && pullState.distanceFraction > 0.04f)) {
                 Box(
                     modifier = Modifier
                         .align(Alignment.TopCenter)
                         .padding(top = 14.dp),
                 ) {
                     OjoDangoWaveLoadingIndicator(
-                        progress = if (isRefreshing) null else pullState.distanceFraction.coerceIn(0f, 1f),
+                        progress = if (showTopPullIndicator) null else pullState.distanceFraction.coerceIn(0f, 1f),
                     )
                 }
             }

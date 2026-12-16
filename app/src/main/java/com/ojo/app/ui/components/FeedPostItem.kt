@@ -110,17 +110,6 @@ fun FeedPostItem(
     val haptic = LocalHapticFeedback.current
     var isLongTextExpanded by remember(post.id) { mutableStateOf(false) }
 
-    val displayBody = remember(post.textPlain, post.longText, post.isLongText, isLongTextExpanded) {
-        if (isLongTextExpanded && !post.longText.isNullOrBlank()) {
-            post.longText
-        } else {
-            WeiboFeedParser.stripTrailingFullTextSuffix(post.textPlain, post.isLongText)
-        }
-    }
-    val annotatedBody = remember(displayBody, accentColor) {
-        highlightWeiboText(displayBody, accentColor)
-    }
-
     val mediaItems = remember(post.mediaJson) {
         runCatching { FeedJson.decodeFromString<List<PostMediaItem>>(post.mediaJson) }
             .getOrDefault(emptyList())
@@ -130,6 +119,18 @@ fun FeedPostItem(
     }
     val videoItem = remember(mediaItems) {
         mediaItems.firstOrNull { it.type == MediaType.VIDEO }
+    }
+
+    val displayBody = remember(post.textPlain, post.longText, post.isLongText, isLongTextExpanded, videoItem != null) {
+        val base = if (isLongTextExpanded && !post.longText.isNullOrBlank()) {
+            post.longText
+        } else {
+            WeiboFeedParser.stripTrailingFullTextSuffix(post.textPlain, post.isLongText)
+        }
+        if (videoItem != null) WeiboFeedParser.stripTrailingVideoLinkSuffix(base) else base
+    }
+    val annotatedBody = remember(displayBody, accentColor) {
+        highlightWeiboText(displayBody, accentColor)
     }
     val retweeted = remember(post.retweetedJson) {
         post.retweetedJson?.takeIf { it.isNotBlank() }?.let { raw ->
@@ -469,24 +470,26 @@ private fun RepostBlock(
     var isLoadingLongText by remember(repost.id) { mutableStateOf(false) }
     var fetchedLongText by remember(repost.id) { mutableStateOf(repost.longText) }
 
-    val cleanedShort = remember(repost.textPlain, repost.isLongText) {
-        WeiboFeedParser.stripTrailingFullTextSuffix(repost.textPlain, repost.isLongText)
-    }
-    val effectiveBody = remember(cleanedShort, fetchedLongText, isExpanded) {
-        if (isExpanded && !fetchedLongText.isNullOrBlank()) {
-            fetchedLongText.orEmpty()
-        } else {
-            cleanedShort
-        }
-    }
-    val annotatedBody = remember(effectiveBody, accentColor) {
-        highlightWeiboText(effectiveBody, accentColor)
-    }
     val repostImages = remember(repost.media) {
         repost.media.filter { it.type != MediaType.VIDEO }
     }
     val repostVideo = remember(repost.media) {
         repost.media.firstOrNull { it.type == MediaType.VIDEO }
+    }
+    val cleanedShort = remember(repost.textPlain, repost.isLongText, repostVideo != null) {
+        val base = WeiboFeedParser.stripTrailingFullTextSuffix(repost.textPlain, repost.isLongText)
+        if (repostVideo != null) WeiboFeedParser.stripTrailingVideoLinkSuffix(base) else base
+    }
+    val effectiveBody = remember(cleanedShort, fetchedLongText, isExpanded, repostVideo != null) {
+        val raw = if (isExpanded && !fetchedLongText.isNullOrBlank()) {
+            fetchedLongText.orEmpty()
+        } else {
+            cleanedShort
+        }
+        if (repostVideo != null) WeiboFeedParser.stripTrailingVideoLinkSuffix(raw) else raw
+    }
+    val annotatedBody = remember(effectiveBody, accentColor) {
+        highlightWeiboText(effectiveBody, accentColor)
     }
     val context = LocalContext.current
 

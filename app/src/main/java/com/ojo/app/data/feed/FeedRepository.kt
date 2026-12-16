@@ -239,6 +239,7 @@ class FeedRepository(
      */
     suspend fun fetchMyComments(page: Int): Result<List<MyCommentItem>> = withContext(Dispatchers.IO) {
         runCatching {
+            var resolved: List<MyCommentItem> = emptyList()
             var lastError: Throwable? = null
             var hadValidEmptyOrEnd = false
 
@@ -256,10 +257,9 @@ class FeedRepository(
                 val ok = ((root as? JsonObject)?.get("ok") as? JsonPrimitive)?.intOrNull
                 val parsed = withContext(Dispatchers.Default) { WeiboFeedParser.parseMyCommentsPage(root) }
                 if (parsed.isNotEmpty()) {
+                    resolved = parsed
                     OjoAppLogger.i("Interactions", "我的评论拉取成功 (m.weibo.cn/message/myCmt, page=$page, count=${parsed.size})")
-                    return@runCatching parsed
-                }
-                if (ok == 1 || isExplicitFalseData(root)) {
+                } else if (ok == 1 || isExplicitFalseData(root)) {
                     hadValidEmptyOrEnd = true
                     OjoAppLogger.i("Interactions", "我的评论主通道无更多数据 (m.weibo.cn/message/myCmt, page=$page, ok=$ok)")
                 }
@@ -269,30 +269,31 @@ class FeedRepository(
             }
 
             // Channel 2: Desktop AJAX message center myCmt
-            runCatching {
-                val root = httpClient.getDesktopJson(
-                    pathOrUrl = "https://weibo.com/ajax/message/myCmt?page=$page",
-                    referer = WeiboHttpClient.DESKTOP_ORIGIN_REFERER,
-                )
-                val ok = ((root as? JsonObject)?.get("ok") as? JsonPrimitive)?.intOrNull
-                val parsed = withContext(Dispatchers.Default) { WeiboFeedParser.parseMyCommentsPage(root) }
-                if (parsed.isNotEmpty()) {
-                    OjoAppLogger.i("Interactions", "我的评论拉取成功 (weibo.com/ajax/message/myCmt, page=$page, count=${parsed.size})")
-                    return@runCatching parsed
+            if (resolved.isEmpty()) {
+                runCatching {
+                    val root = httpClient.getDesktopJson(
+                        pathOrUrl = "https://weibo.com/ajax/message/myCmt?page=$page",
+                        referer = WeiboHttpClient.DESKTOP_ORIGIN_REFERER,
+                    )
+                    val ok = ((root as? JsonObject)?.get("ok") as? JsonPrimitive)?.intOrNull
+                    val parsed = withContext(Dispatchers.Default) { WeiboFeedParser.parseMyCommentsPage(root) }
+                    if (parsed.isNotEmpty()) {
+                        resolved = parsed
+                        OjoAppLogger.i("Interactions", "我的评论拉取成功 (weibo.com/ajax/message/myCmt, page=$page, count=${parsed.size})")
+                    } else if (ok == 1 || isExplicitFalseData(root)) {
+                        hadValidEmptyOrEnd = true
+                        OjoAppLogger.i("Interactions", "我的评论备用通道无更多数据 (weibo.com/ajax/message/myCmt, page=$page, ok=$ok)")
+                    }
+                }.onFailure { t ->
+                    lastError = t
+                    OjoAppLogger.d("Interactions", "我的评论备用通道失败 (weibo.com/ajax/message/myCmt): ${t.message}")
                 }
-                if (ok == 1 || isExplicitFalseData(root)) {
-                    hadValidEmptyOrEnd = true
-                    OjoAppLogger.i("Interactions", "我的评论备用通道无更多数据 (weibo.com/ajax/message/myCmt, page=$page, ok=$ok)")
-                }
-            }.onFailure { t ->
-                lastError = t
-                OjoAppLogger.d("Interactions", "我的评论备用通道失败 (weibo.com/ajax/message/myCmt): ${t.message}")
             }
 
-            if (hadValidEmptyOrEnd || page > 1) {
-                emptyList()
-            } else {
-                throw lastError ?: IllegalStateException("暂无评论数据")
+            when {
+                resolved.isNotEmpty() -> resolved
+                hadValidEmptyOrEnd || page > 1 -> emptyList()
+                else -> throw lastError ?: IllegalStateException("暂无评论数据")
             }
         }
     }

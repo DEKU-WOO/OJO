@@ -696,20 +696,23 @@ object WeiboFeedParser {
             (verifiedType >= 0 && verifiedType != 220)
         val authorVerifiedReason = user.str("verified_reason", "verifiedReason")
 
+        val mediaList = parseMediaList(raw)
+        val hasVideo = mediaList.any { it.type == MediaType.VIDEO }
+
         val textHtml = raw.str("text").ifBlank { raw.str("text_raw") }
         val rawPlain = raw.str("text_raw")
         val explicitLongText = raw.boolValue("isLongText", "is_long_text") == true
-        val (textPlain, isLongText) = cleanWeiboBody(
+        val (cleanedBody, isLongText) = cleanWeiboBody(
             rawHtml = textHtml,
             rawText = rawPlain,
             explicitLongText = explicitLongText,
         )
+        val textPlain = if (hasVideo) stripTrailingVideoLinkSuffix(cleanedBody) else cleanedBody
 
         val createdAtRaw = raw.str("created_at", "createdAt")
         val createdAtMillis = parseCreatedAtMillis(createdAtRaw)
         val source = htmlToPlainText(raw.str("source"))
 
-        val mediaList = parseMediaList(raw)
         val retweetedPayload = (raw["retweeted_status"] as? JsonObject)?.let(::parseRetweeted)
 
         val bid = raw.str("bid", "mblogid")
@@ -754,14 +757,17 @@ object WeiboFeedParser {
         val mid = raw.str("mid", "bid", "mblogid").ifBlank { id }
         val user = raw["user"] as? JsonObject
         val authorName = user?.str("screen_name", "name")?.trim().orEmpty().ifBlank { "原微博作者" }
+        val rtMedia = parseMediaList(raw)
+        val rtHasVideo = rtMedia.any { it.type == MediaType.VIDEO }
         val textHtml = raw.str("text").ifBlank { raw.str("text_raw") }
         val rawPlain = raw.str("text_raw")
         val explicitLongText = raw.boolValue("isLongText", "is_long_text") == true
-        val (cleanedPlain, isLongText) = cleanWeiboBody(
+        val (rawCleanedPlain, isLongText) = cleanWeiboBody(
             rawHtml = textHtml,
             rawText = rawPlain,
             explicitLongText = explicitLongText,
         )
+        val cleanedPlain = if (rtHasVideo) stripTrailingVideoLinkSuffix(rawCleanedPlain) else rawCleanedPlain
         val verifiedType = user?.intValue("verified_type") ?: -1
         val authorVerified = (user?.boolValue("verified") == true) ||
             (verifiedType >= 0 && verifiedType != 220)
@@ -787,7 +793,7 @@ object WeiboFeedParser {
             textPlain = cleanedPlain.ifBlank { "原微博已不可见" },
             isLongText = isLongText,
             longText = null,
-            media = parseMediaList(raw),
+            media = rtMedia,
             linkCard = parseExternalLinkCard(raw),
             repostsCount = raw.intValue("reposts_count") ?: 0,
             commentsCount = raw.intValue("comments_count") ?: 0,
@@ -969,6 +975,12 @@ object WeiboFeedParser {
     private val fullTextAnchorRegex = Regex("(?i)<a[^>]*>\\s*(?:展开)?全文\\s*</a>")
     private val trailingFullTextRegex = Regex("(?:[\\s\\u200B]*(?:\\.{2,}|…+)[\\s\\u200B]*)*(?:展开)?全文[\\s\\u200B]*$")
     private val trailingMultiEllipsisRegex = Regex("(?:[\\s\\u200B]*(?:\\.{3,}|…+))+[\\s\\u200B]*$")
+    private val trailingVideoLinkRegex = Regex("[\\s\\u200B]*(?:[^\\s]+的(?:微博|秒拍)视频|微博视频)[\\s\\u200B]*$")
+
+    fun stripTrailingVideoLinkSuffix(text: String): String {
+        if (text.isBlank()) return ""
+        return trailingVideoLinkRegex.replace(text, "").trimEnd()
+    }
 
     /**
      * Strips Weibo's trailing `<a href="...">全文</a>` / `...全文` suffix and collapses stacked
