@@ -166,35 +166,52 @@ class WeiboHttpClient(
         referer: String = DESKTOP_ORIGIN_REFERER,
         overrideCookies: String? = null,
         allowCaptchaRetry: Boolean = true,
-    ): JsonElement = executeWithRiskRetry(
-        domain = WeiboDomain.DESKTOP,
-        url = resolveDesktopUrl(pathOrUrl),
-        allowCaptchaRetry = allowCaptchaRetry,
-    ) {
-        val session = sessionStorage.getSessionSnapshot()
-        val rawCookies = overrideCookies
-            ?: session?.desktopCookies?.takeIf { it.isNotBlank() }
-            ?: session?.mobileCookies.orEmpty()
-        val cookies = SessionStorage.normalizeCookieHeader(rawCookies)
-        val xsrf = SessionStorage.extractCookieValue(cookies, "XSRF-TOKEN").orEmpty()
-
-        Request.Builder()
-            .url(resolveDesktopUrl(pathOrUrl))
-            .get()
-            .header("User-Agent", DESKTOP_USER_AGENT)
-            .header("Accept", ACCEPT_JSON)
-            .header("Accept-Language", ACCEPT_LANGUAGE)
-            .header("Referer", referer)
-            .header("X-Requested-With", X_REQUESTED_WITH)
-            .apply {
-                if (cookies.isNotBlank()) {
-                    header("Cookie", cookies)
-                }
-                if (xsrf.isNotBlank()) {
-                    header("X-XSRF-TOKEN", xsrf)
-                }
+    ): JsonElement {
+        val prewarmedXsrf = if (overrideCookies.isNullOrBlank()) {
+            ensureDesktopXsrfToken(forceRefresh = false)
+        } else {
+            SessionStorage.extractCookieValue(overrideCookies, "XSRF-TOKEN").orEmpty()
+        }
+        return executeWithRiskRetry(
+            domain = WeiboDomain.DESKTOP,
+            url = resolveDesktopUrl(pathOrUrl),
+            allowCaptchaRetry = allowCaptchaRetry,
+        ) {
+            val session = sessionStorage.getSessionSnapshot()
+            val rawCookies = overrideCookies
+                ?: session?.desktopCookies?.takeIf { it.isNotBlank() }
+                ?: session?.mobileCookies.orEmpty()
+            val normalized = SessionStorage.normalizeCookieHeader(rawCookies)
+            val xsrf = prewarmedXsrf.ifBlank {
+                SessionStorage.extractCookieValue(normalized, "XSRF-TOKEN").orEmpty()
             }
-            .build()
+            val cookies = if (
+                xsrf.isNotBlank() &&
+                SessionStorage.extractCookieValue(normalized, "XSRF-TOKEN") == null
+            ) {
+                SessionStorage.mergeCookieHeaders(normalized, "XSRF-TOKEN=$xsrf")
+            } else {
+                normalized
+            }
+
+            Request.Builder()
+                .url(resolveDesktopUrl(pathOrUrl))
+                .get()
+                .header("User-Agent", DESKTOP_USER_AGENT)
+                .header("Accept", ACCEPT_JSON)
+                .header("Accept-Language", ACCEPT_LANGUAGE)
+                .header("Referer", referer)
+                .header("X-Requested-With", X_REQUESTED_WITH)
+                .apply {
+                    if (cookies.isNotBlank()) {
+                        header("Cookie", cookies)
+                    }
+                    if (xsrf.isNotBlank()) {
+                        header("X-XSRF-TOKEN", xsrf)
+                    }
+                }
+                .build()
+        }
     }
 
     suspend fun postDesktopJson(
@@ -305,6 +322,28 @@ class WeiboHttpClient(
         SessionStorage.extractCookieValue(refreshed, "XSRF-TOKEN")
             ?: SessionStorage.extractCookieValue(existingCookies, "XSRF-TOKEN")
             ?: current?.xsrfToken.orEmpty()
+    }
+
+    /**
+     * Resolves the currently logged-in user's UID from local session cache,
+     * falling back to `GET /api/config` and persisting it back into [SessionStorage] if absent.
+     */
+    suspend fun resolveCurrentUid(): String {
+        val current = sessionStorage.getSessionSnapshot()
+        val cachedUid = current?.userProfile?.uid?.trim().orEmpty()
+        if (cachedUid.isNotBlank()) return cachedUid
+
+        val configRoot = getMobileJson("/api/config")
+        val data = (configRoot as? JsonObject)?.get("data") as? JsonObject
+        val userObj = data?.get("user") as? JsonObject
+        val resolvedUid = data?.strField("uid").orEmpty().ifBlank {
+            userObj?.strField("idstr", "id").orEmpty()
+        }
+        if (resolvedUid.isNotBlank() && current != null) {
+            sessionStorage.updateUserProfile(current.userProfile.copy(uid = resolvedUid))
+            OjoAppLogger.i("Session", "通过 /api/config 补全并缓存当前账号 uid=$resolvedUid")
+        }
+        return resolvedUid
     }
 
     /**

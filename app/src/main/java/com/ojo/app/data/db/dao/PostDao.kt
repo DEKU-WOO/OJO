@@ -104,6 +104,16 @@ interface PostDao {
     @Query("SELECT COUNT(*) FROM posts WHERE isGapMarker = 0")
     suspend fun countAllRealPosts(): Int
 
+    @Query(
+        """
+        SELECT * FROM posts
+        WHERE isGapMarker = 0 AND liked = 1
+        GROUP BY id
+        ORDER BY insertedAtMillis DESC, createdAtMillis DESC
+        """,
+    )
+    suspend fun getLocallyLikedPosts(): List<PostEntity>
+
     @Query("SELECT MIN(createdAtMillis) FROM posts WHERE isGapMarker = 0 AND createdAtMillis > 0")
     suspend fun getOldestTimestampMillis(): Long?
 

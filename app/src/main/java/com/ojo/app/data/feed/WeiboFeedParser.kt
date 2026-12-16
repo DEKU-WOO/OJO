@@ -337,27 +337,66 @@ object WeiboFeedParser {
     }
 
     /**
-     * Parses "My Comments" from either `m.weibo.cn/api/comments/byme` or `weibo.com/ajax/statuses/commentByMe`.
+     * Parses "My Comments" from desktop `weibo.com/ajax/statuses/commentByMe`,
+     * mobile container `230443_-_comment_-_byme` (`cards[].card_group`), or mobile `api/comments/byme`.
      */
     fun parseMyCommentsPage(root: JsonElement): List<MyCommentItem> {
         val rootObj = root as? JsonObject ?: return emptyList()
         val dataEl = rootObj["data"]
-        val commentsArray = when (dataEl) {
-            is JsonArray -> dataEl
-            is JsonObject -> (dataEl["data"] as? JsonArray)
-                ?: (dataEl["comments"] as? JsonArray)
-                ?: (dataEl["list"] as? JsonArray)
-            else -> null
-        } ?: (rootObj["comments"] as? JsonArray) ?: return emptyList()
+        val candidateObjects = mutableListOf<JsonObject>()
+
+        fun collectDirectArray(arr: JsonArray?) {
+            arr?.forEach { el ->
+                val obj = el as? JsonObject ?: return@forEach
+                val nestedComment = obj["comment"] as? JsonObject
+                if (nestedComment != null) {
+                    candidateObjects += nestedComment
+                } else {
+                    candidateObjects += obj
+                }
+            }
+        }
+
+        fun collectCardsArray(arr: JsonArray?) {
+            arr?.forEach { el ->
+                val card = el as? JsonObject ?: return@forEach
+                (card["comment"] as? JsonObject)?.let(candidateObjects::add)
+                val cardGroup = card["card_group"] as? JsonArray
+                if (cardGroup != null) {
+                    collectCardsArray(cardGroup)
+                } else if (card["status"] is JsonObject || card["text"] != null) {
+                    candidateObjects += card
+                }
+            }
+        }
+
+        when (dataEl) {
+            is JsonArray -> collectDirectArray(dataEl)
+            is JsonObject -> {
+                collectDirectArray(dataEl["list"] as? JsonArray)
+                collectDirectArray(dataEl["comments"] as? JsonArray)
+                collectDirectArray(dataEl["data"] as? JsonArray)
+                if (candidateObjects.isEmpty()) {
+                    collectCardsArray(dataEl["cards"] as? JsonArray)
+                }
+            }
+
+            else -> Unit
+        }
+
+        if (candidateObjects.isEmpty()) {
+            collectDirectArray(rootObj["list"] as? JsonArray)
+            collectDirectArray(rootObj["comments"] as? JsonArray)
+            collectCardsArray(rootObj["cards"] as? JsonArray)
+        }
 
         val result = mutableListOf<MyCommentItem>()
-        commentsArray.forEach { el ->
-            val obj = el as? JsonObject ?: return@forEach
-            val id = obj.str("idstr", "id", "cid")
-            if (id.isBlank()) return@forEach
-
+        candidateObjects.forEach { obj ->
+            val id = obj.str("idstr", "id", "cid", "mid")
             val rawHtml = obj.str("text").ifBlank { obj.str("text_raw") }
             val rawPlain = obj.str("text_raw").takeIf { it.isNotBlank() } ?: htmlToPlainText(rawHtml)
+            if (id.isBlank() || (rawPlain.isBlank() && obj["status"] !is JsonObject)) return@forEach
+
             val createdAtRaw = obj.str("created_at", "createdAt")
             val createdAtMillis = parseCreatedAtMillis(createdAtRaw)
 
@@ -370,9 +409,10 @@ object WeiboFeedParser {
             val replyComment = obj["reply_comment"] as? JsonObject
             val replyUser = (replyComment?.get("user") as? JsonObject)?.str("screen_name", "name").orEmpty()
 
-            val status = obj["status"] as? JsonObject
+            val status = (obj["status"] as? JsonObject) ?: (obj["mblog"] as? JsonObject)
             val statusId = status?.str("idstr", "id", "mid").orEmpty()
-            val statusMid = status?.str("mid", "bid", "mblogid").orEmpty().ifBlank { statusId }
+            val statusBid = status?.str("mblogid", "bid").orEmpty()
+            val statusMid = status?.str("mid", "mblogid", "bid").orEmpty().ifBlank { statusId }
             val statusUser = status?.get("user") as? JsonObject
             val statusAuthorName = statusUser?.str("screen_name", "name").orEmpty().ifBlank { "原微博作者" }
             val statusHtml = status?.str("text").orEmpty()
@@ -381,9 +421,10 @@ object WeiboFeedParser {
             val statusSummary = stripTrailingFullTextSuffix(statusPlain, false).ifBlank { "查看原微博" }
 
             val firstPicUrl = status?.let { extractFirstThumbnailUrl(it) }.orEmpty()
+            val detailKey = statusBid.ifBlank { statusMid.ifBlank { statusId } }
             val statusWebUrl = status?.str("scheme", "url")
                 ?.takeIf { it.startsWith("http") }
-                ?: if (statusId.isNotBlank()) "https://m.weibo.cn/detail/$statusMid" else ""
+                ?: if (detailKey.isNotBlank()) "https://m.weibo.cn/detail/$detailKey" else ""
 
             result += MyCommentItem(
                 id = id,
@@ -405,7 +446,8 @@ object WeiboFeedParser {
     }
 
     /**
-     * Parses flat post lists returned by "My Likes" and "My Favorites" endpoints (mobile & desktop).
+     * Parses flat or container-card post lists returned by "My Likes" and "My Favorites" endpoints
+     * (supports `data.list`, `data.statuses`, `data.data`, `data.favorites`, and `cards[].card_group[].mblog`).
      */
     fun parseArchivePostsPage(
         root: JsonElement,
@@ -415,24 +457,9 @@ object WeiboFeedParser {
     ): List<PostEntity> {
         val rootObj = root as? JsonObject ?: return emptyList()
         val dataEl = rootObj["data"]
-        val rawArray = when (dataEl) {
-            is JsonArray -> dataEl
-            is JsonObject -> (dataEl["list"] as? JsonArray)
-                ?: (dataEl["statuses"] as? JsonArray)
-                ?: (dataEl["data"] as? JsonArray)
-                ?: (dataEl["favorites"] as? JsonArray)
-                ?: (dataEl["cards"] as? JsonArray)
-            else -> null
-        } ?: (rootObj["statuses"] as? JsonArray)
-            ?: (rootObj["favorites"] as? JsonArray)
-            ?: return emptyList()
-
         val posts = mutableListOf<PostEntity>()
-        rawArray.forEach { el ->
-            val obj = el as? JsonObject ?: return@forEach
-            val targetObj = (obj["status"] as? JsonObject)
-                ?: (obj["mblog"] as? JsonObject)
-                ?: obj
+
+        fun ingestPostObject(targetObj: JsonObject) {
             parsePost(targetObj, groupId)?.let { parsed ->
                 posts += parsed.copy(
                     liked = if (markLiked) true else parsed.liked,
@@ -440,6 +467,42 @@ object WeiboFeedParser {
                 )
             }
         }
+
+        fun ingestArray(arr: JsonArray?) {
+            arr?.forEach { el ->
+                val obj = el as? JsonObject ?: return@forEach
+                val cardGroup = obj["card_group"] as? JsonArray
+                if (cardGroup != null) {
+                    ingestArray(cardGroup)
+                    return@forEach
+                }
+                val targetObj = (obj["mblog"] as? JsonObject)
+                    ?: (obj["status"] as? JsonObject)
+                    ?: obj
+                ingestPostObject(targetObj)
+            }
+        }
+
+        when (dataEl) {
+            is JsonArray -> ingestArray(dataEl)
+            is JsonObject -> {
+                ingestArray(dataEl["list"] as? JsonArray)
+                if (posts.isEmpty()) ingestArray(dataEl["statuses"] as? JsonArray)
+                if (posts.isEmpty()) ingestArray(dataEl["data"] as? JsonArray)
+                if (posts.isEmpty()) ingestArray(dataEl["favorites"] as? JsonArray)
+                if (posts.isEmpty()) ingestArray(dataEl["cards"] as? JsonArray)
+            }
+
+            else -> Unit
+        }
+
+        if (posts.isEmpty()) {
+            ingestArray(rootObj["list"] as? JsonArray)
+            if (posts.isEmpty()) ingestArray(rootObj["statuses"] as? JsonArray)
+            if (posts.isEmpty()) ingestArray(rootObj["favorites"] as? JsonArray)
+            if (posts.isEmpty()) ingestArray(rootObj["cards"] as? JsonArray)
+        }
+
         return posts.distinctBy { it.id }
     }
 

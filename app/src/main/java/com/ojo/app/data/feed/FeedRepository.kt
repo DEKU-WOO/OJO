@@ -230,25 +230,66 @@ class FeedRepository(
     }
 
     /**
-     * Fetches "My Comments" page via mobile `comments/byme` with desktop `commentByMe` fallback.
+     * Fetches "My Comments" with 3-channel fallback:
+     * 1. Desktop `https://weibo.com/ajax/statuses/commentByMe?page=$page`
+     * 2. Mobile container `https://m.weibo.cn/api/container/getIndex?containerid=230443_-_comment_-_byme&page=$page`
+     * 3. Mobile legacy `https://m.weibo.cn/api/comments/byme?page=$page`
      */
     suspend fun fetchMyComments(page: Int): Result<List<MyCommentItem>> = withContext(Dispatchers.IO) {
         runCatching {
-            val mobileAttempt = runCatching {
-                val root = httpClient.getMobileJson("https://m.weibo.cn/api/comments/byme?page=$page")
-                withContext(Dispatchers.Default) { WeiboFeedParser.parseMyCommentsPage(root) }
-            }
-            if (mobileAttempt.isSuccess && (mobileAttempt.getOrThrow().isNotEmpty() || page > 1)) {
-                return@runCatching mobileAttempt.getOrThrow()
-            }
-            val desktopAttempt = runCatching {
+            var lastError: Throwable? = null
+            var hadAnyValidEmptyResponse = false
+
+            // Channel 1: Desktop commentByMe
+            runCatching {
                 val root = httpClient.getDesktopJson("https://weibo.com/ajax/statuses/commentByMe?page=$page")
-                withContext(Dispatchers.Default) { WeiboFeedParser.parseMyCommentsPage(root) }
+                val ok = ((root as? JsonObject)?.get("ok") as? JsonPrimitive)?.intOrNull
+                val parsed = withContext(Dispatchers.Default) { WeiboFeedParser.parseMyCommentsPage(root) }
+                if (parsed.isNotEmpty()) {
+                    OjoAppLogger.i("Interactions", "我的评论拉取成功 (desktop commentByMe, page=$page, count=${parsed.size})")
+                    return@runCatching parsed
+                }
+                if (ok == 1) hadAnyValidEmptyResponse = true
+            }.onFailure { t ->
+                lastError = t
+                OjoAppLogger.d("Interactions", "我的评论桌面通道失败: ${t.message}")
             }
-            if (desktopAttempt.isSuccess) {
-                desktopAttempt.getOrThrow()
+
+            // Channel 2: Mobile container 230443_-_comment_-_byme
+            runCatching {
+                val url = "https://m.weibo.cn/api/container/getIndex?containerid=230443_-_comment_-_byme&page=$page"
+                val root = httpClient.getMobileJson(url)
+                val ok = ((root as? JsonObject)?.get("ok") as? JsonPrimitive)?.intOrNull
+                val parsed = withContext(Dispatchers.Default) { WeiboFeedParser.parseMyCommentsPage(root) }
+                if (parsed.isNotEmpty()) {
+                    OjoAppLogger.i("Interactions", "我的评论拉取成功 (mobile container, page=$page, count=${parsed.size})")
+                    return@runCatching parsed
+                }
+                if (ok == 1) hadAnyValidEmptyResponse = true
+            }.onFailure { t ->
+                lastError = t
+                OjoAppLogger.d("Interactions", "我的评论移动容器通道失败: ${t.message}")
+            }
+
+            // Channel 3: Mobile legacy comments/byme
+            runCatching {
+                val root = httpClient.getMobileJson("https://m.weibo.cn/api/comments/byme?page=$page")
+                val ok = ((root as? JsonObject)?.get("ok") as? JsonPrimitive)?.intOrNull
+                val parsed = withContext(Dispatchers.Default) { WeiboFeedParser.parseMyCommentsPage(root) }
+                if (parsed.isNotEmpty()) {
+                    OjoAppLogger.i("Interactions", "我的评论拉取成功 (mobile byme, page=$page, count=${parsed.size})")
+                    return@runCatching parsed
+                }
+                if (ok == 1) hadAnyValidEmptyResponse = true
+            }.onFailure { t ->
+                lastError = t
+                OjoAppLogger.d("Interactions", "我的评论移动经典通道失败: ${t.message}")
+            }
+
+            if (hadAnyValidEmptyResponse || page > 1) {
+                emptyList()
             } else {
-                mobileAttempt.getOrThrow()
+                throw lastError ?: IllegalStateException("暂无评论数据")
             }
         }
     }
@@ -292,29 +333,73 @@ class FeedRepository(
     }
 
     /**
-     * Fetches "My Likes" page via mobile `attitudes/myLike` with desktop `likelist` fallback.
+     * Fetches "My Likes" with current account `uid` parameter + mobile profile-like container fallback,
+     * and prepends locally-liked Room posts on page 1 to eliminate Weibo server cache lag.
      */
     suspend fun fetchMyLikes(page: Int): Result<List<PostEntity>> = withContext(Dispatchers.IO) {
         runCatching {
-            val mobileAttempt = runCatching {
-                val root = httpClient.getMobileJson("https://m.weibo.cn/api/attitudes/myLike?page=$page")
-                withContext(Dispatchers.Default) {
-                    WeiboFeedParser.parseArchivePostsPage(root, groupId = "archive_likes", markLiked = true)
-                }
-            }
-            if (mobileAttempt.isSuccess && (mobileAttempt.getOrThrow().isNotEmpty() || page > 1)) {
-                return@runCatching mobileAttempt.getOrThrow()
-            }
-            val desktopAttempt = runCatching {
-                val root = httpClient.getDesktopJson("https://weibo.com/ajax/statuses/likelist?page=$page")
-                withContext(Dispatchers.Default) {
-                    WeiboFeedParser.parseArchivePostsPage(root, groupId = "archive_likes", markLiked = true)
-                }
-            }
-            if (desktopAttempt.isSuccess) {
-                desktopAttempt.getOrThrow()
+            val uid = httpClient.resolveCurrentUid()
+            val localLiked = if (page == 1) {
+                runCatching { postDao.getLocallyLikedPosts() }.getOrDefault(emptyList())
             } else {
-                mobileAttempt.getOrThrow()
+                emptyList()
+            }
+
+            var remotePosts: List<PostEntity> = emptyList()
+            var lastError: Throwable? = null
+            var hadAnyValidEmptyResponse = false
+
+            // Channel 1: Desktop likelist with explicit uid
+            if (uid.isNotBlank()) {
+                runCatching {
+                    val root = httpClient.getDesktopJson(
+                        pathOrUrl = "https://weibo.com/ajax/statuses/likelist?uid=$uid&page=$page",
+                        referer = WeiboHttpClient.DESKTOP_ORIGIN_REFERER,
+                    )
+                    val ok = ((root as? JsonObject)?.get("ok") as? JsonPrimitive)?.intOrNull
+                    val parsed = withContext(Dispatchers.Default) {
+                        WeiboFeedParser.parseArchivePostsPage(root, groupId = "archive_likes", markLiked = true)
+                    }
+                    if (parsed.isNotEmpty()) {
+                        remotePosts = parsed
+                        OjoAppLogger.i("Interactions", "我的点赞拉取成功 (desktop likelist, uid=$uid, page=$page, count=${parsed.size})")
+                    } else if (ok == 1) {
+                        hadAnyValidEmptyResponse = true
+                    }
+                }.onFailure { t ->
+                    lastError = t
+                    OjoAppLogger.d("Interactions", "我的点赞桌面通道失败: ${t.message}")
+                }
+            }
+
+            // Channel 2: Mobile profile secondary like container fallback
+            if (remotePosts.isEmpty() && uid.isNotBlank()) {
+                runCatching {
+                    val url = "https://m.weibo.cn/api/container/getIndex?containerid=230413${uid}_-_WEIBO_SECOND_PROFILE_LIKE_WEIBO&page=$page"
+                    val root = httpClient.getMobileJson(url)
+                    val ok = ((root as? JsonObject)?.get("ok") as? JsonPrimitive)?.intOrNull
+                    val parsed = withContext(Dispatchers.Default) {
+                        WeiboFeedParser.parseArchivePostsPage(root, groupId = "archive_likes", markLiked = true)
+                    }
+                    if (parsed.isNotEmpty()) {
+                        remotePosts = parsed
+                        OjoAppLogger.i("Interactions", "我的点赞拉取成功 (mobile profile like container, uid=$uid, page=$page, count=${parsed.size})")
+                    } else if (ok == 1) {
+                        hadAnyValidEmptyResponse = true
+                    }
+                }.onFailure { t ->
+                    lastError = t
+                    OjoAppLogger.d("Interactions", "我的点赞移动容器通道失败: ${t.message}")
+                }
+            }
+
+            if (page == 1 && localLiked.isNotEmpty()) {
+                return@runCatching (localLiked + remotePosts).distinctBy { it.id }
+            }
+            if (remotePosts.isNotEmpty() || hadAnyValidEmptyResponse || page > 1) {
+                remotePosts
+            } else {
+                throw lastError ?: IllegalStateException("暂无点赞数据")
             }
         }
     }
