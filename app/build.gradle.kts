@@ -1,9 +1,8 @@
-import com.android.build.gradle.internal.api.BaseVariantOutputImpl
+import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 import java.util.Properties
 
 plugins {
     alias(libs.plugins.android.application)
-    alias(libs.plugins.kotlin.android)
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.kotlin.serialization)
     alias(libs.plugins.ksp)
@@ -29,9 +28,13 @@ val versionPatch = (runNumber - phaseRunOffset).coerceAtLeast(1)
 val runNumberPadded = runNumber.toString().padStart(3, '0')
 val computedVersionName = "v${versionMajor}.${versionPhase}.${versionPatch}-r${runNumberPadded}"
 
+base {
+    archivesName.set("OJO-${computedVersionName}")
+}
+
 android {
     namespace = "com.ojo.app"
-    compileSdk = 36
+    compileSdk = 37
 
     defaultConfig {
         applicationId = "com.ojo.app"
@@ -70,21 +73,9 @@ android {
         }
     }
 
-    applicationVariants.all {
-        val buildTypeName = buildType.name
-        outputs.all {
-            val apkOutput = this as BaseVariantOutputImpl
-            apkOutput.outputFileName = "OJO-${computedVersionName}-${buildTypeName}.apk"
-        }
-    }
-
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
-    }
-
-    kotlinOptions {
-        jvmTarget = "17"
     }
 
     buildFeatures {
@@ -96,6 +87,12 @@ android {
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
         }
+    }
+}
+
+kotlin {
+    compilerOptions {
+        jvmTarget.set(JvmTarget.JVM_17)
     }
 }
 
