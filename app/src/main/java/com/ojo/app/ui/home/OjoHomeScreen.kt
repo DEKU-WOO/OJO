@@ -135,6 +135,7 @@ import com.ojo.app.ui.components.OjoDangoWaveLoadingIndicator
 import com.ojo.app.ui.components.OjoDrawerContent
 import com.ojo.app.ui.components.OjoModalBottomSheet
 import com.ojo.app.ui.components.OjoParallaxDrawerLayout
+import com.ojo.app.ui.components.OjoStatusBarScrim
 import com.ojo.app.ui.components.rememberOjoParallaxDrawerState
 import com.ojo.app.ui.detail.PostDetailScreen
 import com.ojo.app.ui.detail.PostDetailViewModel
@@ -499,15 +500,6 @@ fun OjoHomeScreen(
 
     val backgroundColor = MaterialTheme.colorScheme.background
     val barSurfaceColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f)
-
-    val statusBarScrimBrush = remember(backgroundColor) {
-        Brush.verticalGradient(
-            0.0f to backgroundColor.copy(alpha = 0.92f),
-            0.35f to backgroundColor.copy(alpha = 0.68f),
-            0.70f to backgroundColor.copy(alpha = 0.36f),
-            1.0f to Color.Transparent,
-        )
-    }
 
     val bottomBarTriggerThresholdPx = remember(density) { with(density) { 16.dp.toPx() } }
 
@@ -1207,12 +1199,9 @@ fun OjoHomeScreen(
                     }
 
                     // Persistent top status bar vertical gradient scrim
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(statusBarTopDp)
-                            .align(Alignment.TopCenter)
-                            .background(statusBarScrimBrush),
+                    OjoStatusBarScrim(
+                        backgroundColor = backgroundColor,
+                        modifier = Modifier.align(Alignment.TopCenter),
                     )
 
                     // Unified translucent bottom navigation bar (synced with detail transition)

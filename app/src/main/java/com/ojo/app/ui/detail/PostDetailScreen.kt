@@ -112,7 +112,6 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
@@ -152,6 +151,7 @@ import com.ojo.app.data.feed.WeiboFeedParser
 import com.ojo.app.ui.components.InlineVideoCard
 import com.ojo.app.ui.components.OjoDangoAiIcon
 import com.ojo.app.ui.components.OjoDangoWaveLoadingIndicator
+import com.ojo.app.ui.components.OjoStatusBarScrim
 import com.ojo.app.ui.components.OjoThumbUpIcon
 import com.ojo.app.ui.components.OjoVerifiedBadge
 import com.ojo.app.ui.components.PostMediaCard
@@ -202,13 +202,6 @@ fun PostDetailScreen(
     val statusBarTopDp = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val headerHeightDp = with(density) { headerHeightPx.toDp() }
     val listTopPadding = if (headerHeightPx > 0f) headerHeightDp else statusBarTopDp + 56.dp
-    val statusBarScrimBrush = remember(backgroundColor) {
-        Brush.verticalGradient(
-            0.0f to backgroundColor.copy(alpha = 0.92f),
-            0.65f to backgroundColor.copy(alpha = 0.92f),
-            1.0f to Color.Transparent,
-        )
-    }
 
     val detailHeaderScrollConnection = remember {
         object : NestedScrollConnection {
@@ -816,13 +809,10 @@ fun PostDetailScreen(
                 }
             }
 
-            // Persistent top status bar vertical gradient scrim (WindowInsets.statusBars + 16.dp)
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(statusBarTopDp + 16.dp)
-                    .align(Alignment.TopCenter)
-                    .background(statusBarScrimBrush),
+            // Persistent top status bar vertical gradient scrim (1:1 aligned with OjoHomeScreen)
+            OjoStatusBarScrim(
+                backgroundColor = backgroundColor,
+                modifier = Modifier.align(Alignment.TopCenter),
             )
         }
     }
@@ -1959,12 +1949,27 @@ private fun InlineComposerCard(
                 enter = expandVertically(expandFrom = Alignment.Top) + fadeIn(),
                 exit = shrinkVertically(shrinkTowards = Alignment.Top) + fadeOut(),
             ) {
+                val emojiScrollBoundaryBlocker = remember {
+                    object : NestedScrollConnection {
+                        override fun onPostScroll(
+                            consumed: Offset,
+                            available: Offset,
+                            source: NestedScrollSource,
+                        ): Offset = Offset(0f, available.y)
+
+                        override suspend fun onPostFling(
+                            consumed: Velocity,
+                            available: Velocity,
+                        ): Velocity = Velocity(0f, available.y)
+                    }
+                }
                 Surface(
                     shape = RoundedCornerShape(12.dp),
                     color = MaterialTheme.colorScheme.surfaceContainer,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(top = 8.dp),
+                        .padding(top = 8.dp)
+                        .nestedScroll(emojiScrollBoundaryBlocker),
                 ) {
                     LazyVerticalGrid(
                         columns = GridCells.Fixed(7),
