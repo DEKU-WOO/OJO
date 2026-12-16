@@ -337,12 +337,16 @@ object WeiboFeedParser {
     }
 
     /**
-     * Parses "My Comments" from desktop `weibo.com/ajax/statuses/commentByMe`,
-     * mobile container `230443_-_comment_-_byme` (`cards[].card_group`), or mobile `api/comments/byme`.
+     * Parses "My Comments" from `m.weibo.cn/message/myCmt` or `weibo.com/ajax/message/myCmt`.
+     * Gracefully handles `{"ok":0,"data":false}` empty payloads without throwing.
      */
     fun parseMyCommentsPage(root: JsonElement): List<MyCommentItem> {
         val rootObj = root as? JsonObject ?: return emptyList()
         val dataEl = rootObj["data"]
+        // Weibo message center returns `{"ok":0,"data":false}` when there are no more items
+        if (dataEl is JsonPrimitive && dataEl.booleanOrNull == false) {
+            return emptyList()
+        }
         val candidateObjects = mutableListOf<JsonObject>()
 
         fun collectDirectArray(arr: JsonArray?) {

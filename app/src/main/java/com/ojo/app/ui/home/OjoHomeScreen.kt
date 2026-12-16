@@ -50,10 +50,7 @@ import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ContainedLoadingIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -120,6 +117,7 @@ import com.ojo.app.diagnostics.OjoAppLogger
 import com.ojo.app.ui.components.AppUpdateDialog
 import com.ojo.app.ui.components.FeedGapItem
 import com.ojo.app.ui.components.FeedPostItem
+import com.ojo.app.ui.components.OjoDangoWaveLoadingIndicator
 import com.ojo.app.ui.components.OjoDrawerContent
 import com.ojo.app.ui.components.OjoModalBottomSheet
 import com.ojo.app.ui.components.OjoParallaxDrawerLayout
@@ -157,7 +155,7 @@ private data class PendingAnchorCompensation(
     val anchorScrollOffset: Int,
 )
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun OjoHomeScreen(
     session: WeiboSession,
@@ -832,6 +830,14 @@ fun OjoHomeScreen(
                                                         post = post,
                                                         onPostClick = { showHint("微博正文详情页 · Phase 2 接入") },
                                                         onActionClick = showHint,
+                                                        onLikeClick = {
+                                                            scope.launch {
+                                                                feedRepository.toggleLike(post)
+                                                                    .onFailure { t ->
+                                                                        showHint(t.message ?: "点赞操作失败，已恢复原状态")
+                                                                    }
+                                                            }
+                                                        },
                                                         onFavoriteClick = {
                                                             scope.launch {
                                                                 feedRepository.toggleFavorite(post)
@@ -860,11 +866,7 @@ fun OjoHomeScreen(
                                                         horizontalArrangement = Arrangement.Center,
                                                         verticalAlignment = Alignment.CenterVertically,
                                                     ) {
-                                                        CircularProgressIndicator(
-                                                            modifier = Modifier.size(16.dp),
-                                                            strokeWidth = 2.dp,
-                                                            color = MaterialTheme.colorScheme.primary,
-                                                        )
+                                                        OjoDangoWaveLoadingIndicator(compact = true)
                                                         Spacer(modifier = Modifier.width(8.dp))
                                                         Text(
                                                             text = "正在加载更早的关注动态…",
@@ -887,7 +889,7 @@ fun OjoHomeScreen(
                                             .clipToBounds(),
                                         contentAlignment = Alignment.TopCenter,
                                     ) {
-                                        // 1) Official M3 Expressive morphing polygon ContainedLoadingIndicator
+                                        // 1) Pure tray-less 4-dango continuous traveling wave loading indicator
                                         if (
                                             relayPhase == RefreshRelayPhase.PULLING ||
                                             relayPhase == RefreshRelayPhase.REFRESHING ||
@@ -896,22 +898,15 @@ fun OjoHomeScreen(
                                             val pullProgress = (pullOffsetAnimatable.value / triggerThresholdPx).coerceIn(0f, 1f)
                                             Box(
                                                 modifier = Modifier
-                                                    .padding(top = 12.dp)
+                                                    .padding(top = 14.dp)
                                                     .graphicsLayer {
                                                         translationY = indicatorSlideAnimatable.value
                                                     },
                                             ) {
                                                 if (relayPhase == RefreshRelayPhase.PULLING) {
-                                                    ContainedLoadingIndicator(
-                                                        progress = { pullProgress },
-                                                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                                        indicatorColor = MaterialTheme.colorScheme.primary,
-                                                    )
+                                                    OjoDangoWaveLoadingIndicator(progress = pullProgress)
                                                 } else {
-                                                    ContainedLoadingIndicator(
-                                                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                                        indicatorColor = MaterialTheme.colorScheme.primary,
-                                                    )
+                                                    OjoDangoWaveLoadingIndicator()
                                                 }
                                             }
                                         }

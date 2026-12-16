@@ -25,7 +25,6 @@ import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CenterAlignedTopAppBar
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -56,6 +55,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import com.ojo.app.data.network.WeiboHttpClient
 import com.ojo.app.data.session.SessionStorage
 import com.ojo.app.diagnostics.OjoAppLogger
+import com.ojo.app.ui.components.OjoDangoWaveLoadingIndicator
 import kotlinx.coroutines.launch
 
 private const val WEIBO_MOBILE_LOGIN_URL =
@@ -370,11 +370,7 @@ fun LoginScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(20.dp),
-                            strokeWidth = 2.5.dp,
-                            color = MaterialTheme.colorScheme.primary,
-                        )
+                        OjoDangoWaveLoadingIndicator(compact = true)
                         Text(
                             text = "正在校验微博登录态与令牌…",
                             style = MaterialTheme.typography.bodyMedium,

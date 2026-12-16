@@ -31,7 +31,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -46,6 +45,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -74,6 +74,7 @@ import com.ojo.app.data.feed.MyCommentItem
 import com.ojo.app.data.session.UserProfile
 import com.ojo.app.diagnostics.OjoAppLogger
 import com.ojo.app.ui.components.FeedPostItem
+import com.ojo.app.ui.components.OjoDangoWaveLoadingIndicator
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import java.time.Instant
@@ -311,15 +312,35 @@ private fun MyCommentsTab(
             }
     }
 
+    val pullState = rememberPullToRefreshState()
     PullToRefreshBox(
+        state = pullState,
         isRefreshing = isRefreshing,
         onRefresh = { loadPage(1, reset = true) },
         modifier = Modifier.fillMaxSize(),
+        indicator = {
+            if (isRefreshing || pullState.distanceFraction > 0.04f) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(top = 14.dp),
+                ) {
+                    OjoDangoWaveLoadingIndicator(
+                        progress = if (isRefreshing) null else pullState.distanceFraction.coerceIn(0f, 1f),
+                    )
+                }
+            }
+        },
     ) {
-        if (comments.isEmpty() && !isRefreshing) {
+        if (comments.isEmpty() && isRefreshing) {
+            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                OjoDangoWaveLoadingIndicator()
+            }
+        } else if (comments.isEmpty()) {
             EmptyArchiveState(
                 title = "暂无评论记录",
                 subtitle = "下拉刷新拉取你发出过的微博评论",
+                isLoading = isRefreshing,
                 onRetry = { loadPage(1, reset = true) },
             )
         } else {
@@ -640,12 +661,31 @@ private fun MyArchivePostsTab(
             }
     }
 
+    val pullState = rememberPullToRefreshState()
     PullToRefreshBox(
+        state = pullState,
         isRefreshing = isRefreshing,
         onRefresh = { loadPage(1, reset = true) },
         modifier = Modifier.fillMaxSize(),
+        indicator = {
+            if (isRefreshing || pullState.distanceFraction > 0.04f) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(top = 14.dp),
+                ) {
+                    OjoDangoWaveLoadingIndicator(
+                        progress = if (isRefreshing) null else pullState.distanceFraction.coerceIn(0f, 1f),
+                    )
+                }
+            }
+        },
     ) {
-        if (posts.isEmpty() && !isRefreshing) {
+        if (posts.isEmpty() && isRefreshing) {
+            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                OjoDangoWaveLoadingIndicator()
+            }
+        } else if (posts.isEmpty()) {
             EmptyArchiveState(
                 title = if (mode == ArchivePostMode.LIKES) "暂无点赞记录" else "暂无收藏微博",
                 subtitle = if (mode == ArchivePostMode.LIKES) {
@@ -653,6 +693,7 @@ private fun MyArchivePostsTab(
                 } else {
                     "下拉刷新拉取你收藏的微博"
                 },
+                isLoading = isRefreshing,
                 onRetry = { loadPage(1, reset = true) },
             )
         } else {
@@ -731,6 +772,7 @@ private fun MyArchivePostsTab(
 private fun EmptyArchiveState(
     title: String,
     subtitle: String,
+    isLoading: Boolean,
     onRetry: () -> Unit,
 ) {
     Column(
@@ -752,8 +794,15 @@ private fun EmptyArchiveState(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Spacer(modifier = Modifier.height(14.dp))
-        TextButton(onClick = onRetry) {
-            Text("刷新重试")
+        TextButton(
+            enabled = !isLoading,
+            onClick = onRetry,
+        ) {
+            if (isLoading) {
+                OjoDangoWaveLoadingIndicator(compact = true)
+            } else {
+                Text("刷新重试")
+            }
         }
     }
 }
@@ -767,11 +816,7 @@ private fun PagingLoadingFooter() {
         horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        CircularProgressIndicator(
-            modifier = Modifier.size(16.dp),
-            strokeWidth = 2.dp,
-            color = MaterialTheme.colorScheme.primary,
-        )
+        OjoDangoWaveLoadingIndicator(compact = true)
         Spacer(modifier = Modifier.width(8.dp))
         Text(
             text = "正在加载更多…",

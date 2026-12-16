@@ -35,7 +35,6 @@ import androidx.compose.material.icons.outlined.VolumeOff
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -428,11 +427,7 @@ fun FeedGapItem(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (isLoading) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(15.dp),
-                    strokeWidth = 2.dp,
-                    color = MaterialTheme.colorScheme.primary,
-                )
+                OjoDangoWaveLoadingIndicator(compact = true)
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
                     text = "正在补齐未读断层微博…",
@@ -559,11 +554,7 @@ private fun RepostBlock(
                         .padding(vertical = 2.dp, horizontal = 2.dp),
                 ) {
                     if (isLoadingLongText) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(13.dp),
-                            strokeWidth = 1.8.dp,
-                            color = accentColor,
-                        )
+                        OjoDangoWaveLoadingIndicator(compact = true)
                     }
                     Text(
                         text = when {

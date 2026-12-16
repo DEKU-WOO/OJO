@@ -28,7 +28,6 @@ import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.rounded.DragHandle
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -62,6 +61,7 @@ import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.ojo.app.data.db.entity.FeedGroupEntity
 import com.ojo.app.data.feed.FeedRepository
+import com.ojo.app.ui.components.OjoDangoWaveLoadingIndicator
 import kotlinx.coroutines.launch
 
 private const val DRAG_LONG_PRESS_THRESHOLD_MS = 300L
@@ -154,11 +154,7 @@ fun FeedGroupManageScreen(
                     },
                 ) {
                     if (isSyncing) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(18.dp),
-                            strokeWidth = 2.dp,
-                            color = MaterialTheme.colorScheme.primary,
-                        )
+                        OjoDangoWaveLoadingIndicator(compact = true)
                     } else {
                         Icon(
                             imageVector = Icons.Outlined.Refresh,

@@ -28,7 +28,6 @@ import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.SystemUpdate
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -57,6 +56,7 @@ import com.ojo.app.data.update.ReleaseInfo
 import com.ojo.app.data.update.UpdateConfig
 import com.ojo.app.data.update.UpdateMirrorOption
 import com.ojo.app.ui.components.AppUpdateDialog
+import com.ojo.app.ui.components.OjoDangoWaveLoadingIndicator
 import com.ojo.app.ui.components.OjoMarkdownText
 import kotlinx.coroutines.launch
 
@@ -144,11 +144,7 @@ fun AboutAndHelpScreen(
             },
             trailing = {
                 if (isCheckingUpdate) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(18.dp),
-                        strokeWidth = 2.dp,
-                        color = MaterialTheme.colorScheme.primary,
-                    )
+                    OjoDangoWaveLoadingIndicator(compact = true)
                 }
             },
             onClick = {
