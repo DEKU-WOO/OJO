@@ -3,6 +3,7 @@ package com.ojo.app.ui.home
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.BoundsTransform
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionLayout
 import androidx.compose.animation.animateContentSize
@@ -16,6 +17,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -751,12 +753,31 @@ fun OjoHomeScreen(
     val feedTopPadding = if (headerHeightPx > 0f) headerHeightDp else statusBarTopDp + 104.dp
     val feedBottomPadding = if (bottomBarHeightPx > 0f) bottomBarHeightDp + 12.dp else 88.dp
 
+    @OptIn(ExperimentalSharedTransitionApi::class)
+    val detailBoundsTransform = remember {
+        BoundsTransform { _, _ ->
+            spring(
+                dampingRatio = 0.90f,
+                stiffness = 280f,
+            )
+        }
+    }
+
     Box(modifier = Modifier.fillMaxSize()) {
         SharedTransitionLayout(modifier = Modifier.fillMaxSize()) {
             AnimatedContent(
                 targetState = detailStack.lastOrNull(),
+                transitionSpec = {
+                    fadeIn(tween(durationMillis = 360, easing = FastOutSlowInEasing)) togetherWith
+                        fadeOut(tween(durationMillis = 360, easing = FastOutSlowInEasing))
+                },
                 label = "homeDetailTransition",
             ) { activeDetail ->
+                val detailBarHideProgress by animateFloatAsState(
+                    targetValue = if (this@AnimatedContent.transition.targetState != null) 1f else 0f,
+                    animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing),
+                    label = "detailBottomBarRelay",
+                )
                 if (activeDetail == null) {
                     OjoParallaxDrawerLayout(
                         drawerState = drawerState,
@@ -861,6 +882,7 @@ fun OjoHomeScreen(
                                                                 key = "post_${post.id}",
                                                             ),
                                                             animatedVisibilityScope = this@AnimatedContent,
+                                                            boundsTransform = detailBoundsTransform,
                                                         ),
                                                         onPostClick = {
                                                             detailStack = detailStack + DetailRoute(
@@ -1170,7 +1192,7 @@ fun OjoHomeScreen(
                             .background(statusBarScrimBrush),
                     )
 
-                    // Unified translucent bottom navigation bar
+                    // Unified translucent bottom navigation bar (synced with detail transition)
                     OjoBottomNavigationBar(
                         selectedTabIndex = selectedTabIndex,
                         onSelectTab = { index ->
@@ -1185,7 +1207,9 @@ fun OjoHomeScreen(
                                 bottomBarHeightPx = size.height.toFloat()
                             }
                             .graphicsLayer {
-                                translationY = bottomBarTranslationY
+                                val detailHideOffset = (bottomBarHeightPx + 48f) * detailBarHideProgress
+                                translationY = bottomBarTranslationY + detailHideOffset
+                                alpha = (1f - detailBarHideProgress).coerceIn(0f, 1f)
                             },
                     )
                 }
@@ -1215,6 +1239,7 @@ fun OjoHomeScreen(
                         sharedTransitionScope = this@SharedTransitionLayout,
                         animatedVisibilityScope = this@AnimatedContent,
                         sharedBoundsKey = activeDetail.sharedBoundsKey,
+                        boundsTransform = detailBoundsTransform,
                     )
                 }
             }

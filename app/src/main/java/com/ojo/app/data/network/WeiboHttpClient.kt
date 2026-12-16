@@ -543,6 +543,53 @@ class WeiboHttpClient(
         return obj
     }
 
+    suspend fun likeComment(
+        commentId: String,
+        postId: String,
+        like: Boolean,
+        mid: String = postId,
+    ): JsonObject {
+        val safeMid = mid.ifBlank { postId }
+        val mobileAttempt = runCatching {
+            val root = postMobileForm(
+                pathOrUrl = "https://m.weibo.cn/api/comments/like",
+                params = mapOf(
+                    "id" to commentId,
+                    "type" to "comment",
+                ),
+                referer = "https://m.weibo.cn/detail/$safeMid",
+                requireWriteToken = true,
+                allowCaptchaRetry = true,
+            )
+            val obj = root as? JsonObject ?: error(if (like) "评论点赞失败" else "取消评论赞失败")
+            val ok = obj.intField("ok")
+            val msg = obj.strField("msg", "message")
+            val alreadyDone = (like && msg.contains("已赞")) || (!like && msg.contains("未赞"))
+            if (ok != 1 && !alreadyDone) {
+                error(msg.ifBlank { if (like) "评论点赞失败" else "取消评论赞失败" })
+            }
+            obj
+        }
+        if (mobileAttempt.isSuccess) return mobileAttempt.getOrThrow()
+
+        val desktopRoot = postDesktopJson(
+            pathOrUrl = "https://weibo.com/ajax/statuses/likeComment",
+            jsonBody = """{"id":"$commentId","type":"comment"}""",
+            referer = DESKTOP_ORIGIN_REFERER,
+            requireXsrf = true,
+            allowCaptchaRetry = true,
+        )
+        val obj = desktopRoot as? JsonObject
+            ?: throw (mobileAttempt.exceptionOrNull() ?: IllegalStateException("评论点赞失败"))
+        val ok = obj.intField("ok")
+        val msg = obj.strField("msg", "message")
+        val alreadyDone = (like && msg.contains("已赞")) || (!like && msg.contains("未赞"))
+        if (ok != 1 && !alreadyDone) {
+            error(msg.ifBlank { mobileAttempt.exceptionOrNull()?.message ?: "评论点赞失败" })
+        }
+        return obj
+    }
+
     private fun requireSuccessWriteResponse(
         root: JsonElement,
         fallbackError: String,

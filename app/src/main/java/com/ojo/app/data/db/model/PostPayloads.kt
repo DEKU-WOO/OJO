@@ -19,15 +19,30 @@ data class VideoQualityVariant(
 )
 
 private val SINA_SIZE_SEGMENT_REGEX = Regex("""/(?:orj360|wap360|thumbnail|bmiddle)/""")
+private val VIDEO_URL_PATH_REGEX = Regex("""\.(?:mp4|mov|m3u8|webm|flv|avi)(?:[?#].*)?$""", RegexOption.IGNORE_CASE)
+
+fun isVideoMediaUrl(url: String): Boolean {
+    val trimmed = url.trim()
+    if (trimmed.isBlank()) return false
+    if (VIDEO_URL_PATH_REGEX.containsMatchIn(trimmed)) return true
+    return trimmed.contains("video.weibocdn.com", ignoreCase = true)
+}
+
+fun nonVideoImageUrl(url: String): String {
+    val trimmed = url.trim()
+    return if (trimmed.isBlank() || isVideoMediaUrl(trimmed)) "" else trimmed
+}
 
 fun upgradeSinaImageToMw1024(url: String): String {
-    if (url.isBlank()) return url
-    return SINA_SIZE_SEGMENT_REGEX.replace(url, "/mw1024/")
+    val safe = nonVideoImageUrl(url)
+    if (safe.isBlank()) return ""
+    return SINA_SIZE_SEGMENT_REGEX.replace(safe, "/mw1024/")
 }
 
 fun upgradeSinaImageToLarge(url: String): String {
-    if (url.isBlank()) return url
-    return SINA_SIZE_SEGMENT_REGEX.replace(url, "/large/")
+    val safe = nonVideoImageUrl(url)
+    if (safe.isBlank()) return ""
+    return SINA_SIZE_SEGMENT_REGEX.replace(safe, "/large/")
 }
 
 @Serializable
@@ -46,9 +61,22 @@ data class PostMediaItem(
     val isUltraLongImage: Boolean
         get() = width > 0 && height > 0 && (height.toFloat() / width.toFloat()) >= 3f
 
-    fun resolvedFeedUrl(): String = upgradeSinaImageToMw1024(bmiddleUrl.ifBlank { largeUrl })
+    fun feedImageCandidates(): List<String> = buildList {
+        fun addUnique(candidate: String) {
+            val safe = nonVideoImageUrl(candidate)
+            if (safe.isNotBlank() && safe !in this) add(safe)
+        }
+        val baseForMw = nonVideoImageUrl(bmiddleUrl).ifBlank { nonVideoImageUrl(largeUrl) }
+        addUnique(upgradeSinaImageToMw1024(baseForMw))
+        addUnique(fallbackBmiddleUrl)
+        addUnique(bmiddleUrl)
+        addUnique(largeUrl)
+        addUnique(thumbnailUrl)
+    }
 
-    fun resolvedFallbackUrl(): String = fallbackBmiddleUrl.ifBlank { bmiddleUrl }
+    fun resolvedFeedUrl(): String = feedImageCandidates().firstOrNull().orEmpty()
+
+    fun resolvedFallbackUrl(): String = feedImageCandidates().getOrNull(1).orEmpty()
 }
 
 @Serializable

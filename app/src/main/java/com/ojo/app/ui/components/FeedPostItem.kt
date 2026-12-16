@@ -42,6 +42,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -150,9 +151,14 @@ fun FeedPostItem(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .clickable(onClick = onPostClick)
-            .padding(vertical = 16.dp),
+            .background(MaterialTheme.colorScheme.background),
     ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(onClick = onPostClick)
+                .padding(vertical = 16.dp),
+        ) {
         // Header row: 40.dp avatar vertically centered with two-line author/time block, 10.dp horizontal gap
         Row(
             modifier = Modifier
@@ -418,12 +424,11 @@ fun FeedPostItem(
                 }
             }
         }
+        HorizontalDivider(
+            thickness = 0.5.dp,
+            color = MaterialTheme.colorScheme.outlineVariant,
+        )
     }
-
-    HorizontalDivider(
-        thickness = 0.5.dp,
-        color = MaterialTheme.colorScheme.outlineVariant,
-    )
 }
 
 /**
@@ -753,12 +758,6 @@ internal fun PostMediaCard(
         minOf(galleryHeight * displayRatio, maxCardWidth)
     }
 
-    val context = LocalContext.current
-    val feedUrl = media.resolvedFeedUrl()
-    val fallbackUrl = media.resolvedFallbackUrl()
-    var useFallback by remember(feedUrl, fallbackUrl) { mutableStateOf(false) }
-    val activeUrl = if (useFallback && fallbackUrl.isNotBlank()) fallbackUrl else feedUrl
-
     Box(
         modifier = Modifier
             .width(cardWidth)
@@ -766,20 +765,9 @@ internal fun PostMediaCard(
             .clip(RoundedCornerShape(cornerRadius))
             .background(MaterialTheme.colorScheme.surfaceContainer),
     ) {
-        AsyncImage(
-            model = remember(activeUrl, context) {
-                ImageRequest.Builder(context)
-                    .data(activeUrl)
-                    .allowRgb565(false)
-                    .build()
-            },
+        FallbackMediaAsyncImage(
+            media = media,
             contentDescription = "微博配图",
-            contentScale = ContentScale.Crop,
-            onError = {
-                if (!useFallback && fallbackUrl.isNotBlank() && fallbackUrl != feedUrl) {
-                    useFallback = true
-                }
-            },
             modifier = Modifier.fillMaxSize(),
         )
 
@@ -853,25 +841,9 @@ internal fun InlineVideoCard(
             .background(MaterialTheme.colorScheme.surfaceContainerHigh),
     ) {
         if (video.resolvedFeedUrl().isNotBlank()) {
-            val context = LocalContext.current
-            val feedUrl = video.resolvedFeedUrl()
-            val fallbackUrl = video.resolvedFallbackUrl()
-            var useFallback by remember(feedUrl, fallbackUrl) { mutableStateOf(false) }
-            val activeUrl = if (useFallback && fallbackUrl.isNotBlank()) fallbackUrl else feedUrl
-            AsyncImage(
-                model = remember(activeUrl, context) {
-                    ImageRequest.Builder(context)
-                        .data(activeUrl)
-                        .allowRgb565(false)
-                        .build()
-                },
+            FallbackMediaAsyncImage(
+                media = video,
                 contentDescription = "视频封面",
-                contentScale = ContentScale.Crop,
-                onError = {
-                    if (!useFallback && fallbackUrl.isNotBlank() && fallbackUrl != feedUrl) {
-                        useFallback = true
-                    }
-                },
                 modifier = Modifier.fillMaxSize(),
             )
         }
@@ -949,6 +921,41 @@ internal fun InlineVideoCard(
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun FallbackMediaAsyncImage(
+    media: PostMediaItem,
+    contentDescription: String,
+    modifier: Modifier = Modifier,
+) {
+    val context = LocalContext.current
+    val candidates = remember(media) { media.feedImageCandidates() }
+    var attemptIndex by remember(candidates) { mutableIntStateOf(0) }
+    val activeUrlState = remember(candidates) {
+        mutableStateOf(candidates.firstOrNull().orEmpty())
+    }
+    val currentUrl = activeUrlState.value
+    if (currentUrl.isNotBlank()) {
+        AsyncImage(
+            model = remember(currentUrl, context) {
+                ImageRequest.Builder(context)
+                    .data(currentUrl)
+                    .allowRgb565(false)
+                    .build()
+            },
+            contentDescription = contentDescription,
+            contentScale = ContentScale.Crop,
+            onError = {
+                val nextIndex = attemptIndex + 1
+                if (nextIndex < candidates.size) {
+                    attemptIndex = nextIndex
+                    activeUrlState.value = candidates[nextIndex]
+                }
+            },
+            modifier = modifier,
+        )
     }
 }
 

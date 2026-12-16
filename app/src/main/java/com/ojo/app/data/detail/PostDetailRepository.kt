@@ -236,6 +236,23 @@ class PostDetailRepository(
         }
     }
 
+    suspend fun toggleCommentLike(
+        post: PostEntity,
+        comment: WeiboCommentItem,
+    ): Result<Boolean> = withContext(Dispatchers.IO) {
+        runCatching {
+            val targetLiked = !comment.liked
+            httpClient.likeComment(
+                commentId = comment.id,
+                postId = post.id,
+                like = targetLiked,
+                mid = post.mid,
+            )
+            OjoAppLogger.i("CommentLike", "${if (targetLiked) "评论点赞" else "取消评论赞"}成功 cid=${comment.id}")
+            targetLiked
+        }
+    }
+
     suspend fun toggleLike(post: PostEntity): Result<Boolean> = feedRepository.toggleLike(post)
 
     suspend fun toggleFavorite(post: PostEntity): Result<Boolean> = feedRepository.toggleFavorite(post)
