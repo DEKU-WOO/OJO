@@ -548,11 +548,8 @@ private fun DetailPostHeaderBody(
                 )
             }
             OjoDangoAiIcon(
-                size = 20.dp,
-                modifier = Modifier
-                    .clip(CircleShape)
-                    .clickable { onHint("团子 AI 摘要 · Phase 4 接入") }
-                    .padding(4.dp),
+                onClick = { onHint("团子 AI 摘要 · Phase 4 接入") },
+                iconSize = 20.dp,
             )
         }
 
