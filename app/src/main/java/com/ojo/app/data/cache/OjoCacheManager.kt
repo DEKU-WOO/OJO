@@ -72,7 +72,7 @@ data class CacheStatsSnapshot(
 object OjoCacheManager {
     private const val IMAGE_CACHE_DIR = "image_cache"
     private const val VIDEO_CACHE_DIR = "video_cache"
-    private val TEMP_SUBDIRS = listOf("temp_share", "ai_collage", "share_cards")
+    private val TEMP_SUBDIRS = listOf("temp_share", "ai_collage", "share_cards", "ojo_temp_media")
 
     private val memoryHitCount = AtomicLong(0L)
     private val diskHitCount = AtomicLong(0L)

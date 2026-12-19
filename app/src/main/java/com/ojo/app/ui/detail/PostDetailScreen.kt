@@ -184,6 +184,8 @@ fun PostDetailScreen(
     onOpenNestedPost: (String) -> Unit,
     onOpenUserProfile: (String) -> Unit = {},
     onGenerateLongImage: ((PostEntity) -> Unit)? = null,
+    onOpenImageViewer: (images: List<PostMediaItem>, initialIndex: Int) -> Unit = { _, _ -> },
+    onDownloadImage: (media: PostMediaItem) -> Unit = {},
     sharedTransitionScope: SharedTransitionScope? = null,
     animatedVisibilityScope: AnimatedVisibilityScope? = null,
     sharedBoundsKey: String? = null,
@@ -525,6 +527,8 @@ fun PostDetailScreen(
                                 onFetchRetweetLongText = { rtId -> viewModel.fetchRetweetLongText(rtId) },
                                 onOpenRetweetPost = { rtId -> onOpenNestedPost(rtId) },
                                 onOpenUserProfile = onOpenUserProfile,
+                                onOpenImageViewer = onOpenImageViewer,
+                                onDownloadImage = onDownloadImage,
                                 onHint = ::showMessage,
                             )
                         }
@@ -685,7 +689,21 @@ fun PostDetailScreen(
                                                     viewModel.dismissInlineComposer(saveDraft = true)
                                                 },
                                                 onComposerSubmit = { viewModel.submitInlineComposer(context) },
-                                                onCommentImageClick = { _, _ -> showMessage("全屏看图 · Phase 2B 接入") },
+                                                onCommentImageClick = { imageUrl, largeUrl ->
+                                                    onOpenImageViewer(
+                                                        listOf(
+                                                            PostMediaItem(
+                                                                type = MediaType.IMAGE,
+                                                                thumbnailUrl = imageUrl,
+                                                                bmiddleUrl = imageUrl,
+                                                                largeUrl = largeUrl.ifBlank { imageUrl },
+                                                                width = comment.picWidth,
+                                                                height = comment.picHeight,
+                                                            ),
+                                                        ),
+                                                        0,
+                                                    )
+                                                },
                                             )
                                         }
                                         if (activeCommentBucket.isLoadingMore) {
@@ -885,7 +903,19 @@ fun PostDetailScreen(
                     viewModel.dismissInlineComposer(saveDraft = true)
                 },
                 onComposerSubmit = { viewModel.submitInlineComposer(context) },
-                onCommentImageClick = { _, _ -> viewModel.emitHint("全屏看图 · Phase 2B 接入") },
+                onCommentImageClick = { imageUrl, largeUrl ->
+                    onOpenImageViewer(
+                        listOf(
+                            PostMediaItem(
+                                type = MediaType.IMAGE,
+                                thumbnailUrl = imageUrl,
+                                bmiddleUrl = imageUrl,
+                                largeUrl = largeUrl.ifBlank { imageUrl },
+                            ),
+                        ),
+                        0,
+                    )
+                },
                 onLoadMore = viewModel::loadMoreFloorReplies,
             )
         }
@@ -938,6 +968,8 @@ private fun DetailPostHeaderBody(
     onFetchRetweetLongText: suspend (String) -> Result<String>,
     onOpenRetweetPost: (String) -> Unit,
     onOpenUserProfile: (String) -> Unit,
+    onOpenImageViewer: (images: List<PostMediaItem>, initialIndex: Int) -> Unit,
+    onDownloadImage: (media: PostMediaItem) -> Unit,
     onHint: (String) -> Unit,
 ) {
     val accentColor = MaterialTheme.colorScheme.primary
@@ -1079,6 +1111,8 @@ private fun DetailPostHeaderBody(
                     onAuthorClick = { rtUid ->
                         if (rtUid.isNotBlank()) onOpenUserProfile(rtUid)
                     },
+                    onImageClick = onOpenImageViewer,
+                    onDownloadImageClick = onDownloadImage,
                 )
             }
         }
@@ -1106,13 +1140,14 @@ private fun DetailPostHeaderBody(
                     itemsIndexed(
                         items = imageItems,
                         key = { index, item -> "detail_${post.id}_img_${index}_${item.bmiddleUrl}" },
-                    ) { _, media ->
+                    ) { index, media ->
                         PostMediaCard(
                             media = media,
                             galleryHeight = 208.dp,
                             maxCardWidth = maxCardWidth,
                             cornerRadius = 12.dp,
-                            onDownloadClick = { onHint("原图下载 · Phase 2B 接入 MediaStore") },
+                            onClick = { onOpenImageViewer(imageItems, index) },
+                            onDownloadClick = { onDownloadImage(media) },
                         )
                     }
                 }

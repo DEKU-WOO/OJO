@@ -69,6 +69,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import com.ojo.app.data.db.entity.PostEntity
+import com.ojo.app.data.db.model.PostMediaItem
 import com.ojo.app.data.feed.FeedRepository
 import com.ojo.app.data.feed.MyCommentItem
 import com.ojo.app.data.session.UserProfile
@@ -93,6 +94,8 @@ fun MyInteractionsScreen(
     userProfile: UserProfile,
     feedRepository: FeedRepository,
     onBack: () -> Unit,
+    onOpenImageViewer: (images: List<PostMediaItem>, initialIndex: Int) -> Unit = { _, _ -> },
+    onDownloadImage: (media: PostMediaItem) -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
@@ -233,12 +236,16 @@ fun MyInteractionsScreen(
                     mode = ArchivePostMode.LIKES,
                     feedRepository = feedRepository,
                     onShowHint = showHint,
+                    onOpenImageViewer = onOpenImageViewer,
+                    onDownloadImage = onDownloadImage,
                 )
 
                 else -> MyArchivePostsTab(
                     mode = ArchivePostMode.FAVORITES,
                     feedRepository = feedRepository,
                     onShowHint = showHint,
+                    onOpenImageViewer = onOpenImageViewer,
+                    onDownloadImage = onDownloadImage,
                 )
             }
         }
@@ -601,6 +608,8 @@ private fun MyArchivePostsTab(
     mode: ArchivePostMode,
     feedRepository: FeedRepository,
     onShowHint: (String) -> Unit,
+    onOpenImageViewer: (images: List<PostMediaItem>, initialIndex: Int) -> Unit,
+    onDownloadImage: (media: PostMediaItem) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
@@ -756,6 +765,8 @@ private fun MyArchivePostsTab(
                         onFetchRetweetLongText = { rtId ->
                             feedRepository.fetchLongTextDirect(rtId)
                         },
+                        onImageClick = onOpenImageViewer,
+                        onDownloadImageClick = onDownloadImage,
                         onMoreClick = { onShowHint("更多操作可在关注流卡片使用") },
                     )
                 }

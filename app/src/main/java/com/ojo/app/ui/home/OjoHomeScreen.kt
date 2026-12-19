@@ -107,6 +107,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -119,9 +121,14 @@ import com.ojo.app.data.db.entity.BlockRuleEntity
 import com.ojo.app.data.db.entity.BlockRuleType
 import com.ojo.app.data.db.entity.FeedGroupEntity
 import com.ojo.app.data.db.entity.PostEntity
+import com.ojo.app.data.db.model.MediaType
+import com.ojo.app.data.db.model.PostMediaItem
+import com.ojo.app.data.db.model.RetweetedPostPayload
 import com.ojo.app.data.detail.DetailTab
 import com.ojo.app.data.detail.PostDetailRepository
 import com.ojo.app.data.feed.FeedRepository
+import com.ojo.app.data.media.MediaSaveResult
+import com.ojo.app.data.media.OjoMediaSaveManager
 import com.ojo.app.data.network.PostChangeBus
 import com.ojo.app.data.preferences.FeedPreferencesRepository
 import com.ojo.app.data.preferences.ThemeMode
@@ -145,9 +152,12 @@ import com.ojo.app.ui.components.rememberOjoParallaxDrawerState
 import com.ojo.app.ui.detail.PostDetailScreen
 import com.ojo.app.ui.detail.PostDetailViewModel
 import com.ojo.app.ui.interactions.MyInteractionsScreen
+import com.ojo.app.ui.media.FullscreenImageViewer
+import com.ojo.app.ui.media.ImageViewerRequest
 import com.ojo.app.ui.profile.UserProfileScreen
 import com.ojo.app.ui.profile.UserProfileViewModel
 import com.ojo.app.ui.settings.OjoSettingsScreen
+import kotlinx.serialization.json.Json
 import okhttp3.OkHttpClient
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -156,6 +166,11 @@ import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlin.math.exp
+
+private val HomeMediaJson = Json {
+    ignoreUnknownKeys = true
+    isLenient = true
+}
 
 private enum class RefreshRelayPhase {
     IDLE,
@@ -226,7 +241,14 @@ fun OjoHomeScreen(
     var activeInteractionsTab by rememberSaveable { mutableStateOf<Int?>(null) }
     var navStack by remember { mutableStateOf<List<HomeSubRoute>>(emptyList()) }
     var shareLongImagePost by remember { mutableStateOf<PostEntity?>(null) }
-    BackHandler(enabled = navStack.isNotEmpty() && !showSettings && activeInteractionsTab == null && shareLongImagePost == null) {
+    var activeImageViewer by remember { mutableStateOf<ImageViewerRequest?>(null) }
+    BackHandler(
+        enabled = navStack.isNotEmpty() &&
+            !showSettings &&
+            activeInteractionsTab == null &&
+            shareLongImagePost == null &&
+            activeImageViewer == null,
+    ) {
         navStack = navStack.dropLast(1)
     }
     var selectedTabIndex by rememberSaveable { mutableIntStateOf(0) }
@@ -572,6 +594,66 @@ fun OjoHomeScreen(
     }
 
     val hostContext = LocalContext.current
+    val saveSingleImage: (PostMediaItem) -> Unit = { media ->
+        scope.launch {
+            if (media.type == MediaType.LIVE_PHOTO && media.livePhotoVideoUrl.isNotBlank()) {
+                showHint("正在封装实况动态照片…")
+            }
+            when (val result = OjoMediaSaveManager.saveMedia(hostContext, media, okHttpClient)) {
+                is MediaSaveResult.Success -> {
+                    showHint(
+                        result.notice ?: if (result.savedAsMotionPhoto) {
+                            "已保存实况动态照片至 Download/OJO/Images"
+                        } else {
+                            "已保存原图至 Download/OJO/Images"
+                        },
+                    )
+                }
+                is MediaSaveResult.Failure -> showHint(result.reason)
+            }
+        }
+    }
+    val saveAllPostImages: (PostEntity) -> Unit = { post ->
+        val ownImages = runCatching {
+            HomeMediaJson.decodeFromString<List<PostMediaItem>>(post.mediaJson)
+        }.getOrDefault(emptyList()).filter { it.type != MediaType.VIDEO }
+        val targetImages = if (ownImages.isNotEmpty()) {
+            ownImages
+        } else {
+            post.retweetedJson?.takeIf { it.isNotBlank() }?.let { raw ->
+                runCatching { HomeMediaJson.decodeFromString<RetweetedPostPayload>(raw) }
+                    .getOrNull()
+                    ?.media
+                    ?.filter { it.type != MediaType.VIDEO }
+            }.orEmpty()
+        }
+        if (targetImages.isEmpty()) {
+            showHint("该条微博没有可保存的图片")
+        } else {
+            scope.launch {
+                showHint("正在保存 1/${targetImages.size}…")
+                val result = OjoMediaSaveManager.saveAllMediaSequentially(
+                    context = hostContext,
+                    items = targetImages,
+                    okHttpClient = okHttpClient,
+                    onProgress = { cur, total ->
+                        showHint("正在保存 $cur/$total…")
+                    },
+                )
+                showHint(result.toSummaryMessage())
+            }
+        }
+    }
+    val openImageViewer: (List<PostMediaItem>, Int) -> Unit = { images, initialIndex ->
+        val filtered = images.filter { it.type != MediaType.VIDEO }
+        if (filtered.isNotEmpty()) {
+            activeImageViewer = ImageViewerRequest(
+                images = filtered,
+                initialIndex = initialIndex.coerceIn(0, filtered.lastIndex),
+            )
+        }
+    }
+
     var lastBackPressElapsed by remember { mutableLongStateOf(0L) }
     val isHomeRootActive = navStack.isEmpty() &&
         !showSettings &&
@@ -579,6 +661,7 @@ fun OjoHomeScreen(
         !drawerState.isOpen &&
         moreSheetPost == null &&
         shareLongImagePost == null &&
+        activeImageViewer == null &&
         !showKeywordBlockDialog &&
         startupUpdateRelease == null
     BackHandler(enabled = isHomeRootActive) {
@@ -980,6 +1063,8 @@ fun OjoHomeScreen(
                                                                 navStack = navStack + HomeSubRoute.Profile(rtUid)
                                                             }
                                                         },
+                                                        onImageClick = openImageViewer,
+                                                        onDownloadImageClick = saveSingleImage,
                                                         onActionClick = showHint,
                                                         onLikeClick = {
                                                             scope.launch {
@@ -1316,6 +1401,8 @@ fun OjoHomeScreen(
                                 onGenerateLongImage = { targetPost ->
                                     shareLongImagePost = targetPost
                                 },
+                                onOpenImageViewer = openImageViewer,
+                                onDownloadImage = saveSingleImage,
                                 sharedTransitionScope = this@SharedTransitionLayout,
                                 animatedVisibilityScope = this@AnimatedContent,
                                 sharedBoundsKey = activeRoute.sharedBoundsKey,
@@ -1353,6 +1440,8 @@ fun OjoHomeScreen(
                                 onGenerateLongImage = { targetPost ->
                                     shareLongImagePost = targetPost
                                 },
+                                onOpenImageViewer = openImageViewer,
+                                onDownloadImage = saveSingleImage,
                             )
                         }
                     }
@@ -1371,6 +1460,8 @@ fun OjoHomeScreen(
                 userProfile = session.userProfile,
                 feedRepository = feedRepository,
                 onBack = { activeInteractionsTab = null },
+                onOpenImageViewer = openImageViewer,
+                onDownloadImage = saveSingleImage,
             )
         }
 
@@ -1431,8 +1522,9 @@ fun OjoHomeScreen(
                     title = "保存全部原图",
                     subtitle = "导出至 Download/OJO/Images",
                     onClick = {
+                        val target = activePost
                         moreSheetPost = null
-                        showHint("保存全部原图 · Phase 2B 接入")
+                        saveAllPostImages(target)
                     },
                 )
                 SheetActionRow(
@@ -1539,6 +1631,25 @@ fun OjoHomeScreen(
             updateManager = updateManager,
             onDismiss = { startupUpdateRelease = null },
         )
+    }
+
+    val viewerRequest = activeImageViewer
+    if (viewerRequest != null) {
+        Dialog(
+            onDismissRequest = { activeImageViewer = null },
+            properties = DialogProperties(
+                usePlatformDefaultWidth = false,
+                decorFitsSystemWindows = false,
+                dismissOnBackPress = true,
+                dismissOnClickOutside = false,
+            ),
+        ) {
+            FullscreenImageViewer(
+                request = viewerRequest,
+                okHttpClient = okHttpClient,
+                onDismiss = { activeImageViewer = null },
+            )
+        }
     }
 }
 

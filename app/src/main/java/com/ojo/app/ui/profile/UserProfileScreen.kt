@@ -94,6 +94,8 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
 import com.ojo.app.data.db.entity.PostEntity
+import com.ojo.app.data.db.model.MediaType
+import com.ojo.app.data.db.model.PostMediaItem
 import com.ojo.app.data.detail.DetailTab
 import com.ojo.app.data.profile.FollowRelation
 import com.ojo.app.data.profile.ProfileTimelineTab
@@ -113,6 +115,8 @@ fun UserProfileScreen(
     onOpenUserProfile: (uid: String) -> Unit,
     onOpenMyInteractions: () -> Unit,
     onGenerateLongImage: (PostEntity) -> Unit,
+    onOpenImageViewer: (images: List<PostMediaItem>, initialIndex: Int) -> Unit = { _, _ -> },
+    onDownloadImage: (media: PostMediaItem) -> Unit = {},
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
@@ -273,6 +277,24 @@ fun UserProfileScreen(
                         onToggleFollow = viewModel::toggleFollow,
                         onMessageClick = { showMessage("私信功能 · Phase 3 消息中心接入") },
                         onMyInteractionsClick = onOpenMyInteractions,
+                        onAvatarClick = { avatarUrl ->
+                            if (avatarUrl.isNotBlank()) {
+                                val hdCandidate = avatarUrl
+                                    .replace(Regex("""/orj(?:180|360|480)/"""), "/large/")
+                                    .replace(Regex("""\.(?:180|100|50)(?=\.)"""), ".1080")
+                                onOpenImageViewer(
+                                    listOf(
+                                        PostMediaItem(
+                                            type = MediaType.IMAGE,
+                                            thumbnailUrl = avatarUrl,
+                                            bmiddleUrl = avatarUrl,
+                                            largeUrl = hdCandidate.ifBlank { avatarUrl },
+                                        ),
+                                    ),
+                                    0,
+                                )
+                            }
+                        },
                         onRetryProfile = viewModel::loadInitial,
                     )
                 }
@@ -372,6 +394,8 @@ fun UserProfileScreen(
                                         onOpenUserProfile(rtUid)
                                     }
                                 },
+                                onImageClick = onOpenImageViewer,
+                                onDownloadImageClick = onDownloadImage,
                                 onActionClick = ::showMessage,
                                 onLikeClick = { viewModel.toggleLike(post) },
                                 onFavoriteClick = { viewModel.toggleFavorite(post) },
@@ -519,6 +543,7 @@ private fun ProfileHeaderSection(
     onToggleFollow: () -> Unit,
     onMessageClick: () -> Unit,
     onMyInteractionsClick: () -> Unit,
+    onAvatarClick: (String) -> Unit,
     onRetryProfile: () -> Unit,
 ) {
     val backgroundColor = MaterialTheme.colorScheme.background
@@ -605,6 +630,7 @@ private fun ProfileHeaderSection(
             verticalAlignment = Alignment.Bottom,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
+            val avatarUrl = profile?.avatarUrl.orEmpty()
             Box(
                 modifier = Modifier
                     .offset(y = (-34).dp)
@@ -614,7 +640,14 @@ private fun ProfileHeaderSection(
                     .border(3.dp, backgroundColor, CircleShape)
                     .padding(3.dp)
                     .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.primaryContainer),
+                    .background(MaterialTheme.colorScheme.primaryContainer)
+                    .then(
+                        if (avatarUrl.isNotBlank()) {
+                            Modifier.clickable { onAvatarClick(avatarUrl) }
+                        } else {
+                            Modifier
+                        },
+                    ),
                 contentAlignment = Alignment.Center,
             ) {
                 if (!profile?.avatarUrl.isNullOrBlank()) {

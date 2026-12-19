@@ -133,6 +133,7 @@ dependencies {
 
     implementation(libs.jsoup)
     implementation(libs.zxing.core)
+    implementation(libs.telephoto.zoomable.image.coil3)
 
     debugImplementation(libs.androidx.compose.ui.tooling)
 }

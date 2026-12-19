@@ -111,6 +111,8 @@ fun FeedPostItem(
     onRetweetClick: ((RetweetedPostPayload) -> Unit)? = null,
     onAuthorClick: ((String) -> Unit)? = null,
     onRetweetAuthorClick: ((String) -> Unit)? = null,
+    onImageClick: ((images: List<PostMediaItem>, initialIndex: Int) -> Unit)? = null,
+    onDownloadImageClick: ((media: PostMediaItem) -> Unit)? = null,
 ) {
     val accentColor = MaterialTheme.colorScheme.primary
     val haptic = LocalHapticFeedback.current
@@ -303,6 +305,8 @@ fun FeedPostItem(
                             null
                         },
                         onAuthorClick = onRetweetAuthorClick,
+                        onImageClick = onImageClick,
+                        onDownloadImageClick = onDownloadImageClick,
                     )
                 }
 
@@ -331,13 +335,24 @@ fun FeedPostItem(
                     itemsIndexed(
                         items = imageItems,
                         key = { index, item -> "${post.id}_img_${index}_${item.bmiddleUrl}" },
-                    ) { _, media ->
+                    ) { index, media ->
                         PostMediaCard(
                             media = media,
                             galleryHeight = 186.dp,
                             maxCardWidth = maxCardWidth,
                             cornerRadius = 12.dp,
-                            onDownloadClick = { onActionClick("原图下载 · Phase 2 接入 MediaStore") },
+                            onClick = if (onImageClick != null) {
+                                { onImageClick(imageItems, index) }
+                            } else {
+                                null
+                            },
+                            onDownloadClick = {
+                                if (onDownloadImageClick != null) {
+                                    onDownloadImageClick(media)
+                                } else {
+                                    onActionClick("原图下载 · 正在准备")
+                                }
+                            },
                         )
                     }
                 }
@@ -515,6 +530,8 @@ internal fun RepostBlock(
     onActionClick: (String) -> Unit,
     onClick: (() -> Unit)? = null,
     onAuthorClick: ((String) -> Unit)? = null,
+    onImageClick: ((images: List<PostMediaItem>, initialIndex: Int) -> Unit)? = null,
+    onDownloadImageClick: ((media: PostMediaItem) -> Unit)? = null,
 ) {
     val accentColor = MaterialTheme.colorScheme.primary
     val scope = rememberCoroutineScope()
@@ -656,13 +673,24 @@ internal fun RepostBlock(
                         itemsIndexed(
                             items = repostImages,
                             key = { idx, item -> "rt_${repost.id}_${idx}_${item.bmiddleUrl}" },
-                        ) { _, img ->
+                        ) { idx, img ->
                             PostMediaCard(
                                 media = img,
                                 galleryHeight = 158.dp,
                                 maxCardWidth = maxCardWidth,
                                 cornerRadius = 10.dp,
-                                onDownloadClick = { onActionClick("原图下载 · Phase 2 接入 MediaStore") },
+                                onClick = if (onImageClick != null) {
+                                    { onImageClick(repostImages, idx) }
+                                } else {
+                                    null
+                                },
+                                onDownloadClick = {
+                                    if (onDownloadImageClick != null) {
+                                        onDownloadImageClick(img)
+                                    } else {
+                                        onActionClick("原图下载 · 正在准备")
+                                    }
+                                },
                             )
                         }
                     }
@@ -785,6 +813,7 @@ internal fun PostMediaCard(
     galleryHeight: Dp,
     maxCardWidth: Dp,
     cornerRadius: Dp = 12.dp,
+    onClick: (() -> Unit)? = null,
     onDownloadClick: () -> Unit,
 ) {
     val cardWidth = remember(media.width, media.height, galleryHeight, maxCardWidth) {
@@ -797,7 +826,8 @@ internal fun PostMediaCard(
             .width(cardWidth)
             .height(galleryHeight)
             .clip(RoundedCornerShape(cornerRadius))
-            .background(MaterialTheme.colorScheme.surfaceContainer),
+            .background(MaterialTheme.colorScheme.surfaceContainer)
+            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier),
     ) {
         FallbackMediaAsyncImage(
             media = media,
