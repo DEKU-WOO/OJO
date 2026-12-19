@@ -5,10 +5,13 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.BitmapRegionDecoder
 import android.graphics.BitmapShader
 import android.graphics.Canvas
+import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
@@ -53,12 +56,18 @@ data class GeneratedLongImage(
     val width: Int,
     val height: Int,
     val wasTruncated: Boolean,
+    val omittedImageCount: Int = 0,
 )
 
 object LongImageShareGenerator {
 
     private const val CANVAS_WIDTH = 1080
     private const val MAX_CANVAS_HEIGHT = 16_000
+    private const val MAX_SHARED_IMAGES = 2
+    private const val MAX_SINGLE_IMAGE_HEIGHT = 2_200
+    private const val TALL_CROP_FADE_HEIGHT = 180f
+    private const val OMITTED_BANNER_HEIGHT = 76
+    private const val OMITTED_BANNER_GAP = 16
     private const val OUTER_PADDING = 56
     private const val CONTENT_WIDTH = CANVAS_WIDTH - OUTER_PADDING * 2
     private const val REPOST_INNER_PADDING = 36
@@ -77,7 +86,11 @@ object LongImageShareGenerator {
     private const val COLOR_DIVIDER = 0x246E5778
     private const val COLOR_PLACEHOLDER = 0xFFECD5F2.toInt()
     private const val COLOR_WHITE = 0xFFFFFFFF.toInt()
+    private const val COLOR_TRANSPARENT_WHITE = 0x00FFFFFF
+    private const val COLOR_WHITE_FADE_MID = 0xE6FFFFFF.toInt()
     private const val COLOR_PLAY_SCRIM = 0x66000000
+    private const val COLOR_OMITTED_BANNER_BG = 0xFFF3E8FF.toInt()
+    private const val COLOR_OMITTED_BANNER_TEXT = 0xFF7C3AED.toInt()
 
     private val shareJson = Json {
         ignoreUnknownKeys = true
@@ -89,6 +102,7 @@ object LongImageShareGenerator {
         val targetWidth: Int,
         val targetHeight: Int,
         val isVideoCover: Boolean,
+        val isTallCropped: Boolean,
     )
 
     suspend fun generate(
@@ -140,7 +154,16 @@ object LongImageShareGenerator {
                 ""
             }
 
-            // 3) Download avatar & probe post / repost image bytes to temp files (OOM-safe)
+            // 3) Hard-limit to at most 2 images total across main post and retweeted post.
+            //    If main post has no images, take up to 2 from the retweeted post.
+            val repostMediaItems = baseRetweet?.media.orEmpty()
+            val totalImageCount = mediaItems.size + repostMediaItems.size
+            val mainMediaToDraw = mediaItems.take(MAX_SHARED_IMAGES)
+            val remainingQuota = (MAX_SHARED_IMAGES - mainMediaToDraw.size).coerceAtLeast(0)
+            val repostMediaToDraw = if (remainingQuota > 0) repostMediaItems.take(remainingQuota) else emptyList()
+            val omittedImageCount = (totalImageCount - MAX_SHARED_IMAGES).coerceAtLeast(0)
+
+            // Download avatar & probe selected image bytes to temp files (OOM-safe)
             val avatarFile = downloadImageToTemp(
                 context = context,
                 candidates = listOf(post.authorAvatarUrl),
@@ -151,17 +174,17 @@ object LongImageShareGenerator {
 
             val mainPreparedImages = prepareMediaList(
                 context = context,
-                mediaItems = mediaItems,
+                mediaItems = mainMediaToDraw,
                 targetWidth = CONTENT_WIDTH,
                 okHttpClient = okHttpClient,
                 tmpDir = tmpDir,
                 prefix = "main_${post.id}",
                 tempFiles = tempFiles,
             )
-            val repostPreparedImages = if (baseRetweet != null) {
+            val repostPreparedImages = if (baseRetweet != null && repostMediaToDraw.isNotEmpty()) {
                 prepareMediaList(
                     context = context,
-                    mediaItems = baseRetweet.media,
+                    mediaItems = repostMediaToDraw,
                     targetWidth = REPOST_CONTENT_WIDTH,
                     okHttpClient = okHttpClient,
                     tmpDir = tmpDir,
@@ -212,6 +235,9 @@ object LongImageShareGenerator {
                 cursorY += bodyLayout.height + 34
             }
 
+            val showOmittedBannerInRepost = omittedImageCount > 0 && repostPreparedImages.isNotEmpty()
+            val showOmittedBannerInMain = omittedImageCount > 0 && !showOmittedBannerInRepost && mainPreparedImages.isNotEmpty()
+
             // Reserve space for main images respecting MAX_CANVAS_HEIGHT
             val maxBodyEndY = MAX_CANVAS_HEIGHT - FOOTER_HEIGHT - 36
             var wasTruncated = false
@@ -220,7 +246,7 @@ object LongImageShareGenerator {
                 if (cursorY + img.targetHeight > maxBodyEndY) {
                     val remaining = maxBodyEndY - cursorY
                     if (remaining >= 260) {
-                        drawnMainImages += img.copy(targetHeight = remaining)
+                        drawnMainImages += img.copy(targetHeight = remaining, isTallCropped = true)
                         cursorY += remaining + IMAGE_GAP
                     }
                     wasTruncated = true
@@ -230,7 +256,11 @@ object LongImageShareGenerator {
                 cursorY += img.targetHeight + IMAGE_GAP
             }
             if (drawnMainImages.isNotEmpty()) {
-                cursorY += 12
+                cursorY -= IMAGE_GAP
+                if (showOmittedBannerInMain) {
+                    cursorY += OMITTED_BANNER_GAP + OMITTED_BANNER_HEIGHT
+                }
+                cursorY += 36
             }
 
             // Measure repost card
@@ -253,7 +283,12 @@ object LongImageShareGenerator {
                         drawnRepostImages += img
                         ry += img.targetHeight + IMAGE_GAP
                     }
-                    ry -= IMAGE_GAP
+                    if (drawnRepostImages.isNotEmpty()) {
+                        ry -= IMAGE_GAP
+                        if (showOmittedBannerInRepost) {
+                            ry += OMITTED_BANNER_GAP + OMITTED_BANNER_HEIGHT
+                        }
+                    }
                 }
                 repostCardBottom = (ry + REPOST_INNER_PADDING).coerceAtMost(maxBodyEndY)
                 cursorY = repostCardBottom + 36
@@ -328,7 +363,7 @@ object LongImageShareGenerator {
             }
 
             // Main images (decoded one at a time & recycled immediately)
-            for (img in drawnMainImages) {
+            for ((index, img) in drawnMainImages.withIndex()) {
                 val dstRect = RectF(
                     OUTER_PADDING.toFloat(),
                     drawY,
@@ -336,10 +371,24 @@ object LongImageShareGenerator {
                     drawY + img.targetHeight,
                 )
                 drawRoundedImageFile(canvas, img, dstRect, radius = 22f)
-                drawY += img.targetHeight + IMAGE_GAP
+                drawY += img.targetHeight
+                if (index < drawnMainImages.lastIndex) {
+                    drawY += IMAGE_GAP
+                }
             }
             if (drawnMainImages.isNotEmpty()) {
-                drawY += 12f
+                if (showOmittedBannerInMain) {
+                    drawY += OMITTED_BANNER_GAP
+                    drawOmittedImagesBanner(
+                        canvas = canvas,
+                        left = OUTER_PADDING.toFloat(),
+                        top = drawY,
+                        width = CONTENT_WIDTH.toFloat(),
+                        omittedCount = omittedImageCount,
+                    )
+                    drawY += OMITTED_BANNER_HEIGHT
+                }
+                drawY += 36f
             }
 
             // Repost card
@@ -374,7 +423,7 @@ object LongImageShareGenerator {
                 }
                 if (drawnRepostImages.isNotEmpty()) {
                     ry += 24f
-                    for (img in drawnRepostImages) {
+                    for ((index, img) in drawnRepostImages.withIndex()) {
                         val dstRect = RectF(
                             rtLeft,
                             ry,
@@ -382,7 +431,20 @@ object LongImageShareGenerator {
                             ry + img.targetHeight,
                         )
                         drawRoundedImageFile(canvas, img, dstRect, radius = 18f)
-                        ry += img.targetHeight + IMAGE_GAP
+                        ry += img.targetHeight
+                        if (index < drawnRepostImages.lastIndex) {
+                            ry += IMAGE_GAP
+                        }
+                    }
+                    if (showOmittedBannerInRepost) {
+                        ry += OMITTED_BANNER_GAP
+                        drawOmittedImagesBanner(
+                            canvas = canvas,
+                            left = rtLeft,
+                            top = ry,
+                            width = REPOST_CONTENT_WIDTH.toFloat(),
+                            omittedCount = omittedImageCount,
+                        )
                     }
                 }
             }
@@ -460,6 +522,7 @@ object LongImageShareGenerator {
                     width = CANVAS_WIDTH,
                     height = totalHeight,
                     wasTruncated = wasTruncated,
+                    omittedImageCount = omittedImageCount,
                 ),
             )
         } catch (t: Throwable) {
@@ -564,13 +627,19 @@ object LongImageShareGenerator {
             if (bounds.outWidth <= 2 || bounds.outHeight <= 2) return@forEachIndexed
 
             val aspect = bounds.outHeight.toFloat() / bounds.outWidth.toFloat()
-            val maxSingleHeight = if (isVideo) 680 else 2800
-            val targetHeight = (targetWidth * aspect).roundToInt().coerceIn(220, maxSingleHeight)
+            val naturalHeight = (targetWidth * aspect).roundToInt()
+            val isTallCropped = !isVideo && naturalHeight > MAX_SINGLE_IMAGE_HEIGHT
+            val targetHeight = if (isVideo) {
+                naturalHeight.coerceIn(220, 680)
+            } else {
+                naturalHeight.coerceIn(220, MAX_SINGLE_IMAGE_HEIGHT)
+            }
             prepared += PreparedImage(
                 file = file,
                 targetWidth = targetWidth,
                 targetHeight = targetHeight,
                 isVideoCover = isVideo,
+                isTallCropped = isTallCropped,
             )
         }
         return prepared
@@ -623,16 +692,17 @@ object LongImageShareGenerator {
     private fun decodeSampledBitmap(
         file: File,
         reqWidth: Int,
+        @Suppress("UNUSED_PARAMETER")
         reqHeight: Int,
     ): Bitmap? {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeFile(file.absolutePath, bounds)
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
 
+        // Only downsample when the source width is at least 2x the target draw width
+        // to keep text and fine details crisp inside the 1080px share canvas.
         var inSampleSize = 1
-        val halfH = bounds.outHeight / 2
-        val halfW = bounds.outWidth / 2
-        while (halfH / inSampleSize >= reqHeight && halfW / inSampleSize >= reqWidth) {
+        while (bounds.outWidth / (inSampleSize * 2) >= reqWidth) {
             inSampleSize *= 2
         }
         val opts = BitmapFactory.Options().apply {
@@ -642,31 +712,102 @@ object LongImageShareGenerator {
         return runCatching { BitmapFactory.decodeFile(file.absolutePath, opts) }.getOrNull()
     }
 
+    @Suppress("DEPRECATION")
+    private fun decodeTopRegionBitmap(
+        file: File,
+        targetWidth: Int,
+        targetHeight: Int,
+    ): Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file.absolutePath, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+
+        val dstRatio = targetHeight.toFloat() / targetWidth.toFloat()
+        val cropHeightPx = (bounds.outWidth * dstRatio).roundToInt().coerceIn(1, bounds.outHeight)
+        var inSampleSize = 1
+        while (bounds.outWidth / (inSampleSize * 2) >= targetWidth) {
+            inSampleSize *= 2
+        }
+        val opts = BitmapFactory.Options().apply {
+            this.inSampleSize = inSampleSize
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+        }
+        val regionBmp = runCatching {
+            val decoder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                BitmapRegionDecoder.newInstance(file.absolutePath)
+            } else {
+                BitmapRegionDecoder.newInstance(file.absolutePath, false)
+            }
+            try {
+                decoder.decodeRegion(Rect(0, 0, bounds.outWidth, cropHeightPx), opts)
+            } finally {
+                decoder.recycle()
+            }
+        }.getOrNull()
+        return regionBmp ?: decodeSampledBitmap(file, targetWidth, targetHeight)
+    }
+
     private fun drawRoundedImageFile(
         canvas: Canvas,
         item: PreparedImage,
         dstRect: RectF,
         radius: Float,
     ) {
-        val bmp = decodeSampledBitmap(item.file, item.targetWidth, item.targetHeight) ?: return
+        val bmp = if (item.isTallCropped) {
+            decodeTopRegionBitmap(item.file, item.targetWidth, item.targetHeight)
+        } else {
+            decodeSampledBitmap(item.file, item.targetWidth, item.targetHeight)
+        } ?: return
         try {
             val clipPath = Path().apply { addRoundRect(dstRect, radius, radius, Path.Direction.CW) }
             canvas.save()
             canvas.clipPath(clipPath)
 
-            // Center-crop scaling inside dstRect
-            val srcRatio = bmp.width.toFloat() / bmp.height.toFloat()
             val dstRatio = dstRect.width() / dstRect.height()
-            val srcRect = if (srcRatio > dstRatio) {
+            val srcRatio = bmp.width.toFloat() / bmp.height.toFloat()
+            val srcRect = if (item.isTallCropped) {
+                // Anchor strictly to the top edge for tall image excerpts.
+                val cropH = (bmp.width / dstRatio).roundToInt().coerceIn(1, bmp.height)
+                Rect(0, 0, bmp.width, cropH)
+            } else if (srcRatio > dstRatio) {
                 val cropW = bmp.height * dstRatio
                 val left = ((bmp.width - cropW) / 2f).roundToInt()
-                android.graphics.Rect(left, 0, (left + cropW).roundToInt(), bmp.height)
+                Rect(left, 0, (left + cropW).roundToInt(), bmp.height)
             } else {
                 val cropH = bmp.width / dstRatio
                 val top = ((bmp.height - cropH) / 2f).roundToInt()
-                android.graphics.Rect(0, top, bmp.width, (top + cropH).roundToInt())
+                Rect(0, top, bmp.width, (top + cropH).roundToInt())
             }
-            canvas.drawBitmap(bmp, srcRect, dstRect, Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG))
+            val bitmapPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG or Paint.DITHER_FLAG)
+            canvas.drawBitmap(bmp, srcRect, dstRect, bitmapPaint)
+
+            if (item.isTallCropped) {
+                val fadeTop = (dstRect.bottom - TALL_CROP_FADE_HEIGHT).coerceAtLeast(dstRect.top)
+                val fadePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    shader = LinearGradient(
+                        0f,
+                        fadeTop,
+                        0f,
+                        dstRect.bottom,
+                        intArrayOf(COLOR_TRANSPARENT_WHITE, COLOR_WHITE_FADE_MID, COLOR_WHITE),
+                        floatArrayOf(0f, 0.58f, 1f),
+                        Shader.TileMode.CLAMP,
+                    )
+                }
+                canvas.drawRect(dstRect.left, fadeTop, dstRect.right, dstRect.bottom, fadePaint)
+                val excerptPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = COLOR_ON_SURFACE_VARIANT
+                    textSize = 24f
+                    textAlign = Paint.Align.CENTER
+                    typeface = Typeface.create(Typeface.DEFAULT, Typeface.NORMAL)
+                }
+                canvas.drawText(
+                    "超长图片已节选",
+                    dstRect.centerX(),
+                    dstRect.bottom - 26f,
+                    excerptPaint,
+                )
+            }
 
             if (item.isVideoCover) {
                 val scrimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = COLOR_PLAY_SCRIM }
@@ -686,6 +827,30 @@ object LongImageShareGenerator {
         } finally {
             bmp.recycle()
         }
+    }
+
+    private fun drawOmittedImagesBanner(
+        canvas: Canvas,
+        left: Float,
+        top: Float,
+        width: Float,
+        omittedCount: Int,
+    ) {
+        val bannerRect = RectF(left, top, left + width, top + OMITTED_BANNER_HEIGHT)
+        val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = COLOR_OMITTED_BANNER_BG
+        }
+        canvas.drawRoundRect(bannerRect, 18f, 18f, bgPaint)
+
+        val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = COLOR_OMITTED_BANNER_TEXT
+            textSize = 28f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            textAlign = Paint.Align.CENTER
+        }
+        val text = "还有 $omittedCount 张图片未展示 · 扫码查看原微博"
+        val baseline = bannerRect.centerY() - (textPaint.descent() + textPaint.ascent()) / 2f
+        canvas.drawText(text, bannerRect.centerX(), baseline, textPaint)
     }
 
     private fun drawCircularBitmap(canvas: Canvas, bitmap: Bitmap, dstRect: RectF) {
