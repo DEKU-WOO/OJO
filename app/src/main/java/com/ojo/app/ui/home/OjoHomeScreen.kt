@@ -72,6 +72,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -127,8 +128,16 @@ import com.ojo.app.data.db.model.RetweetedPostPayload
 import com.ojo.app.data.detail.DetailTab
 import com.ojo.app.data.detail.PostDetailRepository
 import com.ojo.app.data.feed.FeedRepository
+import com.ojo.app.data.media.FeedImageQualityPolicy
+import com.ojo.app.data.media.LocalPreferBmiddleFeedImages
+import com.ojo.app.data.media.MediaQualityConfig
+import com.ojo.app.data.media.MediaQualityManager
 import com.ojo.app.data.media.MediaSaveResult
 import com.ojo.app.data.media.OjoMediaSaveManager
+import com.ojo.app.data.media.OjoNetworkType
+import com.ojo.app.data.media.OjoPlayerPool
+import com.ojo.app.data.media.VideoAutoPlayPolicy
+import com.ojo.app.data.media.VideoQualityPolicy
 import com.ojo.app.data.network.PostChangeBus
 import com.ojo.app.data.preferences.FeedPreferencesRepository
 import com.ojo.app.data.preferences.ThemeMode
@@ -153,7 +162,15 @@ import com.ojo.app.ui.detail.PostDetailScreen
 import com.ojo.app.ui.detail.PostDetailViewModel
 import com.ojo.app.ui.interactions.MyInteractionsScreen
 import com.ojo.app.ui.media.FullscreenImageViewer
+import com.ojo.app.ui.media.FullscreenVideoPlayer
 import com.ojo.app.ui.media.ImageViewerRequest
+import com.ojo.app.ui.media.LocalActiveInlineVideoPostId
+import com.ojo.app.ui.media.LocalFullscreenVideoActive
+import com.ojo.app.ui.media.LocalMediaQualityConfig
+import com.ojo.app.ui.media.LocalOjoNetworkType
+import com.ojo.app.ui.media.LocalOnDownloadVideo
+import com.ojo.app.ui.media.LocalOnOpenFullscreenVideo
+import com.ojo.app.ui.media.VideoPlayerRequest
 import com.ojo.app.ui.profile.UserProfileScreen
 import com.ojo.app.ui.profile.UserProfileViewModel
 import com.ojo.app.ui.settings.OjoSettingsScreen
@@ -218,10 +235,15 @@ fun OjoHomeScreen(
     postChangeBus: PostChangeBus,
     feedPreferences: FeedPreferencesRepository,
     themeMode: ThemeMode,
+    mediaQualityConfig: MediaQualityConfig,
+    currentNetworkType: OjoNetworkType,
     cacheConfig: CacheConfig,
     updateConfig: UpdateConfig,
     updateManager: AppUpdateManager,
     onSelectThemeMode: (ThemeMode) -> Unit,
+    onSelectFeedImageQuality: (FeedImageQualityPolicy) -> Unit,
+    onSelectVideoQuality: (VideoQualityPolicy) -> Unit,
+    onSelectVideoAutoPlay: (VideoAutoPlayPolicy) -> Unit,
     onSelectAutoCleanDays: (AutoCleanDays) -> Unit,
     onSelectTimelineMaxCount: (TimelineMaxCount) -> Unit,
     onSelectMediaDiskCacheLimit: (MediaDiskCacheLimit) -> Unit,
@@ -242,12 +264,15 @@ fun OjoHomeScreen(
     var navStack by remember { mutableStateOf<List<HomeSubRoute>>(emptyList()) }
     var shareLongImagePost by remember { mutableStateOf<PostEntity?>(null) }
     var activeImageViewer by remember { mutableStateOf<ImageViewerRequest?>(null) }
+    var activeVideoPlayer by remember { mutableStateOf<VideoPlayerRequest?>(null) }
+    var activeInlineVideoPostId by remember { mutableStateOf<String?>(null) }
     BackHandler(
         enabled = navStack.isNotEmpty() &&
             !showSettings &&
             activeInteractionsTab == null &&
             shareLongImagePost == null &&
-            activeImageViewer == null,
+            activeImageViewer == null &&
+            activeVideoPlayer == null,
     ) {
         navStack = navStack.dropLast(1)
     }
@@ -653,6 +678,96 @@ fun OjoHomeScreen(
             )
         }
     }
+    val openFullscreenVideo: (VideoPlayerRequest) -> Unit = { req ->
+        activeVideoPlayer = req
+    }
+    val downloadVideo: (String, PostMediaItem) -> Unit = { postId, video ->
+        scope.launch {
+            showHint("正在准备下载最高清 MP4…")
+            val res = OjoMediaSaveManager.saveVideoToDownloads(
+                context = hostContext,
+                videoQualities = video.videoVariants,
+                postId = postId,
+                okHttpClient = okHttpClient,
+                onProgress = { pct ->
+                    if (pct % 25 == 0 || pct == 100) {
+                        showHint("正在下载视频 $pct%…")
+                    }
+                },
+            )
+            when (res) {
+                is MediaSaveResult.Success -> showHint(res.notice ?: "已保存至 Download/OJO/Videos")
+                is MediaSaveResult.Failure -> showHint(res.reason)
+            }
+        }
+    }
+
+    // Track most-centered visible video card (>= 60% visible) once feed scroll settles for 250ms
+    val canAutoPlayInline = MediaQualityManager.shouldAutoPlayInlineVideo(
+        config = mediaQualityConfig,
+        networkType = currentNetworkType,
+    )
+    val feedTabVisible = selectedTabIndex == 0 &&
+        navStack.isEmpty() &&
+        !showSettings &&
+        activeInteractionsTab == null &&
+        activeImageViewer == null &&
+        activeVideoPlayer == null &&
+        !drawerState.isOpen
+
+    LaunchedEffect(feedTabVisible, canAutoPlayInline, selectedGroupId) {
+        if (!feedTabVisible || !canAutoPlayInline) {
+            activeInlineVideoPostId = null
+            if (activeVideoPlayer == null) {
+                OjoPlayerPool.pause()
+            }
+            return@LaunchedEffect
+        }
+        snapshotFlow {
+            Triple(
+                listState.isScrollInProgress,
+                listState.layoutInfo.visibleItemsInfo,
+                listState.layoutInfo.viewportSize.height,
+            )
+        }.collect { (scrolling, visibleItems, viewportHeight) ->
+            if (scrolling) {
+                return@collect
+            }
+            delay(250L)
+            if (listState.isScrollInProgress || viewportHeight <= 0) return@collect
+
+            val viewportCenter = viewportHeight / 2f
+            val currentPosts = latestPosts
+            var bestVideoKey: String? = null
+            var bestDistance = Float.MAX_VALUE
+
+            visibleItems.forEach { info ->
+                val post = currentPosts.getOrNull(info.index) ?: return@forEach
+                if (post.isGapMarker) return@forEach
+
+                val videoKey = resolvePostInlineVideoKey(post) ?: return@forEach
+                val itemTop = info.offset.coerceAtLeast(0)
+                val itemBottom = (info.offset + info.size).coerceAtMost(viewportHeight)
+                val visibleHeight = (itemBottom - itemTop).coerceAtLeast(0)
+                val visibleFraction = if (info.size > 0) visibleHeight.toFloat() / info.size.toFloat() else 0f
+                if (visibleFraction >= 0.60f) {
+                    val itemCenter = info.offset + info.size / 2f
+                    val dist = kotlin.math.abs(itemCenter - viewportCenter)
+                    if (dist < bestDistance) {
+                        bestDistance = dist
+                        bestVideoKey = videoKey
+                    }
+                }
+            }
+
+            if (activeInlineVideoPostId != bestVideoKey) {
+                activeInlineVideoPostId = bestVideoKey
+                if (bestVideoKey == null && activeVideoPlayer == null) {
+                    OjoPlayerPool.pause()
+                }
+            }
+        }
+    }
 
     var lastBackPressElapsed by remember { mutableLongStateOf(0L) }
     val isHomeRootActive = navStack.isEmpty() &&
@@ -662,6 +777,7 @@ fun OjoHomeScreen(
         moreSheetPost == null &&
         shareLongImagePost == null &&
         activeImageViewer == null &&
+        activeVideoPlayer == null &&
         !showKeywordBlockDialog &&
         startupUpdateRelease == null
     BackHandler(enabled = isHomeRootActive) {
@@ -879,6 +995,20 @@ fun OjoHomeScreen(
         }
     }
 
+    val preferBmiddleFeedImages = MediaQualityManager.preferBmiddleForFeed(
+        config = mediaQualityConfig,
+        networkType = currentNetworkType,
+    )
+
+    CompositionLocalProvider(
+        LocalPreferBmiddleFeedImages provides preferBmiddleFeedImages,
+        LocalMediaQualityConfig provides mediaQualityConfig,
+        LocalOjoNetworkType provides currentNetworkType,
+        LocalActiveInlineVideoPostId provides activeInlineVideoPostId,
+        LocalFullscreenVideoActive provides (activeVideoPlayer != null),
+        LocalOnOpenFullscreenVideo provides openFullscreenVideo,
+        LocalOnDownloadVideo provides downloadVideo,
+    ) {
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -1473,10 +1603,15 @@ fun OjoHomeScreen(
             OjoSettingsScreen(
                 feedRepository = feedRepository,
                 themeMode = themeMode,
+                mediaQualityConfig = mediaQualityConfig,
+                currentNetworkType = currentNetworkType,
                 cacheConfig = cacheConfig,
                 updateConfig = updateConfig,
                 updateManager = updateManager,
                 onSelectThemeMode = onSelectThemeMode,
+                onSelectFeedImageQuality = onSelectFeedImageQuality,
+                onSelectVideoQuality = onSelectVideoQuality,
+                onSelectVideoAutoPlay = onSelectVideoAutoPlay,
                 onSelectAutoCleanDays = onSelectAutoCleanDays,
                 onSelectTimelineMaxCount = onSelectTimelineMaxCount,
                 onSelectMediaDiskCacheLimit = onSelectMediaDiskCacheLimit,
@@ -1487,6 +1622,7 @@ fun OjoHomeScreen(
                 onBack = { showSettings = false },
             )
         }
+    }
     }
 
     // Hardware-corner-aligned ModalBottomSheet for post overflow actions
@@ -1650,6 +1786,47 @@ fun OjoHomeScreen(
                 onDismiss = { activeImageViewer = null },
             )
         }
+    }
+
+    val videoRequest = activeVideoPlayer
+    if (videoRequest != null) {
+        Dialog(
+            onDismissRequest = { activeVideoPlayer = null },
+            properties = DialogProperties(
+                usePlatformDefaultWidth = false,
+                decorFitsSystemWindows = false,
+                dismissOnBackPress = true,
+                dismissOnClickOutside = false,
+            ),
+        ) {
+            CompositionLocalProvider(
+                LocalMediaQualityConfig provides mediaQualityConfig,
+                LocalOjoNetworkType provides currentNetworkType,
+            ) {
+                FullscreenVideoPlayer(
+                    request = videoRequest,
+                    okHttpClient = okHttpClient,
+                    onDismiss = { activeVideoPlayer = null },
+                )
+            }
+        }
+    }
+}
+
+private fun resolvePostInlineVideoKey(post: PostEntity): String? {
+    val ownMedia = runCatching {
+        HomeMediaJson.decodeFromString<List<PostMediaItem>>(post.mediaJson)
+    }.getOrDefault(emptyList())
+    if (ownMedia.any { it.type == MediaType.VIDEO && it.videoVariants.isNotEmpty() }) {
+        return post.id
+    }
+    val rtRaw = post.retweetedJson?.takeIf { it.isNotBlank() } ?: return null
+    val rt = runCatching { HomeMediaJson.decodeFromString<RetweetedPostPayload>(rtRaw) }.getOrNull()
+        ?: return null
+    return if (rt.id.isNotBlank() && rt.media.any { it.type == MediaType.VIDEO && it.videoVariants.isNotEmpty() }) {
+        "rt_${rt.id}"
+    } else {
+        null
     }
 }
 

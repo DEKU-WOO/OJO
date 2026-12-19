@@ -968,13 +968,30 @@ object WeiboFeedParser {
         }
 
         val variants = mutableListOf<VideoQualityVariant>()
+        var videoWidth = 0
+        var videoHeight = 0
+
+        fun recordSize(w: Int, h: Int) {
+            if (videoWidth <= 0 && w > 0) videoWidth = w
+            if (videoHeight <= 0 && h > 0) videoHeight = h
+        }
+
         fun addVariant(label: String, rawUrl: String?, height: Int) {
             val url = normalizeUrl(rawUrl.orEmpty())
             if (url.isBlank()) return
             val isHls = url.contains(".m3u8", ignoreCase = true)
             if (variants.none { it.url == url }) {
+                val normalizedLabel = label.trim().ifBlank {
+                    when {
+                        isHls -> "HLS"
+                        height >= 1080 -> "1080P"
+                        height >= 720 -> "720P"
+                        height >= 540 -> "高清"
+                        else -> "标清"
+                    }
+                }
                 variants += VideoQualityVariant(
-                    label = label,
+                    label = normalizedLabel,
                     url = url,
                     height = height,
                     isHls = isHls,
@@ -989,6 +1006,41 @@ object WeiboFeedParser {
             addVariant("标清", u.str("mp4_ld_mp4"), 480)
         }
         mediaInfo?.let { m ->
+            recordSize(m.intValue("width"), m.intValue("height"))
+
+            // Newer playback_list format with per-quality metadata & dimensions
+            val playbackList = m["playback_list"] as? JsonArray
+            playbackList?.forEach { elem ->
+                val playInfo = (elem as? JsonObject)?.get("play_info") as? JsonObject ?: return@forEach
+                val playUrl = playInfo.str("url")
+                val mime = playInfo.str("mime").lowercase()
+                val h = playInfo.intValue("height")
+                val w = playInfo.intValue("width")
+                recordSize(w, h)
+                val qLabel = playInfo.str("quality_desc", "quality_label")
+                    .ifBlank {
+                        when {
+                            h >= 1080 -> "1080P"
+                            h >= 720 -> "720P"
+                            h >= 540 -> "540P"
+                            h > 0 -> "${h}P"
+                            else -> "标清"
+                        }
+                    }
+                if (playUrl.isNotBlank() && !mime.contains("audio")) {
+                    val isHls = playUrl.contains(".m3u8", ignoreCase = true) || mime.contains("mpegurl")
+                    val normalizedUrl = normalizeUrl(playUrl)
+                    if (variants.none { it.url == normalizedUrl }) {
+                        variants += VideoQualityVariant(
+                            label = qLabel,
+                            url = normalizedUrl,
+                            height = h.coerceAtLeast(if (isHls) 480 else 0),
+                            isHls = isHls,
+                        )
+                    }
+                }
+            }
+
             addVariant("1080P", m.str("mp4_1080p_mp4"), 1080)
             addVariant("720P", m.str("mp4_720p_mp4"), 720)
             addVariant("高清", m.str("stream_url_hd", "mp4_hd_url"), 540)
@@ -998,12 +1050,29 @@ object WeiboFeedParser {
 
         if (variants.isEmpty()) return null
 
-        val sortedVariants = variants.sortedByDescending { it.height }
+        val sortedVariants = variants
+            .sortedWith(
+                compareByDescending<VideoQualityVariant> { it.height }
+                    .thenBy { if (it.isHls) 1 else 0 },
+            )
+            .distinctBy { "${it.label}_${it.isHls}" }
+
+        val pagePicObj = pageInfo["page_pic"] as? JsonObject
         val picInfo = pageInfo["pic_info"] as? JsonObject
+        val picBigObj = picInfo?.get("pic_big") as? JsonObject
+        recordSize(
+            pagePicObj?.intValue("width") ?: 0,
+            pagePicObj?.intValue("height") ?: 0,
+        )
+        recordSize(
+            picBigObj?.intValue("width") ?: 0,
+            picBigObj?.intValue("height") ?: 0,
+        )
+
         val coverUrl = normalizeUrl(
-            (pageInfo["page_pic"] as? JsonObject)?.str("url").orEmpty()
+            pagePicObj?.str("url").orEmpty()
                 .ifBlank { pageInfo.str("page_pic") }
-                .ifBlank { (picInfo?.get("pic_big") as? JsonObject)?.str("url").orEmpty() }
+                .ifBlank { picBigObj?.str("url").orEmpty() }
                 .ifBlank { (picInfo?.get("pic_middle") as? JsonObject)?.str("url").orEmpty() },
         )
         val duration = mediaInfo?.intValue("duration") ?: 0
@@ -1014,6 +1083,8 @@ object WeiboFeedParser {
             bmiddleUrl = upgradeSinaImageToMw1024(coverUrl),
             fallbackBmiddleUrl = coverUrl,
             largeUrl = coverUrl,
+            width = videoWidth,
+            height = videoHeight,
             videoDurationSeconds = duration,
             videoVariants = sortedVariants,
         )

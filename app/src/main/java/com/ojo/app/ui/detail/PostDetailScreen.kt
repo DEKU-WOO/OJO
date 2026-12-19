@@ -1123,6 +1123,7 @@ private fun DetailPostHeaderBody(
                 InlineVideoCard(
                     video = videoItem,
                     onActionClick = onHint,
+                    postId = post.id,
                 )
             }
         }

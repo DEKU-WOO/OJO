@@ -18,6 +18,7 @@ import android.os.Environment
 import android.provider.MediaStore
 import com.ojo.app.data.db.model.MediaType
 import com.ojo.app.data.db.model.PostMediaItem
+import com.ojo.app.data.db.model.VideoQualityVariant
 import com.ojo.app.data.db.model.nonVideoImageUrl
 import com.ojo.app.data.db.model.upgradeSinaImageToLarge
 import com.ojo.app.data.db.model.upgradeSinaImageToMw1024
@@ -77,6 +78,7 @@ object OjoMediaSaveManager {
 
     private const val TAG = "MediaSave"
     private const val RELATIVE_IMAGES_DIR = "OJO/Images"
+    private const val RELATIVE_VIDEOS_DIR = "OJO/Videos"
     private const val TEMP_DIR_NAME = "ojo_temp_media"
     private const val DEFAULT_SAMPLE_BUFFER_BYTES = 2 * 1024 * 1024
     private const val MAX_SAMPLE_BUFFER_BYTES = 16 * 1024 * 1024
@@ -258,6 +260,68 @@ object OjoMediaSaveManager {
         )
     }
 
+    /**
+     * Download the highest-resolution progressive MP4 variant and export it atomically
+     * to Download/OJO/Videos/OJO_${postId}_${timestamp}.mp4 via MediaStore.Downloads.
+     */
+    suspend fun saveVideoToDownloads(
+        context: Context,
+        videoQualities: List<VideoQualityVariant>,
+        postId: String,
+        okHttpClient: OkHttpClient,
+        onProgress: ((percent: Int) -> Unit)? = null,
+    ): MediaSaveResult = withContext(Dispatchers.IO) {
+        val candidates = videoQualities
+            .filter { !it.isHls && !it.url.contains(".m3u8", ignoreCase = true) && it.url.isNotBlank() }
+            .sortedByDescending { it.height }
+        if (candidates.isEmpty()) {
+            val hasHls = videoQualities.any { it.isHls || it.url.contains(".m3u8", ignoreCase = true) }
+            return@withContext MediaSaveResult.Failure(
+                if (hasHls) "该视频仅提供 HLS 切片流，暂不支持离线保存" else "未找到可下载的视频源",
+            )
+        }
+
+        val appContext = context.applicationContext
+        val tempDir = File(appContext.cacheDir, TEMP_DIR_NAME).apply { mkdirs() }
+        val safePostId = postId.replace(Regex("[^A-Za-z0-9_-]"), "").ifBlank { "video" }
+        val tempFile = File(tempDir, "ojo_temp_vid_${safePostId}_${System.currentTimeMillis()}.mp4")
+        try {
+            var downloadedVariant: VideoQualityVariant? = null
+            for (variant in candidates) {
+                val ok = downloadToFileWithProgress(okHttpClient, variant.url, tempFile, onProgress)
+                if (ok && tempFile.length() > 1024L) {
+                    downloadedVariant = variant
+                    break
+                }
+            }
+            if (downloadedVariant == null) {
+                return@withContext MediaSaveResult.Failure("视频下载失败，请稍后重试")
+            }
+
+            val fileName = "OJO_${safePostId}_${System.currentTimeMillis()}.mp4"
+            val uri = writeFileToDownloads(
+                context = appContext,
+                sourceFile = tempFile,
+                fileName = fileName,
+                mimeType = "video/mp4",
+                relativeDir = RELATIVE_VIDEOS_DIR,
+            ) ?: return@withContext MediaSaveResult.Failure("写入 Download/$RELATIVE_VIDEOS_DIR 失败")
+
+            OjoAppLogger.i(TAG, "视频已保存: $fileName (${downloadedVariant.label}, ${tempFile.length()}B)")
+            MediaSaveResult.Success(
+                fileName = fileName,
+                uri = uri,
+                savedAsMotionPhoto = false,
+                notice = "已保存 ${downloadedVariant.label} 视频至 Download/OJO/Videos",
+            )
+        } catch (t: Throwable) {
+            OjoAppLogger.e(TAG, "视频下载异常: ${t.message}", t)
+            MediaSaveResult.Failure(t.message ?: "视频下载失败")
+        } finally {
+            runCatching { if (tempFile.exists()) tempFile.delete() }
+        }
+    }
+
     private fun tryBuildAndSaveMotionPhoto(
         context: Context,
         tempDir: File,
@@ -358,13 +422,14 @@ object OjoMediaSaveManager {
         sourceFile: File,
         fileName: String,
         mimeType: String,
+        relativeDir: String = RELATIVE_IMAGES_DIR,
     ): Uri? {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val resolver = context.contentResolver
             val values = ContentValues().apply {
                 put(MediaStore.Downloads.DISPLAY_NAME, fileName)
                 put(MediaStore.Downloads.MIME_TYPE, mimeType)
-                put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/$RELATIVE_IMAGES_DIR")
+                put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/$relativeDir")
                 put(MediaStore.Downloads.IS_PENDING, 1)
             }
             val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: return null
@@ -385,7 +450,7 @@ object OjoMediaSaveManager {
                 val scanPath = resolveMediaStoreFilePath(context, uri)
                     ?: File(
                         Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
-                        "$RELATIVE_IMAGES_DIR/$fileName",
+                        "$relativeDir/$fileName",
                     ).absolutePath
                 runCatching {
                     MediaScannerConnection.scanFile(
@@ -404,7 +469,7 @@ object OjoMediaSaveManager {
         } else {
             val dir = File(
                 Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
-                RELATIVE_IMAGES_DIR,
+                relativeDir,
             ).apply { mkdirs() }
             val dest = File(dir, fileName)
             return runCatching {
@@ -455,6 +520,13 @@ object OjoMediaSaveManager {
         client: OkHttpClient,
         url: String,
         target: File,
+    ): Boolean = downloadToFileWithProgress(client, url, target, onProgress = null)
+
+    private fun downloadToFileWithProgress(
+        client: OkHttpClient,
+        url: String,
+        target: File,
+        onProgress: ((percent: Int) -> Unit)?,
     ): Boolean = runCatching {
         val request = Request.Builder()
             .url(url)
@@ -465,8 +537,26 @@ object OjoMediaSaveManager {
         client.newCall(request).execute().use { response ->
             if (!response.isSuccessful) return false
             val body = response.body ?: return false
+            val contentLength = body.contentLength()
+            var totalRead = 0L
+            var lastPercent = -1
             BufferedOutputStream(FileOutputStream(target)).use { out ->
-                body.byteStream().copyTo(out, bufferSize = 64 * 1024)
+                val buffer = ByteArray(64 * 1024)
+                body.byteStream().use { input ->
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read <= 0) break
+                        out.write(buffer, 0, read)
+                        totalRead += read
+                        if (onProgress != null && contentLength > 0L) {
+                            val pct = ((totalRead * 100L) / contentLength).toInt().coerceIn(0, 100)
+                            if (pct != lastPercent && (pct - lastPercent >= 5 || pct == 100)) {
+                                lastPercent = pct
+                                onProgress(pct)
+                            }
+                        }
+                    }
+                }
                 out.flush()
             }
             target.isFile && target.length() > 256L

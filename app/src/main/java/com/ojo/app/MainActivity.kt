@@ -18,6 +18,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.toArgb
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.ojo.app.data.cache.CacheConfig
+import com.ojo.app.data.media.MediaQualityConfig
+import com.ojo.app.data.media.OjoNetworkType
+import com.ojo.app.data.media.OjoPlayerPool
 import com.ojo.app.data.preferences.ThemeMode
 import com.ojo.app.data.session.AuthState
 import com.ojo.app.data.update.UpdateConfig
@@ -42,6 +45,7 @@ class MainActivity : ComponentActivity() {
         val cachePreferences = app.cachePreferences
         val feedPreferences = app.feedPreferences
         val updatePreferences = app.updatePreferences
+        val mediaQualityManager = app.mediaQualityManager
         val appUpdateManager = app.appUpdateManager
         val sessionStorage = app.sessionStorage
         val captchaManager = app.captchaManager
@@ -60,6 +64,12 @@ class MainActivity : ComponentActivity() {
             )
             val updateConfig by updatePreferences.updateConfig.collectAsStateWithLifecycle(
                 initialValue = UpdateConfig(),
+            )
+            val mediaQualityConfig by mediaQualityManager.config.collectAsStateWithLifecycle(
+                initialValue = MediaQualityConfig(),
+            )
+            val currentNetworkType by mediaQualityManager.networkType.collectAsStateWithLifecycle(
+                initialValue = OjoNetworkType.WIFI,
             )
             val authState by sessionStorage.authState.collectAsStateWithLifecycle()
             val currentSession by sessionStorage.currentSession.collectAsStateWithLifecycle()
@@ -103,6 +113,8 @@ class MainActivity : ComponentActivity() {
                                 postChangeBus = postChangeBus,
                                 feedPreferences = feedPreferences,
                                 themeMode = themeMode,
+                                mediaQualityConfig = mediaQualityConfig,
+                                currentNetworkType = currentNetworkType,
                                 cacheConfig = cacheConfig,
                                 updateConfig = updateConfig,
                                 updateManager = appUpdateManager,
@@ -111,6 +123,15 @@ class MainActivity : ComponentActivity() {
                                     scope.launch {
                                         themePreferences.setThemeMode(mode)
                                     }
+                                },
+                                onSelectFeedImageQuality = { policy ->
+                                    scope.launch { mediaQualityManager.setFeedImageQuality(policy) }
+                                },
+                                onSelectVideoQuality = { policy ->
+                                    scope.launch { mediaQualityManager.setVideoQuality(policy) }
+                                },
+                                onSelectVideoAutoPlay = { policy ->
+                                    scope.launch { mediaQualityManager.setVideoAutoPlay(policy) }
                                 },
                                 onSelectAutoCleanDays = { days ->
                                     scope.launch { cachePreferences.setAutoCleanDays(days) }
@@ -182,5 +203,17 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        OjoPlayerPool.pause()
+    }
+
+    override fun onDestroy() {
+        if (isFinishing) {
+            OjoPlayerPool.release()
+        }
+        super.onDestroy()
     }
 }

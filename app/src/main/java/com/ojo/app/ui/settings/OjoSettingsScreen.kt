@@ -39,6 +39,7 @@ import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.HelpOutline
 import androidx.compose.material.icons.outlined.Palette
+import androidx.compose.material.icons.outlined.PlayCircleOutline
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.Button
@@ -81,6 +82,11 @@ import com.ojo.app.data.cache.MediaDiskCacheLimit
 import com.ojo.app.data.cache.OjoCacheManager
 import com.ojo.app.data.cache.TimelineMaxCount
 import com.ojo.app.data.feed.FeedRepository
+import com.ojo.app.data.media.FeedImageQualityPolicy
+import com.ojo.app.data.media.MediaQualityConfig
+import com.ojo.app.data.media.OjoNetworkType
+import com.ojo.app.data.media.VideoAutoPlayPolicy
+import com.ojo.app.data.media.VideoQualityPolicy
 import com.ojo.app.data.preferences.ThemeMode
 import com.ojo.app.data.update.AppUpdateManager
 import com.ojo.app.data.update.UpdateConfig
@@ -96,6 +102,7 @@ private enum class SettingsPage(
 ) {
     MAIN("设置", "settings/main"),
     APPEARANCE("外观与主题", "settings/appearance"),
+    MEDIA_QUALITY("媒体与清晰度", "settings/media_quality"),
     FEED_GROUPS("关注分组管理", "settings/feed_groups"),
     BACKUP("备份与恢复", "settings/backup"),
     DEVELOPER("开发者选项", "settings/developer"),
@@ -109,10 +116,15 @@ private enum class SettingsPage(
 fun OjoSettingsScreen(
     feedRepository: FeedRepository,
     themeMode: ThemeMode,
+    mediaQualityConfig: MediaQualityConfig,
+    currentNetworkType: OjoNetworkType,
     cacheConfig: CacheConfig,
     updateConfig: UpdateConfig,
     updateManager: AppUpdateManager,
     onSelectThemeMode: (ThemeMode) -> Unit,
+    onSelectFeedImageQuality: (FeedImageQualityPolicy) -> Unit,
+    onSelectVideoQuality: (VideoQualityPolicy) -> Unit,
+    onSelectVideoAutoPlay: (VideoAutoPlayPolicy) -> Unit,
     onSelectAutoCleanDays: (AutoCleanDays) -> Unit,
     onSelectTimelineMaxCount: (TimelineMaxCount) -> Unit,
     onSelectMediaDiskCacheLimit: (MediaDiskCacheLimit) -> Unit,
@@ -186,6 +198,17 @@ fun OjoSettingsScreen(
                         themeMode = themeMode,
                         onSelectThemeMode = onSelectThemeMode,
                         onShowHint = showHint,
+                        onBack = handleBack,
+                    )
+                }
+
+                SettingsPage.MEDIA_QUALITY -> {
+                    SettingsMediaQualityPage(
+                        config = mediaQualityConfig,
+                        networkType = currentNetworkType,
+                        onSelectFeedImageQuality = onSelectFeedImageQuality,
+                        onSelectVideoQuality = onSelectVideoQuality,
+                        onSelectVideoAutoPlay = onSelectVideoAutoPlay,
                         onBack = handleBack,
                     )
                 }
@@ -285,6 +308,13 @@ private fun SettingsMainPage(
             title = "外观与主题",
             subtitle = "深浅色模式、梦幻紫双色板说明",
             onClick = { onOpenPage(SettingsPage.APPEARANCE) },
+        )
+
+        SettingsCategoryRow(
+            icon = Icons.Outlined.PlayCircleOutline,
+            title = "媒体与清晰度",
+            subtitle = "WiFi / 流量画质分流与信息流视频自动播放",
+            onClick = { onOpenPage(SettingsPage.MEDIA_QUALITY) },
         )
 
         SettingsCategoryRow(
@@ -435,6 +465,185 @@ private fun SettingsAppearancePage(
             title = "动态取色已锁定关闭",
             subtitle = "全局固定梦幻紫双色板（浅色 #FFF7FC / 深色 #140A19，强调 #AF52DE）与水墨桌面图标，不随壁纸变色",
             onClick = { onShowHint("OJO 全局锁定梦幻紫双色板，已禁用 Dynamic Color") },
+        )
+    }
+}
+
+@Composable
+private fun SettingsMediaQualityPage(
+    config: MediaQualityConfig,
+    networkType: OjoNetworkType,
+    onSelectFeedImageQuality: (FeedImageQualityPolicy) -> Unit,
+    onSelectVideoQuality: (VideoQualityPolicy) -> Unit,
+    onSelectVideoAutoPlay: (VideoAutoPlayPolicy) -> Unit,
+    onBack: () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .navigationBarsPadding()
+            .padding(bottom = 24.dp),
+    ) {
+        ReadYouSettingsHeader(title = "媒体与清晰度", onBack = onBack)
+
+        Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 24.dp, vertical = 6.dp),
+        ) {
+            Text(
+                text = "当前网络环境：${networkType.label}（以下策略实时生效；全屏看图与保存原图始终优先拉取 large 原图）",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+            )
+        }
+
+        Spacer(modifier = Modifier.height(8.dp))
+        SettingsSectionLabel(text = "信息流图片清晰度")
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 24.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            FeedImageQualityPolicy.entries.forEach { policy ->
+                val selected = policy == config.feedImageQuality
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = if (selected) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.surfaceContainerLow
+                    },
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(14.dp))
+                        .clickable { onSelectFeedImageQuality(policy) },
+                ) {
+                    Box(
+                        modifier = Modifier.padding(vertical = 12.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = policy.label,
+                            style = MaterialTheme.typography.labelLarge,
+                            color = if (selected) {
+                                MaterialTheme.colorScheme.onPrimary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+        }
+        Text(
+            text = config.feedImageQuality.subtitle,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 24.dp, vertical = 2.dp),
+        )
+
+        Spacer(modifier = Modifier.height(12.dp))
+        SettingsSectionLabel(text = "视频清晰度策略")
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 24.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            VideoQualityPolicy.entries.forEach { policy ->
+                val selected = policy == config.videoQuality
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = if (selected) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.surfaceContainerLow
+                    },
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(14.dp))
+                        .clickable { onSelectVideoQuality(policy) },
+                ) {
+                    Box(
+                        modifier = Modifier.padding(vertical = 12.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = policy.label,
+                            style = MaterialTheme.typography.labelLarge,
+                            color = if (selected) {
+                                MaterialTheme.colorScheme.onPrimary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+        }
+        Text(
+            text = config.videoQuality.subtitle,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 24.dp, vertical = 2.dp),
+        )
+
+        Spacer(modifier = Modifier.height(12.dp))
+        SettingsSectionLabel(text = "信息流视频自动播放")
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 24.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            VideoAutoPlayPolicy.entries.forEach { policy ->
+                val selected = policy == config.videoAutoPlay
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = if (selected) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.surfaceContainerLow
+                    },
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(14.dp))
+                        .clickable { onSelectVideoAutoPlay(policy) },
+                ) {
+                    Box(
+                        modifier = Modifier.padding(vertical = 12.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = policy.label,
+                            style = MaterialTheme.typography.labelLarge,
+                            color = if (selected) {
+                                MaterialTheme.colorScheme.onPrimary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+        }
+        Text(
+            text = config.videoAutoPlay.subtitle,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 24.dp, vertical = 2.dp),
         )
     }
 }

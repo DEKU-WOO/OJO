@@ -1,7 +1,12 @@
 package com.ojo.app.ui.components
 
 import android.content.Intent
+import android.graphics.Color as AndroidColor
 import android.net.Uri
+import android.view.ViewGroup
+import androidx.annotation.OptIn
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -31,16 +36,21 @@ import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Repeat
 import androidx.compose.material.icons.outlined.UnfoldMore
 import androidx.compose.material.icons.outlined.VolumeOff
+import androidx.compose.material.icons.outlined.VolumeUp
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Replay
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -50,6 +60,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
@@ -64,6 +75,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.media3.ui.PlayerView
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import coil3.request.allowRgb565
@@ -73,6 +89,17 @@ import com.ojo.app.data.db.model.MediaType
 import com.ojo.app.data.db.model.PostMediaItem
 import com.ojo.app.data.db.model.RetweetedPostPayload
 import com.ojo.app.data.feed.WeiboFeedParser
+import com.ojo.app.data.media.LocalPreferBmiddleFeedImages
+import com.ojo.app.data.media.MediaQualityManager
+import com.ojo.app.data.media.OjoPlayerPool
+import com.ojo.app.ui.media.LocalActiveInlineVideoPostId
+import com.ojo.app.ui.media.LocalFullscreenVideoActive
+import com.ojo.app.ui.media.LocalMediaQualityConfig
+import com.ojo.app.ui.media.LocalOjoNetworkType
+import com.ojo.app.ui.media.LocalOnDownloadVideo
+import com.ojo.app.ui.media.LocalOnOpenFullscreenVideo
+import com.ojo.app.ui.media.VideoPlayerRequest
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
 import java.time.Instant
@@ -315,6 +342,7 @@ fun FeedPostItem(
                     InlineVideoCard(
                         video = videoItem,
                         onActionClick = onActionClick,
+                        postId = post.id,
                     )
                 }
             }
@@ -703,6 +731,7 @@ internal fun RepostBlock(
                 InlineVideoCard(
                     video = repostVideo,
                     onActionClick = onActionClick,
+                    postId = "rt_${repost.id}",
                 )
             }
 
@@ -885,25 +914,112 @@ internal fun PostMediaCard(
     }
 }
 
+@OptIn(UnstableApi::class)
 @Composable
 internal fun InlineVideoCard(
     video: PostMediaItem,
     onActionClick: (String) -> Unit,
+    postId: String = "",
 ) {
-    val durationText = remember(video.videoDurationSeconds) {
-        val total = video.videoDurationSeconds.coerceAtLeast(0)
-        val mins = total / 60
-        val secs = total % 60
+    val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
+    val qualityConfig = LocalMediaQualityConfig.current
+    val networkType = LocalOjoNetworkType.current
+    val activeInlineVideoId = LocalActiveInlineVideoPostId.current
+    val fullscreenVideoActive = LocalFullscreenVideoActive.current
+    val onOpenFullscreen = LocalOnOpenFullscreenVideo.current
+    val onDownloadVideo = LocalOnDownloadVideo.current
+
+    val playerState by OjoPlayerPool.state.collectAsStateWithLifecycle()
+    val preferredVariant = remember(video.videoVariants, qualityConfig, networkType) {
+        MediaQualityManager.selectPreferredVideoVariant(video.videoVariants, qualityConfig, networkType)
+    }
+
+    val isThisActiveInline = postId.isNotBlank() &&
+        postId == activeInlineVideoId &&
+        !fullscreenVideoActive &&
+        preferredVariant != null
+
+    val isBoundToThisPost = postId.isNotBlank() && playerState.activePostId == postId
+    val showVideoSurface = isThisActiveInline && isBoundToThisPost && playerState.isFirstFrameRendered
+
+    LaunchedEffect(isThisActiveInline, postId, preferredVariant?.url) {
+        if (isThisActiveInline && preferredVariant != null) {
+            val shouldMute = if (OjoPlayerPool.state.value.activePostId == postId) {
+                OjoPlayerPool.state.value.isMuted
+            } else {
+                true
+            }
+            OjoPlayerPool.prepareOrReuse(
+                context = context,
+                postId = postId,
+                variants = video.videoVariants,
+                preferredVariant = preferredVariant,
+                muted = shouldMute,
+                fallbackWidth = video.width,
+                fallbackHeight = video.height,
+            )
+        }
+    }
+
+    // Track real-time remaining countdown while bound and playing
+    var remainingSeconds by remember(video.videoDurationSeconds, postId) {
+        mutableLongStateOf(video.videoDurationSeconds.coerceAtLeast(0).toLong())
+    }
+    LaunchedEffect(isThisActiveInline, isBoundToThisPost, playerState.isPlaying, playerState.isEnded) {
+        if (isThisActiveInline && isBoundToThisPost) {
+            while (true) {
+                val player = OjoPlayerPool.currentPlayer
+                if (player != null) {
+                    val durMs = player.duration.takeIf { it > 0L }
+                        ?: (video.videoDurationSeconds * 1000L)
+                    val posMs = player.currentPosition.coerceAtLeast(0L)
+                    if (durMs > 0L) {
+                        remainingSeconds = ((durMs - posMs).coerceAtLeast(0L) + 500L) / 1000L
+                    }
+                }
+                if (!playerState.isPlaying) break
+                delay(500L)
+            }
+        } else {
+            remainingSeconds = video.videoDurationSeconds.coerceAtLeast(0).toLong()
+        }
+    }
+
+    val durationText = remember(remainingSeconds) {
+        val total = remainingSeconds.coerceAtLeast(0L)
+        val mins = total / 60L
+        val secs = total % 60L
         String.format(Locale.US, "%02d:%02d", mins, secs)
     }
+    val videoAlpha by animateFloatAsState(
+        targetValue = if (showVideoSurface) 1f else 0f,
+        animationSpec = tween(durationMillis = 180),
+        label = "inlineVideoAlpha",
+    )
+    val isMutedDisplay = if (isBoundToThisPost) playerState.isMuted else true
+    val isEndedHere = isBoundToThisPost && playerState.isEnded
 
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .aspectRatio(16f / 9f)
             .clip(RoundedCornerShape(12.dp))
-            .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+            .clickable {
+                if (preferredVariant != null && onOpenFullscreen != null) {
+                    onOpenFullscreen(
+                        VideoPlayerRequest(
+                            postId = postId.ifBlank { preferredVariant.url },
+                            media = video,
+                        ),
+                    )
+                } else {
+                    onActionClick("暂未获取到可用视频播放地址")
+                }
+            },
     ) {
+        // Cover image underneath for zero-flicker loading & idle state
         if (video.resolvedFeedUrl().isNotBlank()) {
             FallbackMediaAsyncImage(
                 media = video,
@@ -912,34 +1028,86 @@ internal fun InlineVideoCard(
             )
         }
 
-        Box(
-            modifier = Modifier
-                .size(44.dp)
-                .align(Alignment.Center)
-                .clip(CircleShape)
-                .background(Color.Black.copy(alpha = 0.36f)),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.PlayArrow,
-                contentDescription = "播放预览",
-                tint = Color.White,
-                modifier = Modifier.size(28.dp),
-            )
+        // Attached ExoPlayer surface only for the single active visible inline card
+        if (isThisActiveInline && isBoundToThisPost) {
+            val activePlayer = OjoPlayerPool.currentPlayer
+            if (activePlayer != null) {
+                AndroidView(
+                    factory = { ctx ->
+                        PlayerView(ctx).apply {
+                            useController = false
+                            resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                            setBackgroundColor(AndroidColor.TRANSPARENT)
+                            setShutterBackgroundColor(AndroidColor.TRANSPARENT)
+                            layoutParams = ViewGroup.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                            )
+                            player = activePlayer
+                        }
+                    },
+                    update = { pv ->
+                        if (pv.player !== activePlayer) {
+                            pv.player = activePlayer
+                        }
+                    },
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer { alpha = videoAlpha },
+                )
+            }
+            DisposableEffect(postId) {
+                onDispose {
+                    // Only detach implicitly; OjoPlayerPool retains player if transitioning to fullscreen
+                }
+            }
         }
 
+        // Center play/replay indicator when idle or ended
+        if (!showVideoSurface || isEndedHere) {
+            Box(
+                modifier = Modifier
+                    .size(44.dp)
+                    .align(Alignment.Center)
+                    .clip(CircleShape)
+                    .background(Color.Black.copy(alpha = 0.42f))
+                    .clickable {
+                        if (isEndedHere && isThisActiveInline) {
+                            OjoPlayerPool.replay()
+                        } else if (preferredVariant != null && onOpenFullscreen != null) {
+                            onOpenFullscreen(
+                                VideoPlayerRequest(
+                                    postId = postId.ifBlank { preferredVariant.url },
+                                    media = video,
+                                ),
+                            )
+                        }
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = if (isEndedHere) Icons.Rounded.Replay else Icons.Rounded.PlayArrow,
+                    contentDescription = if (isEndedHere) "重播" else "播放视频",
+                    tint = Color.White,
+                    modifier = Modifier.size(28.dp),
+                )
+            }
+        }
+
+        // Subtle bottom scrim for legibility
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(44.dp)
+                .height(48.dp)
                 .align(Alignment.BottomCenter)
                 .background(
                     Brush.verticalGradient(
-                        colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.40f)),
+                        colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.48f)),
                     ),
                 ),
         )
 
+        // Bottom-left real-time countdown
         Text(
             text = durationText,
             fontFamily = FontFamily.Monospace,
@@ -951,37 +1119,62 @@ internal fun InlineVideoCard(
                 .padding(horizontal = 12.dp, vertical = 10.dp),
         )
 
+        // Bottom-right semi-transparent rounded pills: mute toggle & highest-quality download
         Row(
             modifier = Modifier
                 .align(Alignment.BottomEnd)
-                .padding(horizontal = 8.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Box(
                 modifier = Modifier
-                    .clip(CircleShape)
-                    .clickable { onActionClick("内联静音播放 · 下一步接入 Media3") }
-                    .padding(6.dp),
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(Color.Black.copy(alpha = 0.36f))
+                    .clickable {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        if (isThisActiveInline && isBoundToThisPost) {
+                            OjoPlayerPool.toggleMute()
+                        } else if (preferredVariant != null) {
+                            OjoPlayerPool.prepareOrReuse(
+                                context = context,
+                                postId = postId.ifBlank { preferredVariant.url },
+                                variants = video.videoVariants,
+                                preferredVariant = preferredVariant,
+                                muted = false,
+                                fallbackWidth = video.width,
+                                fallbackHeight = video.height,
+                            )
+                        }
+                    }
+                    .padding(horizontal = 7.dp, vertical = 5.dp),
             ) {
                 Icon(
-                    imageVector = Icons.Outlined.VolumeOff,
-                    contentDescription = "静音切换",
+                    imageVector = if (isMutedDisplay) Icons.Outlined.VolumeOff else Icons.Outlined.VolumeUp,
+                    contentDescription = if (isMutedDisplay) "解除静音" else "静音",
                     tint = Color.White,
-                    modifier = Modifier.size(18.dp),
+                    modifier = Modifier.size(17.dp),
                 )
             }
             Box(
                 modifier = Modifier
-                    .clip(CircleShape)
-                    .clickable { onActionClick("最高清视频下载 · Download/OJO/Videos") }
-                    .padding(6.dp),
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(Color.Black.copy(alpha = 0.36f))
+                    .clickable {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        if (onDownloadVideo != null) {
+                            onDownloadVideo(postId.ifBlank { "video" }, video)
+                        } else {
+                            onActionClick("最高清视频下载 · Download/OJO/Videos")
+                        }
+                    }
+                    .padding(horizontal = 7.dp, vertical = 5.dp),
             ) {
                 Icon(
                     imageVector = Icons.Outlined.Download,
-                    contentDescription = "下载视频",
+                    contentDescription = "下载最高清视频",
                     tint = Color.White,
-                    modifier = Modifier.size(18.dp),
+                    modifier = Modifier.size(17.dp),
                 )
             }
         }
@@ -994,7 +1187,8 @@ private fun FallbackMediaAsyncImage(
     contentDescription: String,
     modifier: Modifier = Modifier,
 ) {
-    val candidates = remember(media) { media.feedImageCandidates() }
+    val preferBmiddle = LocalPreferBmiddleFeedImages.current
+    val candidates = remember(media, preferBmiddle) { media.feedImageCandidates(preferBmiddle) }
     FallbackMediaAsyncImage(
         candidates = candidates,
         contentDescription = contentDescription,

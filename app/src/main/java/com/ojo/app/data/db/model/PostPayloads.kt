@@ -64,17 +64,27 @@ data class PostMediaItem(
     val isUltraLongImage: Boolean
         get() = width > 0 && height > 0 && (height.toFloat() / width.toFloat()) >= 3f
 
-    fun feedImageCandidates(): List<String> = buildList {
+    fun feedImageCandidates(preferBmiddle: Boolean = false): List<String> = buildList {
         fun addUnique(candidate: String) {
             val safe = nonVideoImageUrl(candidate)
             if (safe.isNotBlank() && safe !in this) add(safe)
         }
         val baseForMw = nonVideoImageUrl(bmiddleUrl).ifBlank { nonVideoImageUrl(largeUrl) }
-        addUnique(upgradeSinaImageToMw1024(baseForMw))
-        addUnique(fallbackBmiddleUrl)
-        addUnique(bmiddleUrl)
-        addUnique(largeUrl)
-        addUnique(thumbnailUrl)
+        val mwUrl = upgradeSinaImageToMw1024(baseForMw)
+        val bmidUrl = nonVideoImageUrl(fallbackBmiddleUrl).ifBlank { nonVideoImageUrl(bmiddleUrl) }
+        if (preferBmiddle) {
+            addUnique(bmidUrl)
+            addUnique(bmiddleUrl)
+            addUnique(mwUrl)
+            addUnique(largeUrl)
+            addUnique(thumbnailUrl)
+        } else {
+            addUnique(mwUrl)
+            addUnique(fallbackBmiddleUrl)
+            addUnique(bmiddleUrl)
+            addUnique(largeUrl)
+            addUnique(thumbnailUrl)
+        }
     }
 
     fun resolvedFeedUrl(): String = feedImageCandidates().firstOrNull().orEmpty()

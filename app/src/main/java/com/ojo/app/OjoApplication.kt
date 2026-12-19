@@ -12,6 +12,7 @@ import com.ojo.app.data.db.OjoDatabase
 import com.ojo.app.data.detail.PostDetailRepository
 import com.ojo.app.data.feed.FeedRepository
 import com.ojo.app.data.feed.LongTextPreloader
+import com.ojo.app.data.media.MediaQualityManager
 import com.ojo.app.data.network.CaptchaManager
 import com.ojo.app.data.network.PostChangeBus
 import com.ojo.app.data.network.WeiboHttpClient
@@ -40,6 +41,9 @@ class OjoApplication : Application(), SingletonImageLoader.Factory {
         private set
 
     lateinit var updatePreferences: UpdatePreferencesRepository
+        private set
+
+    lateinit var mediaQualityManager: MediaQualityManager
         private set
 
     lateinit var appUpdateManager: AppUpdateManager
@@ -83,6 +87,7 @@ class OjoApplication : Application(), SingletonImageLoader.Factory {
         cachePreferences = CachePreferencesRepository(this)
         feedPreferences = FeedPreferencesRepository(this)
         updatePreferences = UpdatePreferencesRepository(this)
+        mediaQualityManager = MediaQualityManager(this)
         appUpdateManager = AppUpdateManager()
 
         sessionStorage = SessionStorage(this)
