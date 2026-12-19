@@ -303,6 +303,7 @@ fun OjoParallaxDrawerLayout(
 fun OjoDrawerContent(
     userProfile: UserProfile,
     onMenuClick: (String) -> Unit,
+    onOpenMyProfile: () -> Unit,
     onOpenInteractions: (initialTabIndex: Int) -> Unit,
     onSettingsClick: () -> Unit,
     onSignOutClick: () -> Unit,
@@ -332,7 +333,8 @@ fun OjoDrawerContent(
                     modifier = Modifier
                         .size(54.dp)
                         .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.primaryContainer),
+                        .background(MaterialTheme.colorScheme.primaryContainer)
+                        .clickable(onClick = onOpenMyProfile),
                     contentAlignment = Alignment.Center,
                 ) {
                     if (userProfile.avatarUrl.isNotBlank()) {
@@ -393,7 +395,7 @@ fun OjoDrawerContent(
             DrawerPrimaryItem(
                 icon = Icons.Outlined.PersonOutline,
                 title = "个人主页",
-                onClick = { onMenuClick("个人主页 · Phase 2 接入") },
+                onClick = onOpenMyProfile,
             )
             DrawerPrimaryItem(
                 icon = Icons.Outlined.ChatBubbleOutline,

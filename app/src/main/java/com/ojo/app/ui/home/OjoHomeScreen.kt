@@ -54,6 +54,7 @@ import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Explore
 import androidx.compose.material.icons.outlined.FilterAlt
 import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material.icons.rounded.Home
@@ -124,6 +125,7 @@ import com.ojo.app.data.feed.FeedRepository
 import com.ojo.app.data.network.PostChangeBus
 import com.ojo.app.data.preferences.FeedPreferencesRepository
 import com.ojo.app.data.preferences.ThemeMode
+import com.ojo.app.data.profile.UserProfileRepository
 import com.ojo.app.data.session.WeiboSession
 import com.ojo.app.data.update.AppUpdateManager
 import com.ojo.app.data.update.ReleaseInfo
@@ -133,6 +135,7 @@ import com.ojo.app.diagnostics.OjoAppLogger
 import com.ojo.app.ui.components.AppUpdateDialog
 import com.ojo.app.ui.components.FeedGapItem
 import com.ojo.app.ui.components.FeedPostItem
+import com.ojo.app.ui.components.LongImageShareSheet
 import com.ojo.app.ui.components.OjoDangoWaveLoadingIndicator
 import com.ojo.app.ui.components.OjoDrawerContent
 import com.ojo.app.ui.components.OjoModalBottomSheet
@@ -142,7 +145,10 @@ import com.ojo.app.ui.components.rememberOjoParallaxDrawerState
 import com.ojo.app.ui.detail.PostDetailScreen
 import com.ojo.app.ui.detail.PostDetailViewModel
 import com.ojo.app.ui.interactions.MyInteractionsScreen
+import com.ojo.app.ui.profile.UserProfileScreen
+import com.ojo.app.ui.profile.UserProfileViewModel
 import com.ojo.app.ui.settings.OjoSettingsScreen
+import okhttp3.OkHttpClient
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -174,11 +180,17 @@ private data class PendingAnchorCompensation(
     val anchorScrollOffset: Int,
 )
 
-private data class DetailRoute(
-    val postId: String,
-    val initialTab: DetailTab = DetailTab.COMMENTS,
-    val sharedBoundsKey: String? = null,
-)
+private sealed interface HomeSubRoute {
+    data class Detail(
+        val postId: String,
+        val initialTab: DetailTab = DetailTab.COMMENTS,
+        val sharedBoundsKey: String? = null,
+    ) : HomeSubRoute
+
+    data class Profile(
+        val uid: String,
+    ) : HomeSubRoute
+}
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalSharedTransitionApi::class)
 @Composable
@@ -186,6 +198,8 @@ fun OjoHomeScreen(
     session: WeiboSession,
     feedRepository: FeedRepository,
     postDetailRepository: PostDetailRepository,
+    userProfileRepository: UserProfileRepository,
+    okHttpClient: OkHttpClient,
     postChangeBus: PostChangeBus,
     feedPreferences: FeedPreferencesRepository,
     themeMode: ThemeMode,
@@ -210,9 +224,10 @@ fun OjoHomeScreen(
 
     var showSettings by rememberSaveable { mutableStateOf(false) }
     var activeInteractionsTab by rememberSaveable { mutableStateOf<Int?>(null) }
-    var detailStack by remember { mutableStateOf<List<DetailRoute>>(emptyList()) }
-    BackHandler(enabled = detailStack.isNotEmpty() && !showSettings && activeInteractionsTab == null) {
-        detailStack = detailStack.dropLast(1)
+    var navStack by remember { mutableStateOf<List<HomeSubRoute>>(emptyList()) }
+    var shareLongImagePost by remember { mutableStateOf<PostEntity?>(null) }
+    BackHandler(enabled = navStack.isNotEmpty() && !showSettings && activeInteractionsTab == null && shareLongImagePost == null) {
+        navStack = navStack.dropLast(1)
     }
     var selectedTabIndex by rememberSaveable { mutableIntStateOf(0) }
     var selectedGroupId by rememberSaveable { mutableStateOf(PostEntity.GROUP_ALL_FOLLOWING) }
@@ -558,11 +573,12 @@ fun OjoHomeScreen(
 
     val hostContext = LocalContext.current
     var lastBackPressElapsed by remember { mutableLongStateOf(0L) }
-    val isHomeRootActive = detailStack.isEmpty() &&
+    val isHomeRootActive = navStack.isEmpty() &&
         !showSettings &&
         activeInteractionsTab == null &&
         !drawerState.isOpen &&
         moreSheetPost == null &&
+        shareLongImagePost == null &&
         !showKeywordBlockDialog &&
         startupUpdateRelease == null
     BackHandler(enabled = isHomeRootActive) {
@@ -785,14 +801,14 @@ fun OjoHomeScreen(
             .fillMaxSize()
             .background(backgroundColor),
     ) {
-        val isDetailOpen = detailStack.isNotEmpty()
+        val isSubRouteOpen = navStack.isNotEmpty()
         val detailBarHideProgress by animateFloatAsState(
-            targetValue = if (isDetailOpen) 1f else 0f,
+            targetValue = if (isSubRouteOpen) 1f else 0f,
             animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing),
             label = "detailBottomBarRelay",
         )
-        LaunchedEffect(isDetailOpen) {
-            if (!isDetailOpen) {
+        LaunchedEffect(isSubRouteOpen) {
+            if (!isSubRouteOpen) {
                 bottomBarVisible = true
             }
         }
@@ -801,7 +817,7 @@ fun OjoHomeScreen(
             modifier = Modifier.fillMaxSize(),
         ) {
             AnimatedContent(
-                targetState = detailStack.lastOrNull(),
+                targetState = navStack.lastOrNull(),
                 transitionSpec = {
                     if (targetState != null) {
                         fadeIn(tween(durationMillis = 320, easing = FastOutSlowInEasing)) togetherWith
@@ -812,17 +828,24 @@ fun OjoHomeScreen(
                     }
                 },
                 label = "homeDetailTransition",
-            ) { activeDetail ->
-                if (activeDetail == null) {
+            ) { activeRoute ->
+                if (activeRoute == null) {
                     OjoParallaxDrawerLayout(
                         drawerState = drawerState,
-                        gesturesEnabled = !showSettings && activeInteractionsTab == null && detailStack.isEmpty(),
+                        gesturesEnabled = !showSettings && activeInteractionsTab == null && navStack.isEmpty(),
             drawerContent = {
                 OjoDrawerContent(
                     userProfile = session.userProfile,
                     onMenuClick = { msg ->
                         scope.launch { drawerState.close() }
                         showHint(msg)
+                    },
+                    onOpenMyProfile = {
+                        scope.launch { drawerState.close() }
+                        val myUid = session.userProfile.uid
+                        if (myUid.isNotBlank()) {
+                            navStack = navStack + HomeSubRoute.Profile(myUid)
+                        }
                     },
                     onOpenInteractions = { tabIndex ->
                         activeInteractionsTab = tabIndex
@@ -918,21 +941,21 @@ fun OjoHomeScreen(
                                                             boundsTransform = detailBoundsTransform,
                                                         ),
                                                         onPostClick = {
-                                                            detailStack = detailStack + DetailRoute(
+                                                            navStack = navStack + HomeSubRoute.Detail(
                                                                 postId = post.id,
                                                                 initialTab = DetailTab.COMMENTS,
                                                                 sharedBoundsKey = "post_${post.id}",
                                                             )
                                                         },
                                                         onCommentClick = {
-                                                            detailStack = detailStack + DetailRoute(
+                                                            navStack = navStack + HomeSubRoute.Detail(
                                                                 postId = post.id,
                                                                 initialTab = DetailTab.COMMENTS,
                                                                 sharedBoundsKey = "post_${post.id}",
                                                             )
                                                         },
                                                         onRepostClick = {
-                                                            detailStack = detailStack + DetailRoute(
+                                                            navStack = navStack + HomeSubRoute.Detail(
                                                                 postId = post.id,
                                                                 initialTab = DetailTab.REPOSTS,
                                                                 sharedBoundsKey = "post_${post.id}",
@@ -940,11 +963,21 @@ fun OjoHomeScreen(
                                                         },
                                                         onRetweetClick = { rt ->
                                                             if (rt.id.isNotBlank()) {
-                                                                detailStack = detailStack + DetailRoute(
+                                                                navStack = navStack + HomeSubRoute.Detail(
                                                                     postId = rt.id,
                                                                     initialTab = DetailTab.COMMENTS,
                                                                     sharedBoundsKey = null,
                                                                 )
+                                                            }
+                                                        },
+                                                        onAuthorClick = { authorUid ->
+                                                            if (authorUid.isNotBlank()) {
+                                                                navStack = navStack + HomeSubRoute.Profile(authorUid)
+                                                            }
+                                                        },
+                                                        onRetweetAuthorClick = { rtUid ->
+                                                            if (rtUid.isNotBlank()) {
+                                                                navStack = navStack + HomeSubRoute.Profile(rtUid)
                                                             }
                                                         },
                                                         onActionClick = showHint,
@@ -1253,31 +1286,76 @@ fun OjoHomeScreen(
             }
         }
                 } else {
-                    val detailVm: PostDetailViewModel = viewModel(
-                        key = "detail_${activeDetail.postId}_${detailStack.size}",
-                        factory = PostDetailViewModel.Factory(
-                            postId = activeDetail.postId,
-                            initialTab = activeDetail.initialTab,
-                            repository = postDetailRepository,
-                            postChangeBus = postChangeBus,
-                        ),
-                    )
-                    PostDetailScreen(
-                        postId = activeDetail.postId,
-                        viewModel = detailVm,
-                        onBack = { detailStack = detailStack.dropLast(1) },
-                        onOpenNestedPost = { nestedPostId ->
-                            detailStack = detailStack + DetailRoute(
-                                postId = nestedPostId,
-                                initialTab = DetailTab.COMMENTS,
-                                sharedBoundsKey = null,
+                    when (activeRoute) {
+                        is HomeSubRoute.Detail -> {
+                            val detailVm: PostDetailViewModel = viewModel(
+                                key = "detail_${activeRoute.postId}_${navStack.size}",
+                                factory = PostDetailViewModel.Factory(
+                                    postId = activeRoute.postId,
+                                    initialTab = activeRoute.initialTab,
+                                    repository = postDetailRepository,
+                                    postChangeBus = postChangeBus,
+                                ),
                             )
-                        },
-                        sharedTransitionScope = this@SharedTransitionLayout,
-                        animatedVisibilityScope = this@AnimatedContent,
-                        sharedBoundsKey = activeDetail.sharedBoundsKey,
-                        boundsTransform = detailBoundsTransform,
-                    )
+                            PostDetailScreen(
+                                postId = activeRoute.postId,
+                                viewModel = detailVm,
+                                onBack = { navStack = navStack.dropLast(1) },
+                                onOpenNestedPost = { nestedPostId ->
+                                    navStack = navStack + HomeSubRoute.Detail(
+                                        postId = nestedPostId,
+                                        initialTab = DetailTab.COMMENTS,
+                                        sharedBoundsKey = null,
+                                    )
+                                },
+                                onOpenUserProfile = { targetUid ->
+                                    if (targetUid.isNotBlank()) {
+                                        navStack = navStack + HomeSubRoute.Profile(targetUid)
+                                    }
+                                },
+                                onGenerateLongImage = { targetPost ->
+                                    shareLongImagePost = targetPost
+                                },
+                                sharedTransitionScope = this@SharedTransitionLayout,
+                                animatedVisibilityScope = this@AnimatedContent,
+                                sharedBoundsKey = activeRoute.sharedBoundsKey,
+                                boundsTransform = detailBoundsTransform,
+                            )
+                        }
+
+                        is HomeSubRoute.Profile -> {
+                            val profileVm: UserProfileViewModel = viewModel(
+                                key = "profile_${activeRoute.uid}_${navStack.size}",
+                                factory = UserProfileViewModel.Factory(
+                                    uid = activeRoute.uid,
+                                    repository = userProfileRepository,
+                                    postChangeBus = postChangeBus,
+                                ),
+                            )
+                            UserProfileScreen(
+                                viewModel = profileVm,
+                                onBack = { navStack = navStack.dropLast(1) },
+                                onOpenPost = { postId, initialTab ->
+                                    navStack = navStack + HomeSubRoute.Detail(
+                                        postId = postId,
+                                        initialTab = initialTab,
+                                        sharedBoundsKey = null,
+                                    )
+                                },
+                                onOpenUserProfile = { nextUid ->
+                                    if (nextUid.isNotBlank() && nextUid != activeRoute.uid) {
+                                        navStack = navStack + HomeSubRoute.Profile(nextUid)
+                                    }
+                                },
+                                onOpenMyInteractions = {
+                                    activeInteractionsTab = 0
+                                },
+                                onGenerateLongImage = { targetPost ->
+                                    shareLongImagePost = targetPost
+                                },
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -1339,12 +1417,22 @@ fun OjoHomeScreen(
                     modifier = Modifier.padding(horizontal = 24.dp, vertical = 6.dp),
                 )
                 SheetActionRow(
+                    icon = Icons.Outlined.Image,
+                    title = "生成长图分享",
+                    subtitle = "离线渲染高清紫调长图，支持保存与系统分享",
+                    onClick = {
+                        val target = activePost
+                        moreSheetPost = null
+                        shareLongImagePost = target
+                    },
+                )
+                SheetActionRow(
                     icon = Icons.Outlined.Download,
                     title = "保存全部原图",
                     subtitle = "导出至 Download/OJO/Images",
                     onClick = {
                         moreSheetPost = null
-                        showHint("保存全部原图 · Phase 2 接入")
+                        showHint("保存全部原图 · Phase 2B 接入")
                     },
                 )
                 SheetActionRow(
@@ -1429,6 +1517,17 @@ fun OjoHomeScreen(
                     Text("取消")
                 }
             },
+        )
+    }
+
+    val shareTargetPost = shareLongImagePost
+    if (shareTargetPost != null) {
+        LongImageShareSheet(
+            post = shareTargetPost,
+            okHttpClient = okHttpClient,
+            fetchFullText = { id -> feedRepository.fetchLongTextDirect(id) },
+            onDismiss = { shareLongImagePost = null },
+            onMessage = showHint,
         )
     }
 

@@ -48,6 +48,7 @@ class MainActivity : ComponentActivity() {
         val weiboHttpClient = app.weiboHttpClient
         val feedRepository = app.feedRepository
         val postDetailRepository = app.postDetailRepository
+        val userProfileRepository = app.userProfileRepository
         val postChangeBus = app.postChangeBus
 
         setContent {
@@ -97,6 +98,8 @@ class MainActivity : ComponentActivity() {
                                 session = state.session,
                                 feedRepository = feedRepository,
                                 postDetailRepository = postDetailRepository,
+                                userProfileRepository = userProfileRepository,
+                                okHttpClient = weiboHttpClient.okHttpClient,
                                 postChangeBus = postChangeBus,
                                 feedPreferences = feedPreferences,
                                 themeMode = themeMode,

@@ -182,6 +182,8 @@ fun PostDetailScreen(
     viewModel: PostDetailViewModel,
     onBack: () -> Unit,
     onOpenNestedPost: (String) -> Unit,
+    onOpenUserProfile: (String) -> Unit = {},
+    onGenerateLongImage: ((PostEntity) -> Unit)? = null,
     sharedTransitionScope: SharedTransitionScope? = null,
     animatedVisibilityScope: AnimatedVisibilityScope? = null,
     sharedBoundsKey: String? = null,
@@ -522,6 +524,7 @@ fun PostDetailScreen(
                                 post = post,
                                 onFetchRetweetLongText = { rtId -> viewModel.fetchRetweetLongText(rtId) },
                                 onOpenRetweetPost = { rtId -> onOpenNestedPost(rtId) },
+                                onOpenUserProfile = onOpenUserProfile,
                                 onHint = ::showMessage,
                             )
                         }
@@ -538,7 +541,13 @@ fun PostDetailScreen(
                                     onLongPressComment = { viewModel.openPostCommentComposer() },
                                     onLongPressLike = { viewModel.toggleLike() },
                                     onToggleFavorite = { viewModel.toggleFavorite() },
-                                    onLongImageSharePlaceholder = { showMessage("生成长图分享 · Phase 2B 接入") },
+                                    onLongImageSharePlaceholder = {
+                                        if (onGenerateLongImage != null) {
+                                            onGenerateLongImage(post)
+                                        } else {
+                                            showMessage("生成长图分享 · Phase 2B 接入")
+                                        }
+                                    },
                                     onCopyText = {
                                         val content = post.longText?.takeIf { it.isNotBlank() } ?: post.textPlain
                                         copyToClipboard(context, "微博正文", content)
@@ -643,6 +652,7 @@ fun PostDetailScreen(
                                                 showPreviewThread = true,
                                                 inlineComposer = if (isCommentInlineExpanded) activeComposer else null,
                                                 onOpenFloorThread = { viewModel.openFloorThread(comment) },
+                                                onOpenUserProfile = onOpenUserProfile,
                                                 onDeleteClick = { viewModel.requestDeleteComment(comment) },
                                                 onLongPressReply = {
                                                     viewModel.openReplyComposer(
@@ -840,6 +850,10 @@ fun PostDetailScreen(
                 currentUid = uiState.currentUid,
                 inlineComposer = floorInlineComposer,
                 onDeleteClick = viewModel::requestDeleteComment,
+                onOpenUserProfile = { targetUid ->
+                    viewModel.dismissFloorThread()
+                    onOpenUserProfile(targetUid)
+                },
                 onLongPressReply = { target ->
                     viewModel.openReplyComposer(
                         rootCommentId = floorSheet.rootComment.id,
@@ -923,6 +937,7 @@ private fun DetailPostHeaderBody(
     post: PostEntity,
     onFetchRetweetLongText: suspend (String) -> Result<String>,
     onOpenRetweetPost: (String) -> Unit,
+    onOpenUserProfile: (String) -> Unit,
     onHint: (String) -> Unit,
 ) {
     val accentColor = MaterialTheme.colorScheme.primary
@@ -965,6 +980,11 @@ private fun DetailPostHeaderBody(
                 .padding(horizontal = 20.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            val authorClickModifier = if (post.authorId.isNotBlank()) {
+                Modifier.clickable { onOpenUserProfile(post.authorId) }
+            } else {
+                Modifier
+            }
             AsyncImage(
                 model = post.authorAvatarUrl,
                 contentDescription = post.authorName,
@@ -972,7 +992,8 @@ private fun DetailPostHeaderBody(
                 modifier = Modifier
                     .size(42.dp)
                     .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+                    .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                    .then(authorClickModifier),
             )
             Spacer(modifier = Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
@@ -995,7 +1016,17 @@ private fun DetailPostHeaderBody(
                             color = MaterialTheme.colorScheme.onSurface,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false),
+                            modifier = Modifier
+                                .weight(1f, fill = false)
+                                .then(
+                                    if (post.authorId.isNotBlank()) {
+                                        Modifier
+                                            .clip(RoundedCornerShape(4.dp))
+                                            .clickable { onOpenUserProfile(post.authorId) }
+                                    } else {
+                                        Modifier
+                                    },
+                                ),
                         )
                         if (post.authorVerified) {
                             OjoVerifiedBadge(size = 14.dp)
@@ -1044,6 +1075,9 @@ private fun DetailPostHeaderBody(
                         { onOpenRetweetPost(retweeted.id) }
                     } else {
                         null
+                    },
+                    onAuthorClick = { rtUid ->
+                        if (rtUid.isNotBlank()) onOpenUserProfile(rtUid)
                     },
                 )
             }
@@ -1329,6 +1363,7 @@ private fun DetailCommentRow(
     showPreviewThread: Boolean,
     inlineComposer: InlineComposerState?,
     onOpenFloorThread: (() -> Unit)?,
+    onOpenUserProfile: (String) -> Unit,
     onDeleteClick: () -> Unit,
     onLongPressReply: () -> Unit,
     onLongPressRepost: () -> Unit,
@@ -1394,6 +1429,11 @@ private fun DetailCommentRow(
             .padding(horizontal = 20.dp, vertical = 14.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
+            val commenterClickMod = if (comment.authorId.isNotBlank()) {
+                Modifier.clickable { onOpenUserProfile(comment.authorId) }
+            } else {
+                Modifier
+            }
             AsyncImage(
                 model = comment.authorAvatarUrl,
                 contentDescription = comment.authorName,
@@ -1401,7 +1441,8 @@ private fun DetailCommentRow(
                 modifier = Modifier
                     .size(34.dp)
                     .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+                    .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                    .then(commenterClickMod),
             )
             Spacer(modifier = Modifier.width(10.dp))
             Column(modifier = Modifier.weight(1f)) {
@@ -1416,7 +1457,17 @@ private fun DetailCommentRow(
                         color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false),
+                        modifier = Modifier
+                            .weight(1f, fill = false)
+                            .then(
+                                if (comment.authorId.isNotBlank()) {
+                                    Modifier
+                                        .clip(RoundedCornerShape(4.dp))
+                                        .clickable { onOpenUserProfile(comment.authorId) }
+                                } else {
+                                    Modifier
+                                },
+                            ),
                     )
                     if (comment.authorVerified) {
                         OjoVerifiedBadge(size = 13.dp)
@@ -2093,6 +2144,7 @@ private fun FloorThreadSheetContent(
     currentUid: String,
     inlineComposer: InlineComposerState?,
     onDeleteClick: (WeiboCommentItem) -> Unit,
+    onOpenUserProfile: (String) -> Unit,
     onLongPressReply: (WeiboCommentItem) -> Unit,
     onLongPressRepost: (WeiboCommentItem) -> Unit,
     onLongPressCopy: (WeiboCommentItem) -> Unit,
@@ -2167,6 +2219,7 @@ private fun FloorThreadSheetContent(
                         showPreviewThread = false,
                         inlineComposer = if (rootComposerExpanded) inlineComposer else null,
                         onOpenFloorThread = null,
+                        onOpenUserProfile = onOpenUserProfile,
                         onDeleteClick = { onDeleteClick(state.rootComment) },
                         onLongPressReply = { onLongPressReply(state.rootComment) },
                         onLongPressRepost = { onLongPressRepost(state.rootComment) },
@@ -2222,6 +2275,7 @@ private fun FloorThreadSheetContent(
                             showPreviewThread = false,
                             inlineComposer = if (childComposerExpanded) inlineComposer else null,
                             onOpenFloorThread = null,
+                            onOpenUserProfile = onOpenUserProfile,
                             onDeleteClick = { onDeleteClick(child) },
                             onLongPressReply = { onLongPressReply(child) },
                             onLongPressRepost = { onLongPressRepost(child) },

@@ -684,6 +684,70 @@ class WeiboHttpClient(
         return obj
     }
 
+    suspend fun followUser(uid: String): JsonObject = setFriendship(uid = uid, follow = true)
+
+    suspend fun unfollowUser(uid: String): JsonObject = setFriendship(uid = uid, follow = false)
+
+    private suspend fun setFriendship(
+        uid: String,
+        follow: Boolean,
+    ): JsonObject {
+        val safeUid = uid.trim()
+        require(safeUid.isNotBlank()) { "目标用户 UID 不能为空" }
+        val desktopEndpoint = if (follow) {
+            "https://weibo.com/ajax/friendships/create"
+        } else {
+            "https://weibo.com/ajax/friendships/destroy"
+        }
+        val desktopAttempt = runCatching {
+            val root = postDesktopJson(
+                pathOrUrl = desktopEndpoint,
+                jsonBody = """{"friend_uid":"$safeUid"}""",
+                referer = "https://weibo.com/u/$safeUid",
+                requireXsrf = true,
+                allowCaptchaRetry = true,
+            )
+            val obj = root as? JsonObject ?: error(if (follow) "关注失败" else "取消关注失败")
+            val ok = obj.intField("ok")
+            val msg = obj.strField("msg", "message")
+            val alreadyDone = (follow && msg.contains("已关注")) || (!follow && msg.contains("未关注"))
+            if (ok != null && ok != 1 && !alreadyDone) {
+                error(msg.ifBlank { if (follow) "关注失败" else "取消关注失败" })
+            }
+            if (ok == null && obj["id"] == null && obj["idstr"] == null && obj["screen_name"] == null && !alreadyDone) {
+                error(msg.ifBlank { if (follow) "关注失败" else "取消关注失败" })
+            }
+            obj
+        }
+        if (desktopAttempt.isSuccess) return desktopAttempt.getOrThrow()
+
+        OjoAppLogger.w(
+            "HTTP",
+            "桌面端关注接口失败，回退移动端 uid=$safeUid follow=$follow: ${desktopAttempt.exceptionOrNull()?.message}",
+        )
+        val mobileEndpoint = if (follow) {
+            "https://m.weibo.cn/api/friendships/create"
+        } else {
+            "https://m.weibo.cn/api/friendships/destory"
+        }
+        val mobileRoot = postMobileForm(
+            pathOrUrl = mobileEndpoint,
+            params = mapOf("uid" to safeUid),
+            referer = "https://m.weibo.cn/u/$safeUid",
+            requireWriteToken = true,
+            allowCaptchaRetry = true,
+        )
+        val obj = mobileRoot as? JsonObject
+            ?: throw (desktopAttempt.exceptionOrNull() ?: IllegalStateException(if (follow) "关注失败" else "取消关注失败"))
+        val ok = obj.intField("ok")
+        val msg = obj.strField("msg", "message")
+        val alreadyDone = (follow && msg.contains("已关注")) || (!follow && msg.contains("未关注"))
+        if (ok != 1 && !alreadyDone) {
+            error(msg.ifBlank { desktopAttempt.exceptionOrNull()?.message ?: if (follow) "关注失败" else "取消关注失败" })
+        }
+        return obj
+    }
+
     private fun requireSuccessWriteResponse(
         root: JsonElement,
         fallbackError: String,

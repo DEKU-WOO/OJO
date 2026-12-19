@@ -68,7 +68,7 @@
 
 ### 4. 流体物理动效规范
 
-* **MD3 一镜到底容器变换：** 使用官方 `SharedTransitionLayout`，实现全宽不透明信息流微博卡片原地放大为详情页（`sharedBounds`，配合 `dampingRatio = 0.90f`、`stiffness = 280f` 柔缓弹簧曲线，全屏不透明画布底色仅作用于最底层页面容器确保深色模式 `#15111C` 纯净无泛白；主页底部导航栏以顶层 `zIndex` 悬浮于信息流上方，显隐进度直接绑定 `detailStack.isNotEmpty()` 避免过渡态丢失，仅在进入/退出详情页时同步下移渐隐/滑回渐显）、缩略图原地放大为全屏看图器（`sharedElement`），返回精确缩回原位。
+* **MD3 一镜到底容器变换：** 使用官方 `SharedTransitionLayout`，实现全宽不透明信息流微博卡片原地放大为详情页（`sharedBounds`，配合 `dampingRatio = 0.90f`、`stiffness = 280f` 柔缓弹簧曲线，全屏不透明画布底色仅作用于最底层页面容器确保深色模式 `#15111C` 纯净无泛白；主页底部导航栏以顶层 `zIndex` 悬浮于信息流上方，显隐进度直接绑定 `navStack.isNotEmpty()` 避免过渡态丢失，仅在进入/退出详情页或用户主页等子页面时同步下移渐隐/滑回渐显）、缩略图原地放大为全屏看图器（`sharedElement`），返回精确缩回原位。
 * **吸收 liquid-glass 交互编排：**
   * **浮层原地生长：** 视频倍速/分辨率长按气泡、底部「更多 ⋮」菜单均从触发按钮边缘配合弹簧曲线原地撑开。
   * **状态对称接力（无底托 4 团子连续行波加载指示器）：** 全应用统一使用原创无底托 `OjoDangoWaveLoadingIndicator`（4 只透明镂空双竖线眼梦幻紫团子直接悬浮，绝不使用圆形托盘或背景卡片，按正弦行波公式 `offsetY_i = amplitude * sin(phase - i * 1.45f)` 周期 `1100ms` 连成平滑 S 型连续波浪并随切线轻微俯仰）；顶栏下沿建立 `clipToBounds()` 裁切轨道，下拉时列表跟手阻尼下移（上限 `96.dp`）并随拉动进度联动 4 团子波浪，未松手绝不提前触发请求；松手后列表弹性回弹，刷新完成并执行原地锚定后，4 团子指示器先向上原路缩回顶栏后方（`160ms`），紧接着增量提示胶囊从顶栏下沿滑出至同一悬浮位（`200ms`），停留 `2000ms` 后原路向上滑回顶栏后方消失（`180ms`）。
@@ -113,11 +113,11 @@
     * 激活评论流时在 5 按钮栏垂直下方右对齐展示「按热度（`flow=0`） / 按时间（`flow=1`）」切换胶囊，主通道直连 `weibo.com/ajax/statuses/buildComments`（分别回退 `hotflow` 与 `comments/show`）实现真实按时间排序；ViewModel 为双排序与转发流维护独立状态桶与游标。评论配图解析全面兼容 `pic`、`pic_infos`、`url_struct`（含 `pic_infos`/`pic_ids`/`actionlog` 载荷）及纯 `pid` 兜底拼接 `sinaimg.cn`，统一构建 `mw1024 → bmiddle → large` 回退链并过滤视频后缀；主评论与楼中楼均在正文下方、4 按钮互动栏上方通过 `FallbackMediaAsyncImage`（`allowRgb565(false)`）渲染紧凑圆角缩略图（圆角 `12.dp`、最大高度 `150.dp` 按比例自适应）并预留 `onCommentImageClick(imageUrl, largeUrl)` 回调供 Phase 2B 接入全屏看图器。
     * 楼中楼 `ModalBottomSheet` 配置 `skipPartiallyExpanded = true` 一次性顺滑展开；主评论与楼中楼子评论针对当前登录账号（`authorId == currentUid`）在头部最右侧提供 `16.dp` 删除按钮及 MD3 二次确认弹窗，确认后调用 `comments/destroy` 同步更新列表、Room 与 `PostChangeBus`。
     * 每条主/子评论底部附带「回复 / 转发 / 复制 / 点赞」防误触 4 按钮栏（约 280ms 长按触发），长按点赞直连 `m.weibo.cn/api/comments/like` 与 `weibo.com/ajax/statuses/likeComment`；长按回复/转发原地向下挤出默认 3 行动态撑高内联输入框，支持进程内存级单槽位草稿（不落盘、同目标自动回填/跨目标「恢复上次草稿」）、左下角「单图上传（`statuses/uploadPic` 自动压缩 `<=4MB`）+ 微博官方全量 124 个默认表情纯图标网格（`LazyVerticalGrid` 7 列 × `40.dp`、`160.dp` 4 行滚动视口）」、右下角悬浮「取消 / 发送」，以及高优先级 `BackHandler` 优先收起键盘与输入框（退出销毁强制清空）。
-* **长图分享定型：** 复刻 Share 的「生成长图」方案，本地 Canvas 将博主信息、完整正文、配图（或视频封面）与底部直达原博二维码打包渲染为高清长图，一键分享或保存至 `Download/OJO/Images`。
-* **他人主页（现代社交精简风 + 全量资料）：**
-  * 保留 16:9 窄幅封面图（上滑折叠并高斯模糊融入状态栏），头像半压底边，右侧并排「私信」图标与「关注 / 互关」胶囊按钮，顶栏右上角放「搜 TA 的微博」入口。
-  * **全量个人信息：** 完整解析昵称、认证、简介、IP 属地、关注/粉丝/微博数、性别、生日、所在地、注册时间、教育、公司与阳光信用；首屏展示核心字段，其余通过「展开更多资料 ▾」原地柔和展开。
-  * 内容分页保留 **「全部 / 原创 / 图文视频」** 三个轻量 Tab。
+* **长图分享定型（Phase 2A 已落地）：** 基于 `com.google.zxing:core` 离线二维码 + `LongImageShareGenerator`（`Dispatchers.Default` 固定 `1080px` 宽、浅色紫调卡片美学），绘制博主信息头、完整正文（长文自动静默拉取 `/statuses/extend` 补全）、转发原博底卡、防 OOM 逐张下采样配图/视频封面（绘完即 `recycle()`，上限 `16000px`）与底部原博直达二维码（`https://m.weibo.cn/detail/{id}`）；通过动态物理 R 角 `LongImageShareSheet` 支持滚动预览、Android 10+ `MediaStore.Downloads` 保存至 `Download/OJO/Images/OJO_share_*.jpg` 与 `FileProvider` 系统 `ACTION_SEND` 分享。
+* **他人与自己用户主页（Phase 2A 已落地，现代社交精简风 + 全量资料）：**
+  * 保留 16:9 窄幅封面图（无封面采用梦幻紫渐变兜底，上滑折叠并模糊融入顶栏与状态栏），头像半压底边带同色描边；他人主页右侧并排「私信」图标与「关注 / 已关注 / 互相关注」胶囊按钮（直连 `friendships/create` & `destroy` / `destory` 乐观更新与失败回滚），自己主页切换为「我的互动」快捷入口；顶栏右上角放「搜 TA 的微博」入口占位。
+  * **全量个人信息：** 桌面主通道并行请求 `profile/info` + `profile/detail`（失败回退 `m.weibo.cn` `getIndex`），完整解析昵称、认证与理由、简介、IP 属地、关注/粉丝/微博数、性别、生日、所在地、注册时间、教育、公司与阳光信用；首屏展示核心字段，其余通过「展开更多资料 ▾」原地柔和展开。
+  * 内容分页提供 **「全部 / 原创 / 图文视频」** 三个独立状态桶轻量 Tab（对接 `statuses/mymblog` 与移动端 `107603{uid}` 回退），全应用侧边栏「个人主页」与头像、信息流/详情页博主与转发原博作者、主评论与楼中楼子评论头像/昵称均已串联接入，支持多层交替嵌套返回。
 * **发博/编辑/删除边界：** 当前版本不做，保留底层扩展位。
 
 ### 模块四：多媒体分级加载、全屏查看器与播放器

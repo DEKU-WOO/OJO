@@ -109,6 +109,8 @@ fun FeedPostItem(
     onCommentClick: (() -> Unit)? = null,
     onRepostClick: (() -> Unit)? = null,
     onRetweetClick: ((RetweetedPostPayload) -> Unit)? = null,
+    onAuthorClick: ((String) -> Unit)? = null,
+    onRetweetAuthorClick: ((String) -> Unit)? = null,
 ) {
     val accentColor = MaterialTheme.colorScheme.primary
     val haptic = LocalHapticFeedback.current
@@ -165,11 +167,17 @@ fun FeedPostItem(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             // Avatar (40.dp) loaded via Coil with initial fallback
+            val authorClickable = if (onAuthorClick != null && post.authorId.isNotBlank()) {
+                Modifier.clickable { onAuthorClick(post.authorId) }
+            } else {
+                Modifier
+            }
             Box(
                 modifier = Modifier
                     .size(40.dp)
                     .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.primaryContainer),
+                    .background(MaterialTheme.colorScheme.primaryContainer)
+                    .then(authorClickable),
                 contentAlignment = Alignment.Center,
             ) {
                 if (post.authorAvatarUrl.isNotBlank()) {
@@ -212,7 +220,17 @@ fun FeedPostItem(
                             color = MaterialTheme.colorScheme.onSurface,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false),
+                            modifier = Modifier
+                                .weight(1f, fill = false)
+                                .then(
+                                    if (onAuthorClick != null && post.authorId.isNotBlank()) {
+                                        Modifier
+                                            .clip(RoundedCornerShape(4.dp))
+                                            .clickable { onAuthorClick(post.authorId) }
+                                    } else {
+                                        Modifier
+                                    },
+                                ),
                         )
                         if (post.authorVerified) {
                             OjoVerifiedBadge(size = 14.dp)
@@ -284,6 +302,7 @@ fun FeedPostItem(
                         } else {
                             null
                         },
+                        onAuthorClick = onRetweetAuthorClick,
                     )
                 }
 
@@ -495,6 +514,7 @@ internal fun RepostBlock(
     onFetchLongText: suspend (String) -> Result<String>,
     onActionClick: (String) -> Unit,
     onClick: (() -> Unit)? = null,
+    onAuthorClick: ((String) -> Unit)? = null,
 ) {
     val accentColor = MaterialTheme.colorScheme.primary
     val scope = rememberCoroutineScope()
@@ -554,7 +574,17 @@ internal fun RepostBlock(
                     color = accentColor,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false),
+                    modifier = Modifier
+                        .weight(1f, fill = false)
+                        .then(
+                            if (onAuthorClick != null && repost.authorId.isNotBlank()) {
+                                Modifier
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .clickable { onAuthorClick(repost.authorId) }
+                            } else {
+                                Modifier
+                            },
+                        ),
                 )
                 if (repost.authorVerified) {
                     OjoVerifiedBadge(size = 13.dp)

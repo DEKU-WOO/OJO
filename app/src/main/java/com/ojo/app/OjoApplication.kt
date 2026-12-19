@@ -17,6 +17,7 @@ import com.ojo.app.data.network.PostChangeBus
 import com.ojo.app.data.network.WeiboHttpClient
 import com.ojo.app.data.preferences.FeedPreferencesRepository
 import com.ojo.app.data.preferences.ThemePreferencesRepository
+import com.ojo.app.data.profile.UserProfileRepository
 import com.ojo.app.data.session.SessionStorage
 import com.ojo.app.data.update.AppUpdateManager
 import com.ojo.app.data.update.UpdatePreferencesRepository
@@ -68,6 +69,9 @@ class OjoApplication : Application(), SingletonImageLoader.Factory {
     lateinit var postDetailRepository: PostDetailRepository
         private set
 
+    lateinit var userProfileRepository: UserProfileRepository
+        private set
+
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     override fun onCreate() {
@@ -106,6 +110,10 @@ class OjoApplication : Application(), SingletonImageLoader.Factory {
             httpClient = weiboHttpClient,
             feedRepository = feedRepository,
             postChangeBus = postChangeBus,
+        )
+        userProfileRepository = UserProfileRepository(
+            httpClient = weiboHttpClient,
+            feedRepository = feedRepository,
         )
 
         OjoAppLogger.i(

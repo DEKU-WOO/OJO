@@ -7,6 +7,9 @@
     <cache-path
         name="long_share_cache"
         path="long_share/" />
+    <cache-path
+        name="share_cache"
+        path="share/" />
     <!-- In-app APK update downloads -->
     <cache-path
         name="apk_updates"

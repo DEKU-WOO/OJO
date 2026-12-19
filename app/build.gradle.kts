@@ -132,6 +132,7 @@ dependencies {
     implementation(libs.androidx.media3.ui)
 
     implementation(libs.jsoup)
+    implementation(libs.zxing.core)
 
     debugImplementation(libs.androidx.compose.ui.tooling)
 }
