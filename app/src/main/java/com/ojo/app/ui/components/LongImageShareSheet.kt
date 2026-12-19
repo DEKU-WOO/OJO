@@ -288,7 +288,7 @@ fun LongImageShareSheet(
             }
 
             // Top-most floating toast capsule inside the ModalBottomSheet window (above the action buttons)
-            AnimatedVisibility(
+            androidx.compose.animation.AnimatedVisibility(
                 visible = toastVisible && toastPayload != null,
                 enter = fadeIn(animationSpec = tween(durationMillis = 180)) +
                     slideInVertically(animationSpec = tween(durationMillis = 220)) { it / 2 },
