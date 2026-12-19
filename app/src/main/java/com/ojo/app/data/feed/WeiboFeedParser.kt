@@ -1006,7 +1006,7 @@ object WeiboFeedParser {
             addVariant("标清", u.str("mp4_ld_mp4"), 480)
         }
         mediaInfo?.let { m ->
-            recordSize(m.intValue("width"), m.intValue("height"))
+            recordSize(m.intValue("width") ?: 0, m.intValue("height") ?: 0)
 
             // Newer playback_list format with per-quality metadata & dimensions
             val playbackList = m["playback_list"] as? JsonArray
@@ -1014,8 +1014,8 @@ object WeiboFeedParser {
                 val playInfo = (elem as? JsonObject)?.get("play_info") as? JsonObject ?: return@forEach
                 val playUrl = playInfo.str("url")
                 val mime = playInfo.str("mime").lowercase()
-                val h = playInfo.intValue("height")
-                val w = playInfo.intValue("width")
+                val h = playInfo.intValue("height") ?: 0
+                val w = playInfo.intValue("width") ?: 0
                 recordSize(w, h)
                 val qLabel = playInfo.str("quality_desc", "quality_label")
                     .ifBlank {
