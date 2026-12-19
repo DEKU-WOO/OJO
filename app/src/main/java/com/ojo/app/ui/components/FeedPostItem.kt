@@ -934,8 +934,22 @@ private fun FallbackMediaAsyncImage(
     contentDescription: String,
     modifier: Modifier = Modifier,
 ) {
-    val context = LocalContext.current
     val candidates = remember(media) { media.feedImageCandidates() }
+    FallbackMediaAsyncImage(
+        candidates = candidates,
+        contentDescription = contentDescription,
+        modifier = modifier,
+    )
+}
+
+@Composable
+internal fun FallbackMediaAsyncImage(
+    candidates: List<String>,
+    contentDescription: String,
+    modifier: Modifier = Modifier,
+    contentScale: ContentScale = ContentScale.Crop,
+) {
+    val context = LocalContext.current
     var attemptIndex by remember(candidates) { mutableIntStateOf(0) }
     val activeUrlState = remember(candidates) {
         mutableStateOf(candidates.firstOrNull().orEmpty())
@@ -950,7 +964,7 @@ private fun FallbackMediaAsyncImage(
                     .build()
             },
             contentDescription = contentDescription,
-            contentScale = ContentScale.Crop,
+            contentScale = contentScale,
             onSuccess = { success ->
                 val img = success.result.image
                 if (img.width <= 2 || img.height <= 2) {

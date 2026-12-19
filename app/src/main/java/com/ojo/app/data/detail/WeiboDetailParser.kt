@@ -1,8 +1,11 @@
 package com.ojo.app.data.detail
 
 import com.ojo.app.data.db.entity.PostEntity
+import com.ojo.app.data.db.model.nonVideoImageUrl
+import com.ojo.app.data.db.model.upgradeSinaImageToLarge
 import com.ojo.app.data.db.model.upgradeSinaImageToMw1024
 import com.ojo.app.data.feed.WeiboFeedParser
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -215,18 +218,7 @@ object WeiboDetailParser {
             (childEl as? JsonObject)?.let { parseCommentObject(it) }
         }.orEmpty()
 
-        val picObj = obj["pic"] as? JsonObject
-            ?: (obj["pic_infos"] as? JsonObject)?.values?.firstOrNull() as? JsonObject
-        val rawPicUrl = normalizeUrl(
-            picObj?.str("url").orEmpty()
-                .ifBlank { (picObj?.get("bmiddle") as? JsonObject)?.str("url").orEmpty() },
-        )
-        val largePicUrl = normalizeUrl(
-            (picObj?.get("large") as? JsonObject)?.str("url").orEmpty()
-                .ifBlank { (picObj?.get("original") as? JsonObject)?.str("url").orEmpty() }
-                .ifBlank { rawPicUrl },
-        )
-        val displayPicUrl = upgradeSinaImageToMw1024(rawPicUrl.ifBlank { largePicUrl })
+        val parsedImage = parseCommentImage(obj)
 
         val replyUserName = (obj["reply_comment"] as? JsonObject)
             ?.let { it["user"] as? JsonObject }
@@ -250,9 +242,199 @@ object WeiboDetailParser {
             liked = liked,
             totalReplyCount = totalReplyCount,
             previewReplies = previewReplies,
-            picUrl = displayPicUrl,
-            picLargeUrl = largePicUrl,
+            picUrl = parsedImage.displayUrl,
+            picLargeUrl = parsedImage.largeUrl,
+            picFallbackUrls = parsedImage.fallbackUrls,
+            picWidth = parsedImage.width,
+            picHeight = parsedImage.height,
             replyToUserName = replyUserName,
+        )
+    }
+
+    private data class ParsedCommentImage(
+        val displayUrl: String = "",
+        val largeUrl: String = "",
+        val fallbackUrls: List<String> = emptyList(),
+        val width: Int = 0,
+        val height: Int = 0,
+    )
+
+    private val ACTIONLOG_PID_REGEX = Regex("""(?:pic_id|pid)\s*[:=]\s*"?([A-Za-z0-9]{16,40})"?""")
+    private val ACTIONLOG_URL_REGEX = Regex("""https?://wx\d+\.sinaimg\.cn/[^"'\s,}]+""", RegexOption.IGNORE_CASE)
+    private val COMMENT_JSON = Json { ignoreUnknownKeys = true; isLenient = true }
+
+    private fun parseCommentImage(obj: JsonObject): ParsedCommentImage {
+        var picObj: JsonObject? = obj["pic"] as? JsonObject
+        var fallbackPid = obj.str("pic_id", "pid")
+        var width = 0
+        var height = 0
+
+        if (picObj != null) {
+            if (fallbackPid.isBlank()) {
+                fallbackPid = picObj.str("pid", "pic_id")
+            }
+            val geo = picObj["geo"] as? JsonObject
+            width = geo?.intValue("width") ?: picObj.intValue("width") ?: 0
+            height = geo?.intValue("height") ?: picObj.intValue("height") ?: 0
+        }
+
+        // 2) comment.pic_infos dictionary (desktop buildComments & mobile variants)
+        if (picObj == null) {
+            val picInfos = obj["pic_infos"] as? JsonObject
+            if (picInfos != null) {
+                val firstEntry = picInfos.entries.firstOrNull { it.value is JsonObject }
+                if (firstEntry != null) {
+                    picObj = firstEntry.value as JsonObject
+                    if (fallbackPid.isBlank()) {
+                        fallbackPid = picObj.str("pic_id", "pid").ifBlank { firstEntry.key.trim() }
+                    }
+                }
+            }
+        }
+
+        // 3) comment.url_struct entries carrying pic_infos, pic_ids, or actionlog image payloads
+        var actionlogImageUrl = ""
+        if (picObj == null) {
+            val urlStruct = obj["url_struct"] as? JsonArray
+            if (urlStruct != null) {
+                for (item in urlStruct) {
+                    val structObj = item as? JsonObject ?: continue
+                    val nestedPicInfos = structObj["pic_infos"] as? JsonObject
+                    if (nestedPicInfos != null) {
+                        val firstEntry = nestedPicInfos.entries.firstOrNull { it.value is JsonObject }
+                        if (firstEntry != null) {
+                            picObj = firstEntry.value as JsonObject
+                            if (fallbackPid.isBlank()) {
+                                fallbackPid = picObj.str("pic_id", "pid").ifBlank { firstEntry.key.trim() }
+                            }
+                            break
+                        }
+                    }
+                    if (fallbackPid.isBlank()) {
+                        val picIds = structObj["pic_ids"] as? JsonArray
+                        val firstPid = (picIds?.firstOrNull() as? JsonPrimitive)?.content?.trim().orEmpty()
+                        if (firstPid.isNotBlank() && firstPid != "null") {
+                            fallbackPid = firstPid
+                        }
+                    }
+                    val actionlogRaw = structObj["actionlog"]
+                    val actionlogText = when (actionlogRaw) {
+                        is JsonObject -> {
+                            if (fallbackPid.isBlank()) {
+                                fallbackPid = actionlogRaw.str("pic_id", "pid")
+                            }
+                            val directUrl = actionlogRaw.str("pic_url", "img_url", "url")
+                            if (directUrl.isNotBlank() && nonVideoImageUrl(normalizeUrl(directUrl)).isNotBlank()) {
+                                actionlogImageUrl = normalizeUrl(directUrl)
+                            }
+                            actionlogRaw.str("ext")
+                        }
+                        is JsonPrimitive -> actionlogRaw.content
+                        else -> ""
+                    }
+                    if (actionlogText.isNotBlank()) {
+                        if (fallbackPid.isBlank()) {
+                            ACTIONLOG_PID_REGEX.find(actionlogText)?.groupValues?.getOrNull(1)?.let {
+                                fallbackPid = it
+                            }
+                        }
+                        if (actionlogImageUrl.isBlank()) {
+                            ACTIONLOG_URL_REGEX.find(actionlogText)?.value?.let { found ->
+                                val safe = nonVideoImageUrl(normalizeUrl(found))
+                                if (safe.isNotBlank()) actionlogImageUrl = safe
+                            }
+                        }
+                        if (fallbackPid.isBlank() && actionlogText.trimStart().startsWith("{")) {
+                            runCatching {
+                                val extObj = COMMENT_JSON.parseToJsonElement(actionlogText) as? JsonObject
+                                extObj?.str("pic_id", "pid")?.takeIf { it.isNotBlank() }?.let { fallbackPid = it }
+                            }
+                        }
+                    }
+                    if (picObj != null || actionlogImageUrl.isNotBlank() || fallbackPid.isNotBlank()) {
+                        break
+                    }
+                }
+            }
+        }
+
+        // Also check top-level comment.pic_ids if still empty
+        if (fallbackPid.isBlank()) {
+            val topPicIds = obj["pic_ids"] as? JsonArray
+            fallbackPid = (topPicIds?.firstOrNull() as? JsonPrimitive)?.content?.trim()
+                ?.takeIf { it.isNotBlank() && it != "null" }
+                .orEmpty()
+        }
+
+        val mw1024Obj = picObj?.get("mw1024") as? JsonObject
+        val bmiddleObj = picObj?.get("bmiddle") as? JsonObject
+        val largeObj = picObj?.get("large") as? JsonObject
+        val originalObj = picObj?.get("original") as? JsonObject
+        val mw2000Obj = picObj?.get("mw2000") as? JsonObject
+        val thumbObj = picObj?.get("thumbnail") as? JsonObject
+
+        if (picObj != null && (width <= 0 || height <= 0)) {
+            val sizeSource = mw1024Obj ?: bmiddleObj ?: largeObj ?: originalObj ?: picObj
+            width = sizeSource.intValue("width") ?: picObj.intValue("width") ?: width
+            height = sizeSource.intValue("height") ?: picObj.intValue("height") ?: height
+        }
+
+        val rawMw1024 = nonVideoImageUrl(normalizeUrl(mw1024Obj?.str("url").orEmpty()))
+        val rawBmiddle = nonVideoImageUrl(
+            normalizeUrl(bmiddleObj?.str("url").orEmpty().ifBlank { picObj?.str("url").orEmpty() }),
+        )
+        val rawLarge = nonVideoImageUrl(
+            normalizeUrl(
+                largeObj?.str("url").orEmpty()
+                    .ifBlank { originalObj?.str("url").orEmpty() }
+                    .ifBlank { mw2000Obj?.str("url").orEmpty() },
+            ),
+        )
+        val rawThumb = nonVideoImageUrl(normalizeUrl(thumbObj?.str("url").orEmpty()))
+        val safeActionlog = nonVideoImageUrl(actionlogImageUrl)
+
+        val pidClean = fallbackPid.trim().substringBefore('.')
+        val pidMw1024 = if (pidClean.isNotBlank() && pidClean.matches(Regex("[A-Za-z0-9]{16,40}"))) {
+            "https://wx1.sinaimg.cn/mw1024/$pidClean.jpg"
+        } else {
+            ""
+        }
+        val pidBmiddle = if (pidMw1024.isNotBlank()) "https://wx1.sinaimg.cn/bmiddle/$pidClean.jpg" else ""
+        val pidLarge = if (pidMw1024.isNotBlank()) "https://wx1.sinaimg.cn/large/$pidClean.jpg" else ""
+
+        // Build unified fallback chain: mw1024 -> bmiddle -> large (+ original/thumb tail)
+        val candidates = buildList {
+            fun addUnique(url: String) {
+                val safe = nonVideoImageUrl(url)
+                if (safe.isNotBlank() && safe !in this) add(safe)
+            }
+            val baseForMw = rawMw1024.ifBlank { rawBmiddle }.ifBlank { rawLarge }.ifBlank { safeActionlog }
+            addUnique(rawMw1024)
+            addUnique(upgradeSinaImageToMw1024(baseForMw))
+            addUnique(pidMw1024)
+            addUnique(rawBmiddle)
+            addUnique(pidBmiddle)
+            addUnique(rawLarge)
+            addUnique(upgradeSinaImageToLarge(baseForMw))
+            addUnique(pidLarge)
+            addUnique(safeActionlog)
+            addUnique(rawThumb)
+        }
+
+        if (candidates.isEmpty()) return ParsedCommentImage()
+
+        val displayUrl = candidates.first()
+        val largeUrl = nonVideoImageUrl(rawLarge)
+            .ifBlank { pidLarge }
+            .ifBlank { upgradeSinaImageToLarge(displayUrl) }
+            .ifBlank { displayUrl }
+
+        return ParsedCommentImage(
+            displayUrl = displayUrl,
+            largeUrl = largeUrl,
+            fallbackUrls = candidates.drop(1),
+            width = width.coerceAtLeast(0),
+            height = height.coerceAtLeast(0),
         )
     }
 

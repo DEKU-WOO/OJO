@@ -43,6 +43,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -51,6 +52,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -148,6 +150,7 @@ import com.ojo.app.data.detail.DetailTab
 import com.ojo.app.data.detail.WeiboCommentItem
 import com.ojo.app.data.detail.WeiboRepostItem
 import com.ojo.app.data.feed.WeiboFeedParser
+import com.ojo.app.ui.components.FallbackMediaAsyncImage
 import com.ojo.app.ui.components.InlineVideoCard
 import com.ojo.app.ui.components.OjoDangoAiIcon
 import com.ojo.app.ui.components.OjoDangoWaveLoadingIndicator
@@ -672,7 +675,7 @@ fun PostDetailScreen(
                                                     viewModel.dismissInlineComposer(saveDraft = true)
                                                 },
                                                 onComposerSubmit = { viewModel.submitInlineComposer(context) },
-                                                onPreviewImageClick = { showMessage("全屏看图 · Phase 2B 接入") },
+                                                onCommentImageClick = { _, _ -> showMessage("全屏看图 · Phase 2B 接入") },
                                             )
                                         }
                                         if (activeCommentBucket.isLoadingMore) {
@@ -868,6 +871,7 @@ fun PostDetailScreen(
                     viewModel.dismissInlineComposer(saveDraft = true)
                 },
                 onComposerSubmit = { viewModel.submitInlineComposer(context) },
+                onCommentImageClick = { _, _ -> viewModel.emitHint("全屏看图 · Phase 2B 接入") },
                 onLoadMore = viewModel::loadMoreFloorReplies,
             )
         }
@@ -1339,7 +1343,7 @@ private fun DetailCommentRow(
     onComposerRestoreDraft: () -> Unit,
     onComposerCancel: () -> Unit,
     onComposerSubmit: () -> Unit,
-    onPreviewImageClick: () -> Unit,
+    onCommentImageClick: (imageUrl: String, largeUrl: String) -> Unit,
 ) {
     val accentColor = MaterialTheme.colorScheme.primary
     val context = LocalContext.current
@@ -1459,22 +1463,33 @@ private fun DetailCommentRow(
                 )
             }
 
-            if (comment.picUrl.isNotBlank()) {
+            val imageCandidates = remember(comment) { comment.commentImageCandidates() }
+            if (imageCandidates.isNotEmpty()) {
                 Spacer(modifier = Modifier.height(8.dp))
-                AsyncImage(
-                    model = remember(comment.picUrl, context) {
-                        ImageRequest.Builder(context)
-                            .data(comment.picUrl)
-                            .allowRgb565(false)
-                            .build()
-                    },
+                val maxHeightDp = 150.dp
+                val maxWidthDp = 220.dp
+                val sizeModifier = if (comment.picWidth > 0 && comment.picHeight > 0) {
+                    val ratio = (comment.picWidth.toFloat() / comment.picHeight.toFloat())
+                        .coerceIn(0.65f, 1.85f)
+                    val targetWidth = (maxHeightDp * ratio).coerceAtMost(maxWidthDp)
+                    val targetHeight = (targetWidth / ratio).coerceAtMost(maxHeightDp)
+                    Modifier.size(width = targetWidth, height = targetHeight)
+                } else {
+                    Modifier
+                        .widthIn(min = 96.dp, max = maxWidthDp)
+                        .heightIn(max = maxHeightDp)
+                        .size(width = 148.dp, height = 112.dp)
+                }
+                val primaryImageUrl = imageCandidates.first()
+                val largeImageUrl = comment.picLargeUrl.ifBlank { primaryImageUrl }
+                FallbackMediaAsyncImage(
+                    candidates = imageCandidates,
                     contentDescription = "评论配图",
                     contentScale = ContentScale.Crop,
-                    modifier = Modifier
-                        .size(width = 148.dp, height = 112.dp)
-                        .clip(RoundedCornerShape(10.dp))
+                    modifier = sizeModifier
+                        .clip(RoundedCornerShape(12.dp))
                         .background(MaterialTheme.colorScheme.surfaceContainer)
-                        .clickable(onClick = onPreviewImageClick),
+                        .clickable { onCommentImageClick(primaryImageUrl, largeImageUrl) },
                 )
             }
 
@@ -2091,6 +2106,7 @@ private fun FloorThreadSheetContent(
     onComposerRestoreDraft: () -> Unit,
     onComposerCancel: () -> Unit,
     onComposerSubmit: () -> Unit,
+    onCommentImageClick: (imageUrl: String, largeUrl: String) -> Unit,
     onLoadMore: () -> Unit,
 ) {
     val listState = rememberLazyListState()
@@ -2165,7 +2181,7 @@ private fun FloorThreadSheetContent(
                         onComposerRestoreDraft = onComposerRestoreDraft,
                         onComposerCancel = onComposerCancel,
                         onComposerSubmit = onComposerSubmit,
-                        onPreviewImageClick = {},
+                        onCommentImageClick = onCommentImageClick,
                     )
                 }
             }
@@ -2220,7 +2236,7 @@ private fun FloorThreadSheetContent(
                             onComposerRestoreDraft = onComposerRestoreDraft,
                             onComposerCancel = onComposerCancel,
                             onComposerSubmit = onComposerSubmit,
-                            onPreviewImageClick = {},
+                            onCommentImageClick = onCommentImageClick,
                         )
                     }
                     if (state.isLoadingMore) {

@@ -106,6 +106,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil3.compose.AsyncImage
@@ -784,10 +785,20 @@ fun OjoHomeScreen(
             .fillMaxSize()
             .background(backgroundColor),
     ) {
+        val isDetailOpen = detailStack.isNotEmpty()
+        val detailBarHideProgress by animateFloatAsState(
+            targetValue = if (isDetailOpen) 1f else 0f,
+            animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing),
+            label = "detailBottomBarRelay",
+        )
+        LaunchedEffect(isDetailOpen) {
+            if (!isDetailOpen) {
+                bottomBarVisible = true
+            }
+        }
+
         SharedTransitionLayout(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(backgroundColor),
+            modifier = Modifier.fillMaxSize(),
         ) {
             AnimatedContent(
                 targetState = detailStack.lastOrNull(),
@@ -802,11 +813,6 @@ fun OjoHomeScreen(
                 },
                 label = "homeDetailTransition",
             ) { activeDetail ->
-                val detailBarHideProgress by animateFloatAsState(
-                    targetValue = if (this@AnimatedContent.transition.targetState != null) 1f else 0f,
-                    animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing),
-                    label = "detailBottomBarRelay",
-                )
                 if (activeDetail == null) {
                     OjoParallaxDrawerLayout(
                         drawerState = drawerState,
@@ -851,9 +857,7 @@ fun OjoHomeScreen(
                         .nestedScroll(feedChromeScrollConnection),
                 ) {
                     Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(backgroundColor),
+                        modifier = Modifier.fillMaxSize(),
                     ) {
                         when (HomeNavTab.entries[selectedTabIndex]) {
                             HomeNavTab.FEED -> {
@@ -1218,7 +1222,8 @@ fun OjoHomeScreen(
                         modifier = Modifier.align(Alignment.TopCenter),
                     )
 
-                    // Unified translucent bottom navigation bar (synced with detail transition)
+                    // Unified translucent bottom navigation bar (top-most layer above feed & synced with detail transition)
+                    val fallbackBottomBarHeightPx = with(density) { 80.dp.toPx() }
                     OjoBottomNavigationBar(
                         selectedTabIndex = selectedTabIndex,
                         onSelectTab = { index ->
@@ -1229,11 +1234,17 @@ fun OjoHomeScreen(
                         containerColor = barSurfaceColor,
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
+                            .zIndex(4f)
                             .onSizeChanged { size ->
                                 bottomBarHeightPx = size.height.toFloat()
                             }
                             .graphicsLayer {
-                                val detailHideOffset = (bottomBarHeightPx + 48f) * detailBarHideProgress
+                                val effectiveBarHeight = if (bottomBarHeightPx > 0f) {
+                                    bottomBarHeightPx
+                                } else {
+                                    fallbackBottomBarHeightPx
+                                }
+                                val detailHideOffset = (effectiveBarHeight + 48f) * detailBarHideProgress
                                 translationY = bottomBarTranslationY + detailHideOffset
                                 alpha = (1f - detailBarHideProgress).coerceIn(0f, 1f)
                             },

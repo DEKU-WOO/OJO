@@ -1,5 +1,7 @@
 package com.ojo.app.data.detail
 
+import com.ojo.app.data.db.model.nonVideoImageUrl
+
 enum class CommentSortMode(val flow: Int, val label: String) {
     HOT(flow = 0, label = "按热度"),
     TIME(flow = 1, label = "按时间"),
@@ -27,8 +29,21 @@ data class WeiboCommentItem(
     val previewReplies: List<WeiboCommentItem> = emptyList(),
     val picUrl: String = "",
     val picLargeUrl: String = "",
+    val picFallbackUrls: List<String> = emptyList(),
+    val picWidth: Int = 0,
+    val picHeight: Int = 0,
     val replyToUserName: String = "",
-)
+) {
+    fun commentImageCandidates(): List<String> = buildList {
+        fun addUnique(candidate: String) {
+            val safe = nonVideoImageUrl(candidate)
+            if (safe.isNotBlank() && safe !in this) add(safe)
+        }
+        addUnique(picUrl)
+        picFallbackUrls.forEach(::addUnique)
+        addUnique(picLargeUrl)
+    }
+}
 
 data class WeiboRepostItem(
     val id: String,
