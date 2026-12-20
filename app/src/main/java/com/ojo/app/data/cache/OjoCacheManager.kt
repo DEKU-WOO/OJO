@@ -16,6 +16,7 @@ import coil3.request.SuccessResult
 import coil3.request.allowRgb565
 import coil3.request.crossfade
 import com.ojo.app.data.db.OjoDatabase
+import com.ojo.app.data.media.OjoPlayerPool
 import com.ojo.app.data.network.WeiboHttpClient
 import com.ojo.app.diagnostics.OjoAppLogger
 import kotlinx.coroutines.Dispatchers
@@ -70,9 +71,23 @@ data class CacheStatsSnapshot(
  * real disk/database size scanning, and manual cache cleanup.
  */
 object OjoCacheManager {
-    private const val IMAGE_CACHE_DIR = "image_cache"
-    private const val VIDEO_CACHE_DIR = "video_cache"
+    const val IMAGE_CACHE_DIR = "image_cache"
+    const val VIDEO_CACHE_DIR = "video_cache"
+    const val LEGACY_MEDIA_CACHE_DIR = "media_cache"
     private val TEMP_SUBDIRS = listOf("temp_share", "ai_collage", "share_cards", "ojo_temp_media")
+
+    fun videoCacheDir(context: Context): File =
+        File(context.applicationContext.cacheDir, VIDEO_CACHE_DIR).apply {
+            if (!exists()) mkdirs()
+        }
+
+    fun cleanupLegacyMediaCacheDir(context: Context) {
+        val legacyDir = File(context.applicationContext.cacheDir, LEGACY_MEDIA_CACHE_DIR)
+        if (legacyDir.exists()) {
+            val deleted = runCatching { legacyDir.deleteRecursively() }.getOrDefault(false)
+            OjoAppLogger.i("CacheManager", "清理旧版残留视频缓存目录 media_cache: deleted=$deleted")
+        }
+    }
 
     private val memoryHitCount = AtomicLong(0L)
     private val diskHitCount = AtomicLong(0L)
@@ -131,6 +146,7 @@ object OjoCacheManager {
 
     fun applyDiskCacheLimit(context: Context, diskLimit: MediaDiskCacheLimit) {
         SingletonImageLoader.setUnsafe(buildImageLoader(context, diskLimit))
+        OjoPlayerPool.applyDiskCacheLimit(context, diskLimit)
     }
 
     suspend fun scanStats(
@@ -190,24 +206,34 @@ object OjoCacheManager {
     }
 
     @OptIn(ExperimentalCoilApi::class)
-    suspend fun clearMediaCache(context: Context) = withContext(Dispatchers.IO) {
+    suspend fun clearMediaCache(context: Context) {
         val appContext = context.applicationContext
-        runCatching {
-            val loader = SingletonImageLoader.get(appContext)
-            loader.memoryCache?.clear()
-            loader.diskCache?.clear()
+        withContext(Dispatchers.Main) {
+            OjoPlayerPool.releaseForCacheClear()
         }
-        deleteDirectoryContents(File(appContext.cacheDir, IMAGE_CACHE_DIR))
-        deleteDirectoryContents(File(appContext.cacheDir, VIDEO_CACHE_DIR))
-        TEMP_SUBDIRS.forEach { dirName ->
-            deleteDirectoryContents(File(appContext.cacheDir, dirName))
-        }
-        appContext.cacheDir.listFiles()?.forEach { file ->
-            if (file.isFile && (file.name.endsWith(".tmp") || file.name.startsWith("ojo_temp_"))) {
-                file.delete()
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val loader = SingletonImageLoader.get(appContext)
+                loader.memoryCache?.clear()
+                loader.diskCache?.clear()
             }
+            OjoPlayerPool.releaseAndDeleteVideoCache(appContext)
+            deleteDirectoryContents(File(appContext.cacheDir, IMAGE_CACHE_DIR))
+            deleteDirectoryContents(File(appContext.cacheDir, VIDEO_CACHE_DIR))
+            val legacyDir = File(appContext.cacheDir, LEGACY_MEDIA_CACHE_DIR)
+            if (legacyDir.exists()) {
+                runCatching { legacyDir.deleteRecursively() }
+            }
+            TEMP_SUBDIRS.forEach { dirName ->
+                deleteDirectoryContents(File(appContext.cacheDir, dirName))
+            }
+            appContext.cacheDir.listFiles()?.forEach { file ->
+                if (file.isFile && (file.name.endsWith(".tmp") || file.name.startsWith("ojo_temp_"))) {
+                    file.delete()
+                }
+            }
+            OjoAppLogger.i("CacheManager", "已清空图片/视频磁盘缓存、内存缓存及临时文件")
         }
-        OjoAppLogger.i("CacheManager", "已清空图片/视频磁盘缓存、内存缓存及临时文件")
     }
 
     suspend fun clearTimelineCache(context: Context) = withContext(Dispatchers.IO) {

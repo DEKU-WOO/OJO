@@ -135,8 +135,10 @@ import kotlin.math.roundToInt
 
 private val PlayerBgBlack = Color(0xFF000000)
 private val PlayerPurpleBright = Color(0xFFD4B8FF)
-private val PlayerGlassBg = Color(0xD91E1228) // ~85% dark dreamy purple glass
-private val PlayerGlassBorder = Color(0xFFD4B8FF)
+// Exact match with FullscreenImageViewer.ViewerSurfaceDark & ViewerSurfaceBorder
+private val PlayerGlassBg = Color(0xCC21142B)
+private val PlayerGlassBorder = Color(0x4DD4B8FF)
+private val PlayerGlassBorderStrong = Color(0xB3D4B8FF)
 private val TrackUnbufferedColor = Color.White.copy(alpha = 0.22f)
 private val TrackBufferedColor = Color.White.copy(alpha = 0.48f)
 
@@ -924,7 +926,7 @@ fun FullscreenVideoPlayer(
             Surface(
                 shape = CircleShape,
                 color = PlayerGlassBg,
-                border = BorderStroke(1.dp, PlayerGlassBorder.copy(alpha = 0.7f)),
+                border = BorderStroke(0.75.dp, PlayerGlassBorder),
                 modifier = Modifier
                     .align(Alignment.Center)
                     .size(64.dp)
@@ -952,7 +954,7 @@ fun FullscreenVideoPlayer(
             Surface(
                 shape = RoundedCornerShape(18.dp),
                 color = PlayerGlassBg,
-                border = BorderStroke(0.75.dp, PlayerGlassBorder.copy(alpha = 0.5f)),
+                border = BorderStroke(0.75.dp, PlayerGlassBorder),
                 modifier = Modifier.align(Alignment.Center),
             ) {
                 Text(
@@ -978,7 +980,7 @@ fun FullscreenVideoPlayer(
             Surface(
                 shape = RoundedCornerShape(20.dp),
                 color = PlayerGlassBg,
-                border = BorderStroke(1.dp, PlayerGlassBorder.copy(alpha = 0.65f)),
+                border = BorderStroke(0.75.dp, PlayerGlassBorder),
             ) {
                 Row(
                     modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp),
@@ -1032,7 +1034,7 @@ fun FullscreenVideoPlayer(
             Surface(
                 shape = RoundedCornerShape(22.dp),
                 color = PlayerGlassBg,
-                border = BorderStroke(0.75.dp, PlayerGlassBorder.copy(alpha = 0.7f)),
+                border = BorderStroke(0.75.dp, PlayerGlassBorder),
                 shadowElevation = 6.dp,
             ) {
                 Text(
@@ -1115,31 +1117,36 @@ fun FullscreenVideoPlayer(
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Box(
+                        Surface(
+                            shape = CircleShape,
+                            color = PlayerGlassBg,
+                            border = BorderStroke(0.75.dp, PlayerGlassBorder),
                             modifier = Modifier
                                 .size(38.dp)
                                 .clip(CircleShape)
-                                .background(Color.White.copy(alpha = 0.12f))
                                 .clickable {
                                     interactionTick++
                                     crownHaptic.rowCross()
                                     OjoPlayerPool.toggleMute()
                                 },
-                            contentAlignment = Alignment.Center,
                         ) {
-                            Icon(
-                                imageVector = if (playerState.isMuted) Icons.Outlined.VolumeOff else Icons.Outlined.VolumeUp,
-                                contentDescription = if (playerState.isMuted) "取消静音" else "静音",
-                                tint = Color.White,
-                                modifier = Modifier.size(19.dp),
-                            )
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = if (playerState.isMuted) Icons.Outlined.VolumeOff else Icons.Outlined.VolumeUp,
+                                    contentDescription = if (playerState.isMuted) "取消静音" else "静音",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(19.dp),
+                                )
+                            }
                         }
 
-                        Box(
+                        Surface(
+                            shape = CircleShape,
+                            color = PlayerGlassBg,
+                            border = BorderStroke(0.75.dp, PlayerGlassBorder),
                             modifier = Modifier
                                 .size(38.dp)
                                 .clip(CircleShape)
-                                .background(Color.White.copy(alpha = 0.12f))
                                 .clickable(enabled = !isDownloading && availableVariants.isNotEmpty()) {
                                     interactionTick++
                                     isDownloading = true
@@ -1163,21 +1170,22 @@ fun FullscreenVideoPlayer(
                                         }
                                     }
                                 },
-                            contentAlignment = Alignment.Center,
                         ) {
-                            if (isDownloading) {
-                                CircularProgressIndicator(
-                                    strokeWidth = 1.8.dp,
-                                    color = PlayerPurpleBright,
-                                    modifier = Modifier.size(16.dp),
-                                )
-                            } else {
-                                Icon(
-                                    imageVector = Icons.Outlined.Download,
-                                    contentDescription = "下载最高清 MP4",
-                                    tint = Color.White,
-                                    modifier = Modifier.size(19.dp),
-                                )
+                            Box(contentAlignment = Alignment.Center) {
+                                if (isDownloading) {
+                                    CircularProgressIndicator(
+                                        strokeWidth = 1.8.dp,
+                                        color = PlayerPurpleBright,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Download,
+                                        contentDescription = "下载最高清 MP4",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(19.dp),
+                                    )
+                                }
                             }
                         }
                     }
@@ -1232,28 +1240,31 @@ fun FullscreenVideoPlayer(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Box(
+                    Surface(
+                        shape = CircleShape,
+                        color = PlayerGlassBg,
+                        border = BorderStroke(0.75.dp, PlayerGlassBorder),
                         modifier = Modifier
                             .size(40.dp)
                             .clip(CircleShape)
-                            .background(Color.White.copy(alpha = 0.14f))
                             .clickable {
                                 interactionTick++
                                 crownHaptic.rowCross()
                                 OjoPlayerPool.togglePlayPause()
                             },
-                        contentAlignment = Alignment.Center,
                     ) {
-                        Icon(
-                            imageVector = when {
-                                playerState.isEnded -> Icons.Rounded.Replay
-                                playerState.isPlaying -> Icons.Rounded.Pause
-                                else -> Icons.Rounded.PlayArrow
-                            },
-                            contentDescription = "播放/暂停",
-                            tint = Color.White,
-                            modifier = Modifier.size(24.dp),
-                        )
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = when {
+                                    playerState.isEnded -> Icons.Rounded.Replay
+                                    playerState.isPlaying -> Icons.Rounded.Pause
+                                    else -> Icons.Rounded.PlayArrow
+                                },
+                                contentDescription = "播放/暂停",
+                                tint = Color.White,
+                                modifier = Modifier.size(24.dp),
+                            )
+                        }
                     }
 
                     Row(
@@ -1338,23 +1349,26 @@ fun FullscreenVideoPlayer(
                         )
 
                         // Rotate button (landscape/portrait toggle)
-                        Box(
+                        Surface(
+                            shape = CircleShape,
+                            color = PlayerGlassBg,
+                            border = BorderStroke(0.75.dp, PlayerGlassBorder),
                             modifier = Modifier
                                 .size(38.dp)
                                 .clip(CircleShape)
-                                .background(Color.White.copy(alpha = 0.14f))
                                 .clickable {
                                     interactionTick++
                                     toggleOrientation()
                                 },
-                            contentAlignment = Alignment.Center,
                         ) {
-                            Icon(
-                                imageVector = Icons.Outlined.ScreenRotation,
-                                contentDescription = "旋转屏幕",
-                                tint = Color.White,
-                                modifier = Modifier.size(19.dp),
-                            )
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Outlined.ScreenRotation,
+                                    contentDescription = "旋转屏幕",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(19.dp),
+                                )
+                            }
                         }
                     }
                 }
@@ -1408,7 +1422,7 @@ fun FullscreenVideoPlayer(
             Surface(
                 shape = RoundedCornerShape(10.dp),
                 color = Color(0xFF140A19),
-                border = BorderStroke(1.dp, PlayerGlassBorder.copy(alpha = 0.72f)),
+                border = BorderStroke(1.dp, PlayerGlassBorderStrong),
                 shadowElevation = 10.dp,
                 modifier = Modifier
                     .zIndex(22f)
@@ -1777,7 +1791,7 @@ private fun AnchorGlassBubblePicker(
     Surface(
         shape = RoundedCornerShape(16.dp),
         color = PlayerGlassBg,
-        border = BorderStroke(1.dp, PlayerGlassBorder),
+        border = BorderStroke(1.dp, PlayerGlassBorderStrong),
         shadowElevation = 10.dp,
         modifier = Modifier
             .onGloballyPositioned { coords ->
@@ -1861,10 +1875,10 @@ private fun TapOrHoldSlidePill(
 
     Surface(
         shape = RoundedCornerShape(16.dp),
-        color = if (enabled) Color.White.copy(alpha = 0.14f) else Color.White.copy(alpha = 0.06f),
+        color = if (enabled) PlayerGlassBg else PlayerGlassBg.copy(alpha = 0.62f),
         border = BorderStroke(
             width = 0.75.dp,
-            color = if (enabled) Color.White.copy(alpha = 0.25f) else Color.White.copy(alpha = 0.10f),
+            color = if (enabled) PlayerGlassBorder else PlayerGlassBorder.copy(alpha = 0.16f),
         ),
         modifier = Modifier
             .height(34.dp)
@@ -1957,7 +1971,7 @@ private fun TapOrHoldSlidePill(
                 text = label,
                 fontSize = 12.5.sp,
                 fontWeight = FontWeight.Medium,
-                color = if (enabled) Color.White else Color.White.copy(alpha = 0.42f),
+                color = if (enabled) Color.White else PlayerPurpleBright.copy(alpha = 0.42f),
                 maxLines = 1,
             )
         }

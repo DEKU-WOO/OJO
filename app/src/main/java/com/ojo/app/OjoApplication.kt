@@ -155,8 +155,9 @@ class OjoApplication : Application(), SingletonImageLoader.Factory {
             "OJO 启动完成 (${BuildConfig.VERSION_NAME}, ${Build.MANUFACTURER} ${Build.MODEL}, Android ${Build.VERSION.RELEASE})",
         )
 
-        // Apply persisted media disk cache limit, ensure default feed group, and prune expired Room posts
+        // Apply persisted media disk cache limit, clean legacy cache dir, ensure default feed group, and prune expired Room posts
         appScope.launch {
+            runCatching { OjoCacheManager.cleanupLegacyMediaCacheDir(this@OjoApplication) }
             runCatching { feedRepository.ensureDefaultGroup() }
             val savedConfig = runCatching { cachePreferences.cacheConfig.first() }.getOrNull()
             if (savedConfig != null) {

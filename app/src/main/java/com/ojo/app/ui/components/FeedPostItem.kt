@@ -60,6 +60,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -1066,14 +1068,13 @@ internal fun InlineVideoCard(
             }
         }
 
-        // Center play/replay indicator when idle or ended
+        // Center borderless play/replay icon with subtle drop shadow when idle or ended
         if (!showVideoSurface || isEndedHere) {
             Box(
                 modifier = Modifier
                     .size(44.dp)
                     .align(Alignment.Center)
                     .clip(CircleShape)
-                    .background(Color.Black.copy(alpha = 0.42f))
                     .clickable {
                         if (isEndedHere && isThisActiveInline) {
                             OjoPlayerPool.replay()
@@ -1088,24 +1089,23 @@ internal fun InlineVideoCard(
                     },
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(
+                BorderlessWhiteIcon(
                     imageVector = if (isEndedHere) Icons.Rounded.Replay else Icons.Rounded.PlayArrow,
                     contentDescription = if (isEndedHere) "重播" else "播放视频",
-                    tint = Color.White,
-                    modifier = Modifier.size(28.dp),
+                    size = 32.dp,
                 )
             }
         }
 
-        // Subtle bottom scrim for legibility
+        // Subtle bottom scrim for legibility (Color.Transparent -> 28% black, 36.dp height)
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(48.dp)
+                .height(36.dp)
                 .align(Alignment.BottomCenter)
                 .background(
                     Brush.verticalGradient(
-                        colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.48f)),
+                        colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.28f)),
                     ),
                 ),
         )
@@ -1117,23 +1117,30 @@ internal fun InlineVideoCard(
             fontSize = 12.sp,
             fontWeight = FontWeight.Medium,
             color = Color.White,
+            style = MaterialTheme.typography.labelMedium.copy(
+                shadow = Shadow(
+                    color = Color.Black.copy(alpha = 0.45f),
+                    offset = Offset(0f, 1.5f),
+                    blurRadius = 4f,
+                ),
+            ),
             modifier = Modifier
                 .align(Alignment.BottomStart)
                 .padding(horizontal = 12.dp, vertical = 10.dp),
         )
 
-        // Bottom-right semi-transparent rounded pills: mute toggle & highest-quality download
+        // Bottom-right borderless white icons (mute toggle & highest-quality download) with 36.dp x 36.dp hit targets
         Row(
             modifier = Modifier
                 .align(Alignment.BottomEnd)
-                .padding(horizontal = 10.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                .padding(end = 6.dp, bottom = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Box(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(Color.Black.copy(alpha = 0.36f))
+                    .size(36.dp)
+                    .clip(CircleShape)
                     .clickable {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         if (isThisActiveInline && isBoundToThisPost) {
@@ -1149,20 +1156,19 @@ internal fun InlineVideoCard(
                                 fallbackHeight = video.height,
                             )
                         }
-                    }
-                    .padding(horizontal = 7.dp, vertical = 5.dp),
+                    },
+                contentAlignment = Alignment.Center,
             ) {
-                Icon(
+                BorderlessWhiteIcon(
                     imageVector = if (isMutedDisplay) Icons.Outlined.VolumeOff else Icons.Outlined.VolumeUp,
                     contentDescription = if (isMutedDisplay) "解除静音" else "静音",
-                    tint = Color.White,
-                    modifier = Modifier.size(17.dp),
+                    size = 18.dp,
                 )
             }
             Box(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(Color.Black.copy(alpha = 0.36f))
+                    .size(36.dp)
+                    .clip(CircleShape)
                     .clickable {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         if (onDownloadVideo != null) {
@@ -1170,17 +1176,42 @@ internal fun InlineVideoCard(
                         } else {
                             onActionClick("最高清视频下载 · Download/OJO/Videos")
                         }
-                    }
-                    .padding(horizontal = 7.dp, vertical = 5.dp),
+                    },
+                contentAlignment = Alignment.Center,
             ) {
-                Icon(
+                BorderlessWhiteIcon(
                     imageVector = Icons.Outlined.Download,
                     contentDescription = "下载最高清视频",
-                    tint = Color.White,
-                    modifier = Modifier.size(17.dp),
+                    size = 18.dp,
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun BorderlessWhiteIcon(
+    imageVector: ImageVector,
+    contentDescription: String?,
+    size: Dp,
+) {
+    Box(contentAlignment = Alignment.Center) {
+        Icon(
+            imageVector = imageVector,
+            contentDescription = null,
+            tint = Color.Black.copy(alpha = 0.36f),
+            modifier = Modifier
+                .size(size)
+                .graphicsLayer {
+                    translationY = 1.dp.toPx()
+                },
+        )
+        Icon(
+            imageVector = imageVector,
+            contentDescription = contentDescription,
+            tint = Color.White,
+            modifier = Modifier.size(size),
+        )
     }
 }
 

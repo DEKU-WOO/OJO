@@ -16,12 +16,13 @@ import androidx.media3.datasource.cache.SimpleCache
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import com.ojo.app.data.cache.MediaDiskCacheLimit
+import com.ojo.app.data.cache.OjoCacheManager
 import com.ojo.app.data.db.model.PostMediaItem
 import com.ojo.app.data.db.model.VideoQualityVariant
 import com.ojo.app.data.feed.WeiboFeedParser
 import com.ojo.app.data.network.WeiboHttpClient
 import com.ojo.app.diagnostics.OjoAppLogger
-import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -63,10 +64,10 @@ data class OjoPlayerState(
 object OjoPlayerPool {
 
     private const val TAG = "PlayerPool"
-    private const val MEDIA_CACHE_DIR = "media_cache"
-    private const val MEDIA_CACHE_MAX_BYTES = 128L * 1024L * 1024L // 128 MB
 
     private val cacheLock = Any()
+    @Volatile
+    private var currentCacheLimitBytes: Long = MediaDiskCacheLimit.LIMIT_500M.bytes
     @Volatile
     private var sharedCache: SimpleCache? = null
     @Volatile
@@ -282,6 +283,53 @@ object OjoPlayerPool {
         return true
     }
 
+    /**
+     * Update the SimpleCache LRU capacity limit from user preferences (500M / 1G / 2G).
+     * Rebuilds the cache lazily on the next playback if it was already initialized with a different limit.
+     */
+    fun applyDiskCacheLimit(context: Context, diskLimit: MediaDiskCacheLimit) {
+        synchronized(cacheLock) {
+            val newBytes = diskLimit.bytes
+            if (currentCacheLimitBytes == newBytes) return
+            currentCacheLimitBytes = newBytes
+            val existing = sharedCache
+            if (existing != null) {
+                runCatching { existing.release() }
+                    .onFailure { err -> OjoAppLogger.w(TAG, "释放旧视频缓存以应用新上限失败: ${err.message}") }
+                sharedCache = null
+                sharedCacheDataSourceFactory = null
+            }
+            OjoAppLogger.i(TAG, "已更新视频磁盘缓存上限 -> ${diskLimit.label}")
+        }
+    }
+
+    /**
+     * Safely stop and release the active ExoPlayer on the Main thread before clearing video disk cache.
+     */
+    fun releaseForCacheClear() {
+        release()
+    }
+
+    /**
+     * Safely release the shared SimpleCache and wipe all cached video files on an IO thread.
+     */
+    fun releaseAndDeleteVideoCache(context: Context) {
+        val appContext = context.applicationContext
+        synchronized(cacheLock) {
+            sharedCache?.let { cache ->
+                runCatching { cache.release() }
+                    .onFailure { err -> OjoAppLogger.w(TAG, "释放视频缓存失败: ${err.message}") }
+            }
+            sharedCache = null
+            sharedCacheDataSourceFactory = null
+            val videoDir = OjoCacheManager.videoCacheDir(appContext)
+            videoDir.listFiles()?.forEach { child ->
+                runCatching { child.deleteRecursively() }
+            }
+            OjoCacheManager.cleanupLegacyMediaCacheDir(appContext)
+        }
+    }
+
     fun getOrCreateCacheDataSourceFactory(context: Context): CacheDataSource.Factory {
         sharedCacheDataSourceFactory?.let { return it }
         synchronized(cacheLock) {
@@ -295,10 +343,9 @@ object OjoPlayerPool {
                 .setAllowCrossProtocolRedirects(true)
 
             val cache = sharedCache ?: runCatching {
-                val cacheDir = File(appContext.cacheDir, MEDIA_CACHE_DIR).apply {
-                    if (!exists()) mkdirs()
-                }
-                val evictor = LeastRecentlyUsedCacheEvictor(MEDIA_CACHE_MAX_BYTES)
+                OjoCacheManager.cleanupLegacyMediaCacheDir(appContext)
+                val cacheDir = OjoCacheManager.videoCacheDir(appContext)
+                val evictor = LeastRecentlyUsedCacheEvictor(currentCacheLimitBytes)
                 val databaseProvider = StandaloneDatabaseProvider(appContext)
                 SimpleCache(cacheDir, evictor, databaseProvider)
             }.onFailure { err ->
