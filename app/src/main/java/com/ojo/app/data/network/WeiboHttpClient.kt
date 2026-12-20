@@ -981,7 +981,11 @@ class WeiboHttpClient(
             }
 
             if (statusCode !in 200..299) {
-                OjoAppLogger.e("HTTP", "HTTP $statusCode (${costMs}ms) ${request.method} ${shortUrl(url)}")
+                val snippet = sanitizeResponseSnippet(bodyText)
+                OjoAppLogger.w(
+                    "HTTP",
+                    "HTTP $statusCode (${costMs}ms) ${request.method} ${shortUrl(url)} resp=$snippet",
+                )
                 throw WeiboApiException(statusCode, "网络请求失败 (HTTP $statusCode)")
             }
 
@@ -1011,6 +1015,7 @@ class WeiboHttpClient(
             val rootObj = element as? JsonObject
             val ok = rootObj?.intField("ok")
             val code = rootObj?.intField("code")
+            val resultFlag = rootObj?.boolField("result")
             val msg = rootObj?.strField("msg", "message").orEmpty()
             val redirectUrl = extractRiskUrl(rootObj)
 
@@ -1038,7 +1043,15 @@ class WeiboHttpClient(
                 throw WeiboAuthExpiredException(reason)
             }
 
-            OjoAppLogger.d("HTTP", "${request.method} ${shortUrl(url)} -> $statusCode (${costMs}ms)")
+            if ((ok != null && ok != 1) || resultFlag == false) {
+                val snippet = sanitizeResponseSnippet(trimmed)
+                OjoAppLogger.w(
+                    "HTTP",
+                    "${request.method} ${shortUrl(url)} -> $statusCode ok=$ok result=$resultFlag (${costMs}ms) resp=$snippet",
+                )
+            } else {
+                OjoAppLogger.d("HTTP", "${request.method} ${shortUrl(url)} -> $statusCode (${costMs}ms)")
+            }
             return@withContext element
         }
         throw WeiboApiException(-1, "请求重试已达上限")
@@ -1145,7 +1158,13 @@ class WeiboHttpClient(
     }
 
     private fun shortUrl(url: String): String =
-        url.removePrefix("https://").removePrefix("http://").take(96)
+        OjoAppLogger.redact(url.removePrefix("https://").removePrefix("http://").take(110))
+
+    private fun sanitizeResponseSnippet(raw: String, maxLen: Int = 300): String {
+        if (raw.isBlank()) return "<empty>"
+        val flattened = raw.replace(Regex("""[\r\n\t]+"""), " ").trim()
+        return OjoAppLogger.redact(flattened.take(maxLen))
+    }
 
     private fun normalizeMediaUrl(raw: String): String {
         val trimmed = raw.trim()

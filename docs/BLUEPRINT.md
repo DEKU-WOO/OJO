@@ -181,9 +181,9 @@
 * **Room 与媒体缓存可配置淘汰策略（开发者选项）：**
   * **可配置持久化上限（DataStore）：** 自动清理周期支持 **`30 天` / `60 天`（默认）/ `90 天`**；时间线保留条数上限支持 **`5,000 条` / `1 万条`（默认）/ `2 万条`**（底层强制保护当前阅读锚点及其前后缓冲微博、以及收藏/点赞记录永不被自动清理）；媒体磁盘缓存上限（图片与视频缓存池）支持 **`500M`（默认）/ `1G` / `2G`**（同步作用于 Coil 与 Media3 LRU 缓存池，AI 拼图与长图分享临时文件随清理/退出自动清空）。
   * **详细统计与手动清理：** 开发者选项实时展示总占用/总上限进度条、Room 数据库条数与体积、图片/视频磁盘缓存占用与文件数、待清理临时文件数以及本次运行内存/磁盘缓存命中与网络加载计数，提供「清空媒体缓存」与「清空时间线缓存」双按钮。
-* **全局崩溃捕获与 200 条环形运行日志排障（开发者选项）：**
+* **全局崩溃捕获与 500 条滚动运行日志排障（开发者选项）：**
   * **崩溃捕获（`OjoCrashHandler`）：** 在 `OjoApplication.onCreate()` 最早期挂载 `Thread.setDefaultUncaughtExceptionHandler`（链式保留默认处理器），闪退前同步阻塞写入版本、设备、当前路由与完整堆栈至 `filesDir/logs/last_crash.txt`。
-  * **运行日志（`OjoAppLogger`）：** 线程安全 200 条环形缓冲（最新置顶，异步落盘至 `filesDir/logs/runtime_logs.txt`），支持 10 行固定高度等宽可滚动日志框、「复制最近日志」（崩溃堆栈 + 最新 120 条，严格截断 ≤ 25,000 字符防 Binder 溢出）、「导出 TXT」至 `Download/OJO/logs/OJO_log_yyyyMMdd_HHmmss.txt`（`MediaStore.Downloads` 免权限）及一键清空。
+  * **运行日志（`OjoAppLogger`）：** 毫秒级时间戳（`MM-dd HH:mm:ss.SSS`）、线程安全 **500 条**内存环形缓冲（最新置顶展示）、单线程异步滚动落盘至 `filesDir/logs/ojo_current.log` + `ojo_prev.log`（单文件 `1 MB` 自动轮转，总上限约 `2 MB`）并在写入入口统一执行敏感字段正则脱敏（`Cookie`、`SUB`、`SUBP`、`WBPSESS`、`XSRF-TOKEN`、`st`、`Bearer`、`sk-`、`api_key` 等替换为 `***`）；HTTP 非 2xx 及 HTTP 200 下 `ok != 1` / `result == false` 自动附加脱敏后单行前 `300` 字符响应摘要；开发者选项提供屏幕内轻量筛选胶囊（`全部 / 异常(E+W) / 网络(HTTP) / 路由(Route) / 业务`）、**「复制最近 200 条」**（时间正序完整上下文，不受筛选影响）与 **「导出完整日志 (.txt)」**（系统 SAF `CreateDocument` 合并导出 `ojo_prev.log` + `ojo_current.log`）。
 
 ---
 

@@ -35,6 +35,7 @@ data class MessagePostSummary(
     val authorName: String,
     val textSnippet: String,
     val thumbnailUrl: String = "",
+    val isDeletedOrInvisible: Boolean = false,
 )
 
 data class MessageNotificationItem(
@@ -47,6 +48,7 @@ data class MessageNotificationItem(
     val createdAtMillis: Long,
     val createdAtDisplay: String,
     val targetPost: MessagePostSummary? = null,
+    val ownPostId: String = "",
     val targetCommentId: String = "",
     val likeCount: Int = 1,
 )
@@ -57,16 +59,31 @@ data class DirectMessageConversation(
     val peerAvatarUrl: String,
     val peerVerified: Boolean = false,
     val lastMessageText: String,
+    val lastMessageId: String = "",
     val updatedAtMillis: Long,
     val updatedAtDisplay: String,
     val unreadCount: Int = 0,
 ) {
     /**
-     * Stable anchor combining peer UID, timestamp and message fingerprint so any
-     * newly arrived DM inside an existing thread advances the read anchor cleanly.
+     * Stable fingerprint for this single conversation.
+     * NEVER incorporates `System.currentTimeMillis()` or drifting relative time labels.
      */
-    val anchorId: String
-        get() = "${peerUid}_${updatedAtMillis}_${lastMessageText.hashCode()}"
+    val stableItemAnchor: String
+        get() = if (lastMessageId.isNotBlank()) {
+            "id_${peerUid}_$lastMessageId"
+        } else {
+            "${peerUid}_${lastMessageText.trim().hashCode()}"
+        }
+}
+
+/**
+ * Computes a deterministic, drift-free anchor for the DM conversation list.
+ * Prefers server-side message IDs (`mid`/`id`/`msg_id`/`last_msg_id`), otherwise falls back
+ * strictly to `"${top.peerUid}_${top.lastMessageText.trim().hashCode()}"`.
+ */
+fun computeDmAnchor(conversations: List<DirectMessageConversation>): String {
+    val top = conversations.firstOrNull() ?: return ""
+    return top.stableItemAnchor
 }
 
 data class DirectMessageItem(

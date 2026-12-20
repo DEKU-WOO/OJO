@@ -167,6 +167,7 @@ object WeiboMessageParser {
             createdAtMillis = createdAtMillis,
             createdAtDisplay = formatRelativeTime(createdAtMillis, createdAtRaw),
             targetPost = summary,
+            ownPostId = summary?.postId.orEmpty(),
             targetCommentId = commentId,
         )
     }
@@ -249,6 +250,7 @@ object WeiboMessageParser {
             createdAtMillis = createdAtMillis,
             createdAtDisplay = formatRelativeTime(createdAtMillis, createdAtRaw),
             targetPost = summary,
+            ownPostId = summary?.postId.orEmpty(),
             targetCommentId = commentObj?.str("idstr", "id").orEmpty(),
             likeCount = aggregateCount.coerceAtLeast(1),
         )
@@ -291,9 +293,21 @@ object WeiboMessageParser {
         if (peerUid.isBlank()) return null
 
         val actor = parseActor(userObj)
-        val lastMsg = stripHtml(obj.str("text")).ifBlank { "[多媒体消息]" }
+        val lastMsgObj = obj["last_msg"] as? JsonObject
+        val lastMsgId = obj.str("mid", "idstr", "id", "msg_id", "last_msg_id")
+            .ifBlank { lastMsgObj?.str("mid", "idstr", "id").orEmpty() }
+        val lastMsg = stripHtml(obj.str("text"))
+            .ifBlank { lastMsgObj?.let { stripHtml(it.str("text")) }.orEmpty() }
+            .ifBlank { "[多媒体消息]" }
         val createdAtRaw = obj.str("created_at")
-        val updatedAtMillis = parseFlexibleTimeMillis(createdAtRaw)
+            .ifBlank { lastMsgObj?.str("created_at").orEmpty() }
+        // STRICT: NEVER fall back to System.currentTimeMillis() for msglist anchors!
+        val updatedAtMillis = parseAbsoluteServerTimeMillisOrZero(createdAtRaw)
+        val displayTime = if (updatedAtMillis > 0L) {
+            formatRelativeTime(updatedAtMillis, createdAtRaw)
+        } else {
+            createdAtRaw.trim()
+        }
         val unread = obj.int("unread", "unread_count") ?: 0
 
         return DirectMessageConversation(
@@ -302,8 +316,9 @@ object WeiboMessageParser {
             peerAvatarUrl = actor.avatarUrl,
             peerVerified = actor.verified,
             lastMessageText = lastMsg,
+            lastMessageId = lastMsgId,
             updatedAtMillis = updatedAtMillis,
-            updatedAtDisplay = formatRelativeTime(updatedAtMillis, createdAtRaw),
+            updatedAtDisplay = displayTime,
             unreadCount = unread.coerceAtLeast(0),
         )
     }
@@ -338,23 +353,51 @@ object WeiboMessageParser {
 
     private fun parseMentionItem(obj: JsonObject): MessageNotificationItem? {
         val userObj = obj["user"] as? JsonObject
+        val retweetedObj = obj["retweeted_status"] as? JsonObject
         val nestedStatus = obj["status"] as? JsonObject
         val idStr = obj.str("idstr", "id", "mid")
         val cleanedText = stripHtml(obj.str("text"))
-        if (idStr.isBlank() && cleanedText.isBlank() && nestedStatus == null) return null
+        if (idStr.isBlank() && cleanedText.isBlank() && nestedStatus == null && retweetedObj == null) {
+            return null
+        }
 
         val actor = parseActor(userObj)
         val createdAtRaw = obj.str("created_at")
         val createdAtMillis = parseFlexibleTimeMillis(createdAtRaw)
 
-        // If item carries nested `status`, it's an @comment; otherwise it's an @post
-        val isMentionComment = nestedStatus != null
-        val targetSummary = if (isMentionComment) {
-            nestedStatus?.let { parsePostSummary(it) }
-        } else {
-            parsePostSummary(obj)
+        val nestedStatusId = nestedStatus?.str("idstr", "id", "mid").orEmpty()
+        val hasDistinctParentStatus = nestedStatus != null &&
+            (idStr.isBlank() || nestedStatusId != idStr)
+
+        // 3 mutually exclusive cases:
+        // 1. Repost mentioning me (`retweeted_status` present) -> show original post in reference box
+        // 2. Comment mentioning me (distinct `status` present) -> show parent post in reference box
+        // 3. Original post directly mentioning me -> NO duplicate reference box (`targetPost = null`)
+        val targetSummary: MessagePostSummary?
+        val ownPostId: String
+        val contextText: String
+        val isMentionComment: Boolean
+        when {
+            retweetedObj != null -> {
+                targetSummary = parsePostSummary(retweetedObj)
+                ownPostId = idStr
+                contextText = "转发并 @ 了你"
+                isMentionComment = false
+            }
+            hasDistinctParentStatus -> {
+                targetSummary = nestedStatus?.let { parsePostSummary(it) }
+                ownPostId = targetSummary?.postId.orEmpty()
+                contextText = "在评论中 @ 了你"
+                isMentionComment = true
+            }
+            else -> {
+                targetSummary = null
+                ownPostId = idStr
+                contextText = "在微博中 @ 了你"
+                isMentionComment = false
+            }
         }
-        val contextText = if (isMentionComment) "在评论中 @ 了你" else "在微博中 @ 了你"
+
         val stableId = if (idStr.isNotBlank()) {
             "at_$idStr"
         } else {
@@ -370,6 +413,7 @@ object WeiboMessageParser {
             createdAtMillis = createdAtMillis,
             createdAtDisplay = formatRelativeTime(createdAtMillis, createdAtRaw),
             targetPost = targetSummary,
+            ownPostId = ownPostId,
             targetCommentId = if (isMentionComment) idStr else "",
         )
     }
@@ -505,22 +549,58 @@ object WeiboMessageParser {
         return MessageActor(uid = uid, screenName = name, avatarUrl = avatar, verified = verified)
     }
 
+    private val DELETED_HELP_TAIL_REGEX = Regex("""[。\s]*(?:查看帮助[：:]?\s*)?网页链接\s*$""")
+    private val DELETED_HELP_INLINE_REGEX = Regex("""查看帮助[：:]?\s*网页链接""")
+
     private fun parsePostSummary(statusObj: JsonObject): MessagePostSummary? {
-        val postId = statusObj.str("idstr", "id", "mid")
-        if (postId.isBlank()) return null
+        val rawPostId = statusObj.str("idstr", "id", "mid")
         val userObj = statusObj["user"] as? JsonObject
         val authorName = userObj?.str("screen_name", "name").orEmpty()
-        val textSnippet = stripHtml(statusObj.str("text"))
+        val rawSnippet = stripHtml(statusObj.str("text"))
             .replace(Regex("""\s+"""), " ")
             .trim()
-            .take(80)
-        val thumb = extractFirstPostThumbnail(statusObj)
-        return MessagePostSummary(
-            postId = postId,
-            authorName = authorName,
-            textSnippet = textSnippet.ifBlank { "查看原微博" },
-            thumbnailUrl = thumb,
+        if (rawPostId.isBlank() && rawSnippet.isBlank()) return null
+
+        val (cleanedSnippet, isDeleted) = cleanPostSnippetAndDetectDeleted(
+            rawSnippet = rawSnippet,
+            postId = rawPostId,
+            explicitDeleted = statusObj.bool("deleted") == true || statusObj.int("deleted") == 1,
         )
+        val thumb = if (isDeleted) "" else extractFirstPostThumbnail(statusObj)
+        return MessagePostSummary(
+            postId = if (isDeleted) "" else rawPostId,
+            authorName = if (isDeleted && authorName.isBlank()) "" else authorName,
+            textSnippet = cleanedSnippet.ifBlank {
+                if (isDeleted) "原微博已删除或不可见" else "查看原微博"
+            },
+            thumbnailUrl = thumb,
+            isDeletedOrInvisible = isDeleted,
+        )
+    }
+
+    private fun cleanPostSnippetAndDetectDeleted(
+        rawSnippet: String,
+        postId: String,
+        explicitDeleted: Boolean,
+    ): Pair<String, Boolean> {
+        var cleaned = rawSnippet
+            .replace(DELETED_HELP_INLINE_REGEX, "")
+            .replace(DELETED_HELP_TAIL_REGEX, "")
+            .trim()
+            .trimEnd('。', ' ')
+        val hitKeyword = cleaned.contains("此微博已被删除") ||
+            cleaned.contains("此微博已不可见") ||
+            cleaned.contains("原微博已不可见") ||
+            cleaned.contains("原微博已被删除") ||
+            cleaned.contains("该微博已不可见") ||
+            cleaned.contains("该微博已被删除") ||
+            cleaned.contains("微博已被作者删除") ||
+            cleaned.contains("抱歉，此微博")
+        val isDeleted = explicitDeleted || hitKeyword || postId.isBlank()
+        if (cleaned.isNotBlank() && hitKeyword && !cleaned.endsWith("。")) {
+            cleaned = cleaned.trimEnd(':', '：')
+        }
+        return cleaned.take(80) to isDeleted
     }
 
     private fun extractFirstPostThumbnail(statusObj: JsonObject): String {
@@ -584,6 +664,33 @@ object WeiboMessageParser {
             trimmed.startsWith("http://") -> trimmed.replaceFirst("http://", "https://")
             else -> trimmed
         }
+    }
+
+    /**
+     * Strictly parses absolute server timestamps ONLY.
+     * Returns `0L` when the string is blank, relative (e.g. "刚刚" / "5分钟前"), or unparseable —
+     * NEVER falls back to `System.currentTimeMillis()`.
+     */
+    fun parseAbsoluteServerTimeMillisOrZero(raw: String): Long {
+        val trimmed = raw.trim()
+        if (trimmed.isBlank()) return 0L
+        trimmed.toLongOrNull()?.let { v ->
+            return when {
+                v <= 0L -> 0L
+                v < 1_000_000_000_000L -> v * 1000L
+                else -> v
+            }
+        }
+        for (fmt in WEIBO_DATE_PATTERNS) {
+            runCatching { return ZonedDateTime.parse(trimmed, fmt).toInstant().toEpochMilli() }
+        }
+        runCatching {
+            return LocalDateTime.parse(trimmed, SQL_DATETIME_FORMATTER)
+                .atZone(ZoneId.systemDefault())
+                .toInstant()
+                .toEpochMilli()
+        }
+        return 0L
     }
 
     fun parseFlexibleTimeMillis(raw: String): Long {

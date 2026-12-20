@@ -220,9 +220,11 @@ fun DirectMessageScreen(
 
     DisposableEffect(peerUid) {
         pollingManager.setViewingChatPeer(peerUid)
+        pollingManager.syncDmReadAnchorAsync()
         OjoAppLogger.setCurrentRoute("messages/chat/$peerUid")
         onDispose {
             pollingManager.setViewingChatPeer(null)
+            pollingManager.syncDmReadAnchorAsync()
         }
     }
 

@@ -60,6 +60,9 @@ class MessagePollingManager(
 
     private val lastNotifiedTopId = mutableMapOf<MessageCategory, String>()
 
+    @Volatile
+    private var clearedDmServerUnreadBaseline: Int = 0
+
     init {
         // Hydrate persisted badge summary from Room immediately on startup
         scope.launch {
@@ -131,6 +134,7 @@ class MessagePollingManager(
         hasCompletedAnyRound = false
         lastPollElapsedMs = 0L
         lastNotifiedTopId.clear()
+        clearedDmServerUnreadBaseline = 0
         _unreadSummary.value = MessageUnreadSummary()
     }
 
@@ -141,7 +145,11 @@ class MessagePollingManager(
         category: MessageCategory,
         latestId: String,
         latestTimestamp: Long,
+        dmServerUnreadCount: Int = 0,
     ) {
+        if (category == MessageCategory.DM) {
+            clearedDmServerUnreadBaseline = dmServerUnreadCount.coerceAtLeast(0)
+        }
         repository.markCategoryRead(category, latestId, latestTimestamp)
         if (latestId.isNotBlank()) {
             lastNotifiedTopId[category] = latestId
@@ -152,6 +160,27 @@ class MessagePollingManager(
             MessageCategory.LIKE -> current.copy(hasNewLike = false)
             MessageCategory.DM -> current.copy(dmUnread = 0)
             MessageCategory.MENTION -> current.copy(mentionUnread = 0)
+        }
+    }
+
+    /**
+     * Synchronizes DM read anchor using the exact same `computeDmAnchor()` algorithm
+     * when the user enters or leaves [DirectMessageScreen].
+     */
+    fun syncDmReadAnchorAsync() {
+        scope.launch {
+            runCatching {
+                val page = repository.fetchConversations(page = 1).getOrNull() ?: return@launch
+                val anchor = computeDmAnchor(page.items)
+                val topTs = page.items.firstOrNull()?.updatedAtMillis ?: 0L
+                val serverUnreadSum = page.items.sumOf { it.unreadCount }
+                markCategoryRead(
+                    category = MessageCategory.DM,
+                    latestId = anchor,
+                    latestTimestamp = topTs,
+                    dmServerUnreadCount = serverUnreadSum,
+                )
+            }
         }
     }
 
@@ -462,20 +491,21 @@ class MessagePollingManager(
         existing: MessageReadStateEntity?,
     ): DmEvalOutcome {
         val top = items.firstOrNull()
-        val hasBaseline = existing != null &&
-            (existing.lastReadItemId.isNotBlank() || existing.lastReadTimestamp > 0L)
+        val topAnchor = computeDmAnchor(items)
+        val hasBaseline = existing != null && existing.lastReadItemId.isNotBlank()
 
         if (!hasBaseline) {
-            if (top != null) {
+            if (top != null && topAnchor.isNotBlank()) {
                 repository.saveReadState(
                     MessageReadStateEntity(
                         category = MessageCategory.DM.dbKey,
-                        lastReadItemId = top.anchorId,
+                        lastReadItemId = topAnchor,
                         lastReadTimestamp = top.updatedAtMillis,
                         unreadCount = 0,
                     ),
                 )
-                lastNotifiedTopId[MessageCategory.DM] = top.anchorId
+                lastNotifiedTopId[MessageCategory.DM] = topAnchor
+                clearedDmServerUnreadBaseline = items.sumOf { it.unreadCount }
             } else if (explicitEmpty) {
                 repository.saveReadState(
                     MessageReadStateEntity(
@@ -489,32 +519,54 @@ class MessagePollingManager(
             return DmEvalOutcome(unreadCount = 0, shouldNotify = false)
         }
 
-        if (top == null) {
+        if (top == null || topAnchor.isBlank()) {
             return DmEvalOutcome(unreadCount = existing!!.unreadCount, shouldNotify = false)
         }
 
         val anchorId = existing!!.lastReadItemId
         val anchorTs = existing.lastReadTimestamp
         val serverUnreadSum = items.sumOf { it.unreadCount }
-        val deltaFromAnchor = if (anchorId == MessageReadStateEntity.EMPTY_BASELINE_ID) {
-            items.size
-        } else {
-            val idx = items.indexOfFirst { it.anchorId == anchorId }
-            when {
-                idx >= 0 -> idx
-                top.updatedAtMillis > anchorTs -> items.count { it.updatedAtMillis > anchorTs }.coerceAtLeast(1)
-                else -> 0
+
+        val unread: Int
+        val notifyPeer: DirectMessageConversation
+        val notifyAnchor: String
+        val isNewlyArrived: Boolean
+
+        if (topAnchor == anchorId) {
+            // Stable anchor unchanged: NEVER fabricate fake unread badges or re-pop banner
+            // unless Weibo reports a strictly higher unread count than what we already read.
+            val hasHigherServerUnread = serverUnreadSum > clearedDmServerUnreadBaseline &&
+                serverUnreadSum > existing.unreadCount
+            unread = if (hasHigherServerUnread) {
+                serverUnreadSum
+            } else {
+                existing.unreadCount
             }
+            notifyPeer = items.firstOrNull { it.unreadCount > 0 } ?: top
+            notifyAnchor = notifyPeer.stableItemAnchor
+            isNewlyArrived = hasHigherServerUnread && unread > 0 && lastNotifiedTopId[MessageCategory.DM] != notifyAnchor
+        } else {
+            clearedDmServerUnreadBaseline = 0
+            val deltaFromAnchor = if (anchorId == MessageReadStateEntity.EMPTY_BASELINE_ID) {
+                items.size
+            } else {
+                val idx = items.indexOfFirst { it.stableItemAnchor == anchorId }
+                when {
+                    idx >= 0 -> idx
+                    anchorTs > 0L && top.updatedAtMillis > anchorTs ->
+                        items.count { it.updatedAtMillis > anchorTs }.coerceAtLeast(1)
+                    else -> 1
+                }
+            }
+            unread = maxOf(serverUnreadSum, deltaFromAnchor)
+            notifyPeer = items.firstOrNull { it.unreadCount > 0 } ?: top
+            notifyAnchor = notifyPeer.stableItemAnchor
+            isNewlyArrived = unread > 0 && lastNotifiedTopId[MessageCategory.DM] != notifyAnchor
         }
-        val unread = maxOf(serverUnreadSum, deltaFromAnchor)
+
         if (unread != existing.unreadCount) {
             repository.saveReadState(existing.copy(unreadCount = unread))
         }
-
-        val notifyPeer = items.firstOrNull { it.unreadCount > 0 } ?: top
-        val notifyAnchor = notifyPeer.anchorId
-        val isNewlyArrived = unread > 0 && lastNotifiedTopId[MessageCategory.DM] != notifyAnchor &&
-            notifyAnchor != anchorId
         if (isNewlyArrived) {
             lastNotifiedTopId[MessageCategory.DM] = notifyAnchor
         }

@@ -4,6 +4,8 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -12,6 +14,7 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -93,6 +96,7 @@ import com.ojo.app.data.update.AppUpdateManager
 import com.ojo.app.data.update.UpdateConfig
 import com.ojo.app.data.update.UpdateMirrorOption
 import com.ojo.app.diagnostics.CrashReportInfo
+import com.ojo.app.diagnostics.LogFilterCategory
 import com.ojo.app.diagnostics.LogLevel
 import com.ojo.app.diagnostics.OjoAppLogger
 import kotlinx.coroutines.launch
@@ -763,6 +767,36 @@ private fun SettingsDeveloperPage(
     var stats by remember { mutableStateOf(CacheStatsSnapshot()) }
     var isScanning by remember { mutableStateOf(false) }
     var crashExpanded by remember { mutableStateOf(false) }
+    var selectedLogFilter by remember { mutableStateOf(LogFilterCategory.ALL) }
+
+    val filteredLogs = remember(logs, selectedLogFilter) {
+        if (selectedLogFilter == LogFilterCategory.ALL) {
+            logs
+        } else {
+            logs.filter { it.matches(selectedLogFilter) }
+        }
+    }
+
+    val exportSafLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("text/plain"),
+    ) { targetUri ->
+        if (targetUri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val content = OjoAppLogger.buildMergedDiskExportText(
+                cacheConfigSummary = cacheConfig.toSummaryLine(),
+                cacheStatsSummary = stats.toSummaryText(),
+            )
+            OjoAppLogger.writeTextToUri(context, targetUri, content)
+                .onSuccess {
+                    OjoAppLogger.i("Diagnostics", "已通过 SAF 导出完整滚动日志 (${content.length} 字符)")
+                    onShowHint("已导出完整诊断日志")
+                }
+                .onFailure { err ->
+                    OjoAppLogger.e("Diagnostics", "SAF 导出日志失败", err)
+                    onShowHint("导出失败：${err.message ?: "未知错误"}")
+                }
+        }
+    }
 
     val refreshStats: () -> Unit = {
         scope.launch {
@@ -879,7 +913,7 @@ private fun SettingsDeveloperPage(
 
         val crashStatusText = lastCrash?.let { "有（${it.timestampShort}）" } ?: "无"
         Text(
-            text = "运行日志 ${logs.size}/${OjoAppLogger.MAX_LOG_ENTRIES} 条 | 最近崩溃：$crashStatusText",
+            text = "运行日志 ${logs.size}/${OjoAppLogger.MAX_LOG_ENTRIES} 条（滚动上限 2MB，已自动脱敏） | 崩溃：$crashStatusText",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(horizontal = 24.dp, vertical = 4.dp),
@@ -894,7 +928,45 @@ private fun SettingsDeveloperPage(
             )
         }
 
-        Spacer(modifier = Modifier.height(10.dp))
+        Spacer(modifier = Modifier.height(8.dp))
+
+        // Screen-internal lightweight browse filter chips (does NOT affect copying recent 200 logs)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 24.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            LogFilterCategory.entries.forEach { filter ->
+                val selected = filter == selectedLogFilter
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = if (selected) {
+                        MaterialTheme.colorScheme.primaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.surfaceContainerLow
+                    },
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .clickable { selectedLogFilter = filter },
+                ) {
+                    Text(
+                        text = filter.label,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                        color = if (selected) {
+                            MaterialTheme.colorScheme.onPrimaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                    )
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(8.dp))
 
         // Fixed ~10-line height (230.dp) independently scrollable monospace log viewer
         Surface(
@@ -905,13 +977,13 @@ private fun SettingsDeveloperPage(
                 .padding(horizontal = 24.dp)
                 .height(230.dp),
         ) {
-            if (logs.isEmpty()) {
+            if (filteredLogs.isEmpty()) {
                 Box(
                     modifier = Modifier.fillMaxSize(),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
-                        text = "暂无运行日志",
+                        text = if (logs.isEmpty()) "暂无运行日志" else "当前筛选下暂无匹配日志",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -922,7 +994,7 @@ private fun SettingsDeveloperPage(
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    items(items = logs, key = { it.id }) { entry ->
+                    items(items = filteredLogs, key = { it.id }) { entry ->
                         Text(
                             text = entry.formatted,
                             fontFamily = FontFamily.Monospace,
@@ -941,57 +1013,27 @@ private fun SettingsDeveloperPage(
 
         Spacer(modifier = Modifier.height(14.dp))
 
-        // Bottom 3 capsule log action buttons
+        // Primary row: Copy latest 200 full chronological logs (unaffected by filter) + Clear
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 24.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             FilledTonalButton(
                 onClick = {
                     val payload = OjoAppLogger.buildClipboardPayload()
                     val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                     clipboard.setPrimaryClip(ClipData.newPlainText("OJO 调试日志", payload))
-                    OjoAppLogger.i("Diagnostics", "已复制最近调试日志 (${payload.length} 字符)")
-                    onShowHint("已复制调试日志")
+                    OjoAppLogger.i("Diagnostics", "已复制最近 200 条完整调试日志 (${payload.length} 字符)")
+                    onShowHint("已复制最近 200 条完整日志")
                 },
                 shape = RoundedCornerShape(999.dp),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                modifier = Modifier.weight(1.35f),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                modifier = Modifier.weight(1.6f),
             ) {
                 Text(
-                    text = "复制最近日志",
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    fontSize = 13.sp,
-                )
-            }
-
-            OutlinedButton(
-                onClick = {
-                    scope.launch {
-                        val content = OjoAppLogger.buildFullExportText(
-                            cacheConfigSummary = cacheConfig.toSummaryLine(),
-                            cacheStatsSummary = stats.toSummaryText(),
-                        )
-                        OjoAppLogger.exportLogsToDownloads(context, content)
-                            .onSuccess { savedPath ->
-                                OjoAppLogger.i("Diagnostics", "已导出诊断日志 -> $savedPath")
-                                onShowHint("已导出至 $savedPath")
-                            }
-                            .onFailure { err ->
-                                OjoAppLogger.e("Diagnostics", "导出日志失败", err)
-                                onShowHint("导出失败：${err.message ?: "未知错误"}")
-                            }
-                    }
-                },
-                shape = RoundedCornerShape(999.dp),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                modifier = Modifier.weight(1f),
-            ) {
-                Text(
-                    text = "导出 TXT",
+                    text = "复制最近 200 条",
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     fontSize = 13.sp,
@@ -1002,11 +1044,12 @@ private fun SettingsDeveloperPage(
                 onClick = {
                     OjoAppLogger.clearAllLogs()
                     crashExpanded = false
+                    selectedLogFilter = LogFilterCategory.ALL
                     onShowHint("已清空运行日志与崩溃记录")
                 },
                 shape = RoundedCornerShape(999.dp),
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                modifier = Modifier.weight(0.75f),
+                modifier = Modifier.weight(0.9f),
             ) {
                 Text(
                     text = "清空",
@@ -1014,6 +1057,27 @@ private fun SettingsDeveloperPage(
                     fontSize = 13.sp,
                 )
             }
+        }
+
+        Spacer(modifier = Modifier.height(8.dp))
+
+        // Secondary row: SAF export merging ojo_prev.log + ojo_current.log
+        OutlinedButton(
+            onClick = {
+                exportSafLauncher.launch(OjoAppLogger.suggestedExportFileName())
+            },
+            shape = RoundedCornerShape(999.dp),
+            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 24.dp),
+        ) {
+            Text(
+                text = "导出完整日志 (.txt)",
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                fontSize = 13.sp,
+            )
         }
     }
 }

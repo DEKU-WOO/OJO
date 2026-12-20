@@ -76,6 +76,7 @@ import com.ojo.app.data.message.MessagePollingManager
 import com.ojo.app.data.message.MessagePostSummary
 import com.ojo.app.data.message.MessageRepository
 import com.ojo.app.data.message.MessageUnreadSummary
+import com.ojo.app.data.message.computeDmAnchor
 import com.ojo.app.diagnostics.OjoAppLogger
 import com.ojo.app.ui.components.OjoDangoWaveLoadingIndicator
 import com.ojo.app.ui.components.OjoVerifiedBadge
@@ -146,12 +147,15 @@ fun MessageScreen(
     }
 
     fun markDmReadIfLoaded(items: List<DirectMessageConversation>) {
-        val top = items.firstOrNull()
+        val anchor = computeDmAnchor(items)
+        val topTs = items.firstOrNull()?.updatedAtMillis ?: 0L
+        val serverUnreadSum = items.sumOf { it.unreadCount }
         scope.launch {
             pollingManager.markCategoryRead(
                 category = MessageCategory.DM,
-                latestId = top?.anchorId.orEmpty(),
-                latestTimestamp = top?.updatedAtMillis ?: 0L,
+                latestId = anchor,
+                latestTimestamp = topTs,
+                dmServerUnreadCount = serverUnreadSum,
             )
         }
     }
@@ -330,14 +334,12 @@ fun MessageScreen(
                     onRefresh = { loadDmConversations(fromPullRefresh = true, markReadOnSuccess = true) },
                     onRetry = { loadDmConversations(fromPullRefresh = false, markReadOnSuccess = true) },
                     onConversationClick = { conv ->
-                        // Optimistically clear this conversation's unread count locally
-                        if (conv.unreadCount > 0) {
-                            dmBucket = dmBucket.copy(
-                                items = dmBucket.items.map {
-                                    if (it.peerUid == conv.peerUid) it.copy(unreadCount = 0) else it
-                                },
-                            )
+                        // Optimistically clear this conversation's unread count locally & sync anchor
+                        val updatedList = dmBucket.items.map {
+                            if (it.peerUid == conv.peerUid) it.copy(unreadCount = 0) else it
                         }
+                        dmBucket = dmBucket.copy(items = updatedList)
+                        markDmReadIfLoaded(updatedList)
                         onOpenDirectMessage(conv.peerUid, conv.peerName, conv.peerAvatarUrl)
                     },
                     onAvatarClick = { uid ->
@@ -376,8 +378,11 @@ fun MessageScreen(
                         if (postId.isNotBlank()) {
                             onOpenPost(postId, DetailTab.COMMENTS)
                         } else {
-                            onMessage("原微博暂不可用或已被删除")
+                            onMessage("原微博已删除或不可见")
                         }
+                    },
+                    onDeletedPostTip = {
+                        onMessage("原微博已删除或不可见")
                     },
                 )
             }
@@ -500,6 +505,7 @@ private fun NotificationCategoryPage(
     onLoadMore: () -> Unit,
     onActorClick: (String) -> Unit,
     onOpenPost: (String) -> Unit,
+    onDeletedPostTip: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
@@ -631,7 +637,23 @@ private fun NotificationCategoryPage(
                         NotificationItemRow(
                             item = item,
                             onActorClick = { onActorClick(item.actor.uid) },
-                            onOpenPost = { onOpenPost(item.targetPost?.postId.orEmpty()) },
+                            onCardClick = {
+                                val ownId = item.ownPostId
+                                val ref = item.targetPost
+                                when {
+                                    ownId.isNotBlank() -> onOpenPost(ownId)
+                                    ref != null && ref.isDeletedOrInvisible -> onDeletedPostTip()
+                                    ref != null && ref.postId.isNotBlank() -> onOpenPost(ref.postId)
+                                    else -> onDeletedPostTip()
+                                }
+                            },
+                            onReferencePostClick = { summary ->
+                                if (summary.isDeletedOrInvisible || summary.postId.isBlank()) {
+                                    onDeletedPostTip()
+                                } else {
+                                    onOpenPost(summary.postId)
+                                }
+                            },
                         )
                     }
 
@@ -830,12 +852,13 @@ private fun DirectMessageListPage(
 private fun NotificationItemRow(
     item: MessageNotificationItem,
     onActorClick: () -> Unit,
-    onOpenPost: () -> Unit,
+    onCardClick: () -> Unit,
+    onReferencePostClick: (MessagePostSummary) -> Unit,
 ) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onOpenPost)
+            .clickable(onClick = onCardClick)
             .padding(horizontal = 20.dp, vertical = 14.dp),
     ) {
         Row(
@@ -918,7 +941,7 @@ private fun NotificationItemRow(
             Spacer(modifier = Modifier.height(8.dp))
             TargetPostSummaryCard(
                 summary = target,
-                onClick = onOpenPost,
+                onClick = { onReferencePostClick(target) },
                 modifier = bodyModifier,
             )
         }
@@ -931,6 +954,7 @@ private fun TargetPostSummaryCard(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val isDeleted = summary.isDeletedOrInvisible
     Surface(
         shape = RoundedCornerShape(12.dp),
         color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -945,7 +969,7 @@ private fun TargetPostSummaryCard(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(modifier = Modifier.weight(1f)) {
-                if (summary.authorName.isNotBlank()) {
+                if (!isDeleted && summary.authorName.isNotBlank()) {
                     Text(
                         text = "@${summary.authorName}",
                         style = MaterialTheme.typography.labelMedium,
@@ -961,12 +985,16 @@ private fun TargetPostSummaryCard(
                     style = MaterialTheme.typography.bodySmall,
                     fontSize = 13.sp,
                     lineHeight = 18.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = if (isDeleted) {
+                        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.68f)
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            if (summary.thumbnailUrl.isNotBlank()) {
+            if (!isDeleted && summary.thumbnailUrl.isNotBlank()) {
                 Spacer(modifier = Modifier.width(10.dp))
                 AsyncImage(
                     model = summary.thumbnailUrl,
