@@ -14,8 +14,11 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.intOrNull
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import java.net.URLEncoder
@@ -243,6 +246,8 @@ class DiscoverRepository(
         }
     }
 
+    suspend fun syncFeedGroups(): List<FeedGroupEntity> = feedRepository.syncFeedGroups()
+
     suspend fun searchUserPosts(
         uid: String,
         query: String,
@@ -256,67 +261,126 @@ class DiscoverRepository(
             val safePage = page.coerceAtLeast(1)
             val startMs = SystemClock.elapsedRealtime()
             val groupId = "search_user_$safeUid"
+            val diagnostics = mutableListOf<String>()
+
+            // 1) Primary desktop channel: searchProfile (returns posts under data.list)
+            val desktopUrl = "https://weibo.com/ajax/statuses/searchProfile".toHttpUrl().newBuilder()
+                .addQueryParameter("uid", safeUid)
+                .addQueryParameter("page", safePage.toString())
+                .addQueryParameter("q", cleanQuery)
+                .addQueryParameter("feature", "0")
+                .addQueryParameter("hasori", "1")
+                .addQueryParameter("hasret", "1")
+                .addQueryParameter("hastext", "1")
+                .addQueryParameter("haspic", "1")
+                .addQueryParameter("hasvideo", "1")
+                .addQueryParameter("hasmusic", "1")
+                .build()
+                .toString()
+
+            var resolvedPage: SearchPostsPage? = null
+            var hitChannel = ""
+            var lastError: Throwable? = null
 
             val desktopAttempt = runCatching {
-                val url = "https://weibo.com/ajax/statuses/searchProfile".toHttpUrl().newBuilder()
-                    .addQueryParameter("uid", safeUid)
+                val root = httpClient.getDesktopJson(
+                    pathOrUrl = desktopUrl,
+                    referer = "https://weibo.com/u/$safeUid",
+                )
+                val parsed = WeiboDiscoverParser.parseSearchPosts(root, groupId, SearchPostFilter.ALL, safePage)
+                diagnostics += "desktop:searchProfile ok=${root.okField()} count=${parsed.posts.size} head=${root.truncatedHead()}"
+                parsed
+            }.onFailure { err ->
+                lastError = err
+                diagnostics += "desktop:searchProfile err=${err.message}"
+                OjoAppLogger.w("Search", "搜 TA 的微博桌面主通道失败 uid=$safeUid: ${err.message}")
+            }
+
+            if (desktopAttempt.isSuccess) {
+                val d = desktopAttempt.getOrThrow()
+                if (d.posts.isNotEmpty() || safePage > 1) {
+                    resolvedPage = d
+                    hitChannel = "desktop:searchProfile"
+                }
+            }
+
+            // 2) Mobile fallback #1: WEIBO_SECOND_PROFILE_WEIBO
+            if (resolvedPage == null) {
+                val mobileUrl1 = "https://m.weibo.cn/api/container/getIndex".toHttpUrl().newBuilder()
+                    .addQueryParameter("containerid", "230413${safeUid}_-_WEIBO_SECOND_PROFILE_WEIBO")
+                    .addQueryParameter("page_type", "03")
                     .addQueryParameter("q", cleanQuery)
                     .addQueryParameter("page", safePage.toString())
                     .build()
                     .toString()
-                val root = httpClient.getDesktopJson(
-                    pathOrUrl = url,
-                    referer = "https://weibo.com/u/$safeUid",
-                )
-                WeiboDiscoverParser.parseSearchPosts(root, groupId, SearchPostFilter.ALL, safePage)
+                val mobileAttempt1 = runCatching {
+                    val root = httpClient.getMobileJson(
+                        pathOrUrl = mobileUrl1,
+                        referer = "https://m.weibo.cn/u/$safeUid",
+                    )
+                    val parsed = WeiboDiscoverParser.parseSearchPosts(root, groupId, SearchPostFilter.ALL, safePage)
+                    diagnostics += "mobile:230413 ok=${root.okField()} count=${parsed.posts.size} head=${root.truncatedHead()}"
+                    parsed
+                }.onFailure { err ->
+                    lastError = err
+                    diagnostics += "mobile:230413 err=${err.message}"
+                }
+                if (mobileAttempt1.isSuccess && mobileAttempt1.getOrThrow().posts.isNotEmpty()) {
+                    resolvedPage = mobileAttempt1.getOrThrow()
+                    hitChannel = "mobile:230413"
+                }
             }
 
-            val parsedPage = if (desktopAttempt.isSuccess) {
-                val pageData = desktopAttempt.getOrThrow()
-                if (pageData.posts.isNotEmpty() || safePage > 1) {
-                    pageData
-                } else {
-                    // Fallback to mobile container when desktop returns empty on page 1
-                    fetchUserPostsMobileFallback(safeUid, cleanQuery, safePage, groupId) ?: pageData
+            // 3) Mobile fallback #2: 107603 profile container
+            if (resolvedPage == null) {
+                val mobileUrl2 = "https://m.weibo.cn/api/container/getIndex".toHttpUrl().newBuilder()
+                    .addQueryParameter("containerid", "107603$safeUid")
+                    .addQueryParameter("q", cleanQuery)
+                    .addQueryParameter("page", safePage.toString())
+                    .build()
+                    .toString()
+                val mobileAttempt2 = runCatching {
+                    val root = httpClient.getMobileJson(
+                        pathOrUrl = mobileUrl2,
+                        referer = "https://m.weibo.cn/u/$safeUid",
+                    )
+                    val parsed = WeiboDiscoverParser.parseSearchPosts(root, groupId, SearchPostFilter.ALL, safePage)
+                    diagnostics += "mobile:107603 ok=${root.okField()} count=${parsed.posts.size} head=${root.truncatedHead()}"
+                    parsed
+                }.onFailure { err ->
+                    lastError = err
+                    diagnostics += "mobile:107603 err=${err.message}"
                 }
+                if (mobileAttempt2.isSuccess && mobileAttempt2.getOrThrow().posts.isNotEmpty()) {
+                    resolvedPage = mobileAttempt2.getOrThrow()
+                    hitChannel = "mobile:107603"
+                }
+            }
+
+            val finalPage = resolvedPage ?: if (desktopAttempt.isSuccess) {
+                desktopAttempt.getOrThrow()
             } else {
-                OjoAppLogger.w(
-                    "Search",
-                    "搜 TA 的微博桌面通道失败，回退移动端 uid=$safeUid: ${desktopAttempt.exceptionOrNull()?.message}",
-                )
-                fetchUserPostsMobileFallback(safeUid, cleanQuery, safePage, groupId)
-                    ?: throw (desktopAttempt.exceptionOrNull() ?: IllegalStateException("搜索失败，请重试"))
+                throw (lastError ?: IllegalStateException("搜 TA 的微博失败，请重试"))
             }
 
             val blockRules = blockRuleDao.getAllRules()
-            val afterBlock = BlockFilter.filterPosts(parsedPage.posts, blockRules)
+            val afterBlock = BlockFilter.filterPosts(finalPage.posts, blockRules)
             val costMs = SystemClock.elapsedRealtime() - startMs
-            OjoAppLogger.i(
-                "Search",
-                "搜 TA 的微博 uid=$safeUid q=$cleanQuery p=$safePage -> ${afterBlock.size} 条 (${costMs}ms)",
-            )
-            parsedPage.copy(posts = afterBlock)
+
+            if (afterBlock.isEmpty() && safePage == 1) {
+                OjoAppLogger.w(
+                    "Search",
+                    "搜 TA 的微博第1页无结果 uid=$safeUid q=$cleanQuery (${costMs}ms) | ${diagnostics.joinToString(" ; ")}",
+                )
+            } else {
+                OjoAppLogger.i(
+                    "Search",
+                    "搜 TA 的微博命中[$hitChannel] uid=$safeUid q=$cleanQuery p=$safePage -> ${afterBlock.size} 条 (${costMs}ms)",
+                )
+            }
+            finalPage.copy(posts = afterBlock)
         }
     }
-
-    private suspend fun fetchUserPostsMobileFallback(
-        uid: String,
-        query: String,
-        page: Int,
-        groupId: String,
-    ): SearchPostsPage? = runCatching {
-        val url = "https://m.weibo.cn/api/container/getIndex".toHttpUrl().newBuilder()
-            .addQueryParameter("containerid", "231051_-_search_-_$uid")
-            .addQueryParameter("q", query)
-            .addQueryParameter("page", page.toString())
-            .build()
-            .toString()
-        val root = httpClient.getMobileJson(
-            pathOrUrl = url,
-            referer = "https://m.weibo.cn/u/$uid",
-        )
-        WeiboDiscoverParser.parseSearchPosts(root, groupId, SearchPostFilter.ALL, page)
-    }.getOrNull()
 
     suspend fun fetchRelations(
         uid: String,
@@ -416,108 +480,408 @@ class DiscoverRepository(
         }
     }
 
-    suspend fun fetchUserBelongGroupIds(uid: String): Result<Set<String>> = withContext(Dispatchers.IO) {
+    suspend fun fetchUserBelongGroupIds(
+        uid: String,
+        fallbackGroupIds: Set<String> = emptySet(),
+        specialGroupGid: String? = null,
+    ): Result<Set<String>> = withContext(Dispatchers.IO) {
         runCatching {
             val safeUid = uid.trim()
-            val url = "https://weibo.com/ajax/friendships/groups".toHttpUrl().newBuilder()
-                .addQueryParameter("uid", safeUid)
-                .build()
-                .toString()
-            val root = httpClient.getDesktopJson(url, referer = "https://weibo.com/u/$safeUid")
-            val out = linkedSetOf<String>()
-            val obj = root as? JsonObject
-            val data = obj?.get("data")
-            when (data) {
-                is JsonArray -> data.forEach { el ->
-                    val g = el as? JsonObject ?: return@forEach
-                    val isMember = (g["is_member"] as? JsonPrimitive)?.content?.trim()
-                    if (isMember == "1" || isMember.equals("true", ignoreCase = true)) {
-                        (g["gid"] ?: g["id"] ?: g["list_id"])?.let { p ->
-                            (p as? JsonPrimitive)?.content?.trim()?.takeIf { it.isNotBlank() }?.let(out::add)
-                        }
+            val resolved = linkedSetOf<String>()
+            val probeEndpoints = listOf(
+                "https://weibo.com/ajax/friendships/getBelongGroup",
+                "https://weibo.com/ajax/friendships/getUserGroup",
+                "https://weibo.com/ajax/friendships/groups",
+            )
+            var hitAnySuccess = false
+            for (endpoint in probeEndpoints) {
+                val url = endpoint.toHttpUrl().newBuilder()
+                    .addQueryParameter("uid", safeUid)
+                    .build()
+                    .toString()
+                val attempt = runCatching {
+                    val root = httpClient.getDesktopJson(url, referer = "https://weibo.com/")
+                    val parsedIds = parseBelongGroupIds(root)
+                    if (root.okField() == 1 || parsedIds.isNotEmpty()) {
+                        hitAnySuccess = true
                     }
+                    parsedIds
+                }.onFailure { err ->
+                    OjoAppLogger.w("Relation", "探测用户所属分组失败 $endpoint uid=$safeUid: ${err.message}")
                 }
-
-                is JsonObject -> {
-                    val list = (data["groups"] as? JsonArray) ?: (data["list"] as? JsonArray)
-                    list?.forEach { el ->
-                        val g = el as? JsonObject ?: return@forEach
-                        val isMember = (g["is_member"] as? JsonPrimitive)?.content?.trim()
-                        if (isMember == null || isMember == "1" || isMember.equals("true", ignoreCase = true)) {
-                            (g["gid"] ?: g["id"] ?: g["list_id"])?.let { p ->
-                                (p as? JsonPrimitive)?.content?.trim()?.takeIf { it.isNotBlank() }?.let(out::add)
-                            }
-                        }
-                    }
+                val ids = attempt.getOrNull().orEmpty()
+                if (ids.isNotEmpty()) {
+                    resolved += ids
+                    OjoAppLogger.i("Relation", "命中所属分组接口 $endpoint uid=$safeUid -> $ids")
+                    break
                 }
-
-                else -> Unit
             }
-            out
+
+            // Detect special_follow flag from desktop profile/info
+            if (!specialGroupGid.isNullOrBlank()) {
+                runCatching {
+                    val infoUrl = "https://weibo.com/ajax/profile/info".toHttpUrl().newBuilder()
+                        .addQueryParameter("uid", safeUid)
+                        .build()
+                        .toString()
+                    val infoRoot = httpClient.getDesktopJson(infoUrl, referer = "https://weibo.com/u/$safeUid")
+                    val userObj = ((infoRoot as? JsonObject)?.get("data") as? JsonObject)?.get("user") as? JsonObject
+                    val specialFlag = (userObj?.get("special_follow") as? JsonPrimitive)?.let { p ->
+                        p.booleanOrNull == true || p.content.trim() == "1" || p.content.trim().equals("true", ignoreCase = true)
+                    } ?: false
+                    if (specialFlag) {
+                        resolved += specialGroupGid
+                        OjoAppLogger.i("Relation", "检测到特别关注状态 uid=$safeUid -> 自动勾选 $specialGroupGid")
+                    }
+                }.onFailure { err ->
+                    OjoAppLogger.w("Relation", "读取 special_follow 状态失败 uid=$safeUid: ${err.message}")
+                }
+            }
+
+            if (resolved.isEmpty() && !hitAnySuccess && fallbackGroupIds.isNotEmpty()) {
+                resolved += fallbackGroupIds
+            }
+            resolved
         }
     }
 
     suspend fun updateUserGroups(
         uid: String,
         selectedGroupIds: Set<String>,
+        previousGroupIds: Set<String> = emptySet(),
+        specialGroupGid: String? = null,
     ): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
             val safeUid = uid.trim()
             require(safeUid.isNotBlank()) { "目标用户 UID 不能为空" }
-            val joined = selectedGroupIds.filter { it.isNotBlank() }.joinToString(",")
-            val payload = json.encodeToString(
-                mapOf(
-                    "friend_uid" to safeUid,
-                    "uid" to safeUid,
-                    "list_ids" to joined,
-                ),
+            val cleanIds = selectedGroupIds.map { it.trim() }.filter { it.isNotBlank() }
+            val joinedGids = cleanIds.joinToString(",")
+            val errors = mutableListOf<String>()
+
+            data class WriteAttempt(val label: String, val block: suspend () -> JsonElement)
+            val attempts = listOf(
+                WriteAttempt("POST weibo.com/ajax/friendships/setGroup (form)") {
+                    httpClient.postDesktopForm(
+                        pathOrUrl = "https://weibo.com/ajax/friendships/setGroup",
+                        params = mapOf(
+                            "uid" to safeUid,
+                            "gids" to joinedGids,
+                        ),
+                        referer = "https://weibo.com/",
+                        requireXsrf = true,
+                        allowCaptchaRetry = true,
+                    )
+                },
+                WriteAttempt("POST weibo.com/ajax/friendships/setGroup (json)") {
+                    httpClient.postDesktopJson(
+                        pathOrUrl = "https://weibo.com/ajax/friendships/setGroup",
+                        jsonBody = json.encodeToString(
+                            mapOf(
+                                "uid" to safeUid,
+                                "gids" to joinedGids,
+                            ),
+                        ),
+                        referer = "https://weibo.com/",
+                        requireXsrf = true,
+                        allowCaptchaRetry = true,
+                    )
+                },
+                WriteAttempt("POST weibo.com/ajax/friendships/updateUserGroup (json)") {
+                    httpClient.postDesktopJson(
+                        pathOrUrl = "https://weibo.com/ajax/friendships/updateUserGroup",
+                        jsonBody = json.encodeToString(
+                            mapOf(
+                                "friend_uid" to safeUid,
+                                "uid" to safeUid,
+                                "list_ids" to joinedGids,
+                                "gids" to joinedGids,
+                            ),
+                        ),
+                        referer = "https://weibo.com/",
+                        requireXsrf = true,
+                        allowCaptchaRetry = true,
+                    )
+                },
+                WriteAttempt("POST weibo.com/ajax/friendships/groups/update (json)") {
+                    httpClient.postDesktopJson(
+                        pathOrUrl = "https://weibo.com/ajax/friendships/groups/update",
+                        jsonBody = json.encodeToString(
+                            mapOf(
+                                "friend_uid" to safeUid,
+                                "list_ids" to joinedGids,
+                            ),
+                        ),
+                        referer = "https://weibo.com/",
+                        requireXsrf = true,
+                        allowCaptchaRetry = true,
+                    )
+                },
+                WriteAttempt("POST m.weibo.cn/api/friendships/setGroup (form)") {
+                    httpClient.postMobileForm(
+                        pathOrUrl = "https://m.weibo.cn/api/friendships/setGroup",
+                        params = mapOf(
+                            "uid" to safeUid,
+                            "gids" to joinedGids,
+                            "list_ids" to joinedGids,
+                        ),
+                        referer = "https://m.weibo.cn/u/$safeUid",
+                        requireWriteToken = true,
+                        allowCaptchaRetry = true,
+                    )
+                },
             )
 
-            val desktopAttempt = runCatching {
-                val root = httpClient.postDesktopJson(
-                    pathOrUrl = "https://weibo.com/ajax/friendships/groups/update",
-                    jsonBody = payload,
-                    referer = "https://weibo.com/u/$safeUid",
-                    requireXsrf = true,
-                    allowCaptchaRetry = true,
-                )
-                val obj = root as? JsonObject ?: error("分组更新未返回结果")
-                val ok = (obj["ok"] as? JsonPrimitive)?.intOrNull
-                val msg = (obj["msg"] as? JsonPrimitive)?.content?.trim().orEmpty()
-                if (ok != null && ok != 1) {
-                    error(msg.ifBlank { "分组更新失败" })
+            var succeededLabel: String? = null
+            for (attempt in attempts) {
+                val res = runCatching { attempt.block() }
+                val root = res.getOrNull()
+                if (res.isSuccess && root != null) {
+                    val ok = root.okField()
+                    val msg = root.msgField()
+                    if (ok == 1) {
+                        succeededLabel = attempt.label
+                        break
+                    }
+                    val detail = "${attempt.label} -> ok=$ok msg=${msg.ifBlank { root.truncatedHead() }}"
+                    errors += detail
+                    OjoAppLogger.w("Relation", "分组保存未成功: $detail")
+                } else {
+                    val detail = "${attempt.label} -> ${res.exceptionOrNull()?.message ?: "unknown"}"
+                    errors += detail
+                    OjoAppLogger.w("Relation", "分组保存异常: $detail")
                 }
             }
-            if (desktopAttempt.isSuccess) {
-                OjoAppLogger.i("Relation", "更新关注分组成功(桌面) uid=$safeUid gids=$joined")
-                return@runCatching Unit
+
+            if (succeededLabel == null) {
+                val firstReadableError = errors.firstOrNull { it.contains("msg=") && !it.contains("msg={") }
+                    ?.substringAfter("msg=")
+                    ?.takeIf { it.isNotBlank() && it.length <= 80 }
+                error(firstReadableError ?: "保存分组失败，请检查登录状态或稍后重试")
             }
 
-            OjoAppLogger.w(
-                "Relation",
-                "桌面端更新关注分组失败，回退移动端 uid=$safeUid: ${desktopAttempt.exceptionOrNull()?.message}",
-            )
-            val mobileRoot = httpClient.postMobileForm(
-                pathOrUrl = "https://m.weibo.cn/api/friendships/groups/update",
-                params = mapOf(
-                    "uid" to safeUid,
-                    "list_ids" to joined,
-                ),
-                referer = "https://m.weibo.cn/u/$safeUid",
-                requireWriteToken = true,
-                allowCaptchaRetry = true,
-            )
-            val obj = mobileRoot as? JsonObject
-                ?: throw (desktopAttempt.exceptionOrNull() ?: IllegalStateException("分组更新失败"))
-            val ok = (obj["ok"] as? JsonPrimitive)?.intOrNull
-            val msg = (obj["msg"] as? JsonPrimitive)?.content?.trim().orEmpty()
-            if (ok != 1) {
-                error(msg.ifBlank { desktopAttempt.exceptionOrNull()?.message ?: "分组更新失败" })
+            // Sync special follow state if toggled
+            if (!specialGroupGid.isNullOrBlank()) {
+                val wantSpecial = specialGroupGid in cleanIds
+                val hadSpecial = specialGroupGid in previousGroupIds
+                if (wantSpecial != hadSpecial) {
+                    syncSpecialFollow(safeUid, wantSpecial)
+                }
             }
-            OjoAppLogger.i("Relation", "更新关注分组成功(移动) uid=$safeUid gids=$joined")
+
+            OjoAppLogger.i("Relation", "保存关注分组成功[$succeededLabel] uid=$safeUid gids=$joinedGids")
             Unit
         }
     }
+
+    private suspend fun syncSpecialFollow(uid: String, enable: Boolean) {
+        val action = if (enable) "1" else "0"
+        val attempt = runCatching {
+            val root = httpClient.postDesktopJson(
+                pathOrUrl = "https://weibo.com/ajax/friendships/specialFollow",
+                jsonBody = json.encodeToString(
+                    mapOf(
+                        "friend_uid" to uid,
+                        "uid" to uid,
+                        "action" to action,
+                    ),
+                ),
+                referer = "https://weibo.com/u/$uid",
+                requireXsrf = true,
+                allowCaptchaRetry = true,
+            )
+            if (root.okField() != 1) {
+                val fb = httpClient.postDesktopForm(
+                    pathOrUrl = "https://weibo.com/ajax/friendships/specialFollow",
+                    params = mapOf("friend_uid" to uid, "uid" to uid, "action" to action),
+                    referer = "https://weibo.com/u/$uid",
+                    requireXsrf = true,
+                    allowCaptchaRetry = true,
+                )
+                if (fb.okField() != 1) {
+                    OjoAppLogger.w(
+                        "Relation",
+                        "specialFollow 同步返回非 ok=1 uid=$uid enable=$enable msg=${fb.msgField()}",
+                    )
+                }
+            }
+        }
+        attempt.onFailure { err ->
+            OjoAppLogger.w("Relation", "specialFollow 同步异常 uid=$uid enable=$enable: ${err.message}")
+        }
+    }
+
+    suspend fun createUserGroup(name: String): Result<FeedGroupEntity> = withContext(Dispatchers.IO) {
+        runCatching {
+            val cleanName = name.trim()
+            require(cleanName.isNotBlank()) { "分组名称不能为空" }
+            val errors = mutableListOf<String>()
+
+            data class CreateAttempt(val label: String, val block: suspend () -> JsonElement)
+            val attempts = listOf(
+                CreateAttempt("POST weibo.com/ajax/friendships/createGroup (json)") {
+                    httpClient.postDesktopJson(
+                        pathOrUrl = "https://weibo.com/ajax/friendships/createGroup",
+                        jsonBody = json.encodeToString(mapOf("name" to cleanName)),
+                        referer = "https://weibo.com/",
+                        requireXsrf = true,
+                        allowCaptchaRetry = true,
+                    )
+                },
+                CreateAttempt("POST weibo.com/ajax/friendships/createGroup (form)") {
+                    httpClient.postDesktopForm(
+                        pathOrUrl = "https://weibo.com/ajax/friendships/createGroup",
+                        params = mapOf("name" to cleanName),
+                        referer = "https://weibo.com/",
+                        requireXsrf = true,
+                        allowCaptchaRetry = true,
+                    )
+                },
+                CreateAttempt("POST weibo.com/ajax/friendships/groups/create (json)") {
+                    httpClient.postDesktopJson(
+                        pathOrUrl = "https://weibo.com/ajax/friendships/groups/create",
+                        jsonBody = json.encodeToString(mapOf("name" to cleanName)),
+                        referer = "https://weibo.com/",
+                        requireXsrf = true,
+                        allowCaptchaRetry = true,
+                    )
+                },
+                CreateAttempt("POST m.weibo.cn/api/friendships/createGroup (form)") {
+                    httpClient.postMobileForm(
+                        pathOrUrl = "https://m.weibo.cn/api/friendships/createGroup",
+                        params = mapOf("name" to cleanName),
+                        referer = "https://m.weibo.cn/",
+                        requireWriteToken = true,
+                        allowCaptchaRetry = true,
+                    )
+                },
+            )
+
+            var createdGid = ""
+            var succeededLabel: String? = null
+            for (attempt in attempts) {
+                val res = runCatching { attempt.block() }
+                val root = res.getOrNull()
+                if (res.isSuccess && root != null) {
+                    val ok = root.okField()
+                    val msg = root.msgField()
+                    if (ok == 1) {
+                        succeededLabel = attempt.label
+                        createdGid = extractCreatedGroupId(root)
+                        break
+                    }
+                    val detail = "${attempt.label} -> ok=$ok msg=${msg.ifBlank { root.truncatedHead() }}"
+                    errors += detail
+                    OjoAppLogger.w("Relation", "新建分组未成功: $detail")
+                } else {
+                    val detail = "${attempt.label} -> ${res.exceptionOrNull()?.message ?: "unknown"}"
+                    errors += detail
+                    OjoAppLogger.w("Relation", "新建分组异常: $detail")
+                }
+            }
+
+            if (succeededLabel == null) {
+                val readableMsg = errors.firstOrNull { it.contains("msg=") && !it.contains("msg={") }
+                    ?.substringAfter("msg=")
+                    ?.takeIf { it.isNotBlank() && it.length <= 80 }
+                error(readableMsg ?: "创建分组失败，请稍后重试")
+            }
+
+            OjoAppLogger.i("Relation", "创建分组成功[$succeededLabel] name=$cleanName gid=$createdGid")
+            val synced = runCatching { feedRepository.syncFeedGroups() }.getOrDefault(emptyList())
+            val matched = synced.firstOrNull { createdGid.isNotBlank() && it.gid == createdGid }
+                ?: synced.firstOrNull { it.title == cleanName && !it.isDefault }
+                ?: FeedGroupEntity(
+                    gid = createdGid.ifBlank { "custom_${System.currentTimeMillis()}" },
+                    title = cleanName,
+                    isCustom = true,
+                    isVisible = true,
+                    updatedAtMillis = System.currentTimeMillis(),
+                )
+            matched
+        }
+    }
+
+    private fun parseBelongGroupIds(root: JsonElement): Set<String> {
+        val out = linkedSetOf<String>()
+        val obj = root as? JsonObject ?: return out
+
+        fun addId(el: JsonElement?) {
+            when (el) {
+                is JsonPrimitive -> {
+                    val raw = el.content.trim()
+                    if (raw.isNotBlank() && raw != "null") {
+                        raw.split(',').map { it.trim() }.filter { it.isNotBlank() }.forEach(out::add)
+                    }
+                }
+
+                is JsonObject -> {
+                    val isMember = (el["is_member"] as? JsonPrimitive)?.let { p ->
+                        p.booleanOrNull == true || p.content.trim() == "1" || p.content.trim().equals("true", ignoreCase = true)
+                    }
+                    if (isMember == null || isMember) {
+                        val id = listOf("gid", "list_id", "id")
+                            .firstNotNullOfOrNull { k -> (el[k] as? JsonPrimitive)?.content?.trim()?.takeIf { it.isNotBlank() } }
+                        if (!id.isNullOrBlank()) out += id
+                    }
+                }
+
+                is JsonArray -> el.forEach(::addId)
+                JsonNull, null -> Unit
+            }
+        }
+
+        val data = obj["data"]
+        when (data) {
+            is JsonArray -> addId(data)
+            is JsonObject -> {
+                addId(data["gids"])
+                addId(data["list_ids"])
+                addId(data["group_ids"])
+                addId(data["list"])
+                addId(data["groups"])
+            }
+            is JsonPrimitive -> addId(data)
+            JsonNull, null -> Unit
+        }
+        if (out.isEmpty()) {
+            addId(obj["gids"])
+            addId(obj["list_ids"])
+            addId(obj["groups"])
+        }
+        return out
+    }
+
+    private fun extractCreatedGroupId(root: JsonElement): String {
+        val obj = root as? JsonObject ?: return ""
+        val dataObj = obj["data"] as? JsonObject
+        val groupObj = (dataObj?.get("group") as? JsonObject) ?: (obj["group"] as? JsonObject)
+        val candidates = listOf(dataObj, groupObj, obj)
+        for (c in candidates) {
+            if (c == null) continue
+            for (k in listOf("gid", "idstr", "list_id", "id")) {
+                val v = (c[k] as? JsonPrimitive)?.content?.trim()
+                if (!v.isNullOrBlank() && v != "null" && v != "0") return v
+            }
+        }
+        return ""
+    }
+
+    private fun JsonElement.okField(): Int? =
+        ((this as? JsonObject)?.get("ok") as? JsonPrimitive)?.let { p ->
+            p.intOrNull ?: p.content.trim().toIntOrNull()
+        }
+
+    private fun JsonElement.msgField(): String {
+        val obj = this as? JsonObject ?: return ""
+        for (k in listOf("msg", "message", "error")) {
+            val v = (obj[k] as? JsonPrimitive)?.content?.trim()
+            if (!v.isNullOrBlank() && v != "null") return v
+        }
+        return ""
+    }
+
+    private fun JsonElement.truncatedHead(maxChars: Int = 180): String =
+        toString().replace('\n', ' ').take(maxChars)
 
     suspend fun toggleLike(post: PostEntity): Result<Boolean> = feedRepository.toggleLike(post)
 

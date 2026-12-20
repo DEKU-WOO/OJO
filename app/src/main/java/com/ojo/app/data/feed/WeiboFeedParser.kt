@@ -89,7 +89,9 @@ object WeiboFeedParser {
             is JsonObject -> {
                 val data = root["data"] as? JsonObject
                 val statusArray = (data?.get("statuses") as? JsonArray)
+                    ?: (data?.get("list") as? JsonArray)
                     ?: (root["statuses"] as? JsonArray)
+                    ?: (root["list"] as? JsonArray)
                 if (statusArray != null) {
                     statusArray.forEach { item ->
                         val obj = item as? JsonObject ?: return@forEach
@@ -238,8 +240,22 @@ object WeiboFeedParser {
         val defaultVisible: Boolean,
     )
 
-    private fun isSpecialFollowingGroup(title: String, gid: String): Boolean =
+    fun isSpecialFollowingGroup(title: String, gid: String): Boolean =
         title == "特别关注" || (gid.endsWith("0003") && title.contains("特别关注"))
+
+    /**
+     * Returns true ONLY for groups that a followed user can actually be assigned to:
+     * "特别关注" and user-created custom groups (strictly excluding "全部关注" and system filter tabs).
+     */
+    fun isAssignableFollowingGroup(group: FeedGroupEntity): Boolean {
+        if (group.isDefault) return false
+        val cleanTitle = group.title.trim()
+        if (cleanTitle == "全部关注") return false
+        if (isSpecialFollowingGroup(cleanTitle, group.gid)) return true
+        if (!group.isCustom) return false
+        if (cleanTitle in FOLLOWING_SYSTEM_FILTER_TITLES) return false
+        return true
+    }
 
     private fun isPublicChannelSection(sectionTitle: String): Boolean {
         if (sectionTitle.isBlank()) return false

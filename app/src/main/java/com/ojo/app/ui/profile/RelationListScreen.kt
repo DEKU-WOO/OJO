@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -25,11 +26,12 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
@@ -37,9 +39,11 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -58,6 +62,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -67,6 +72,7 @@ import com.ojo.app.data.db.entity.FeedGroupEntity
 import com.ojo.app.data.discover.DiscoverRepository
 import com.ojo.app.data.discover.RelationType
 import com.ojo.app.data.discover.WeiboUserSummary
+import com.ojo.app.data.feed.WeiboFeedParser
 import com.ojo.app.diagnostics.OjoAppLogger
 import com.ojo.app.ui.components.OjoDangoWaveLoadingIndicator
 import com.ojo.app.ui.components.OjoModalBottomSheet
@@ -118,13 +124,33 @@ fun RelationListScreen(
     val allGroups by repository.observeAssignableGroups().collectAsStateWithLifecycle(
         initialValue = emptyList(),
     )
-    val assignableGroups = remember(allGroups) {
-        allGroups.filter { !it.isDefault }
+    var extraCreatedGroups by remember { mutableStateOf<List<FeedGroupEntity>>(emptyList()) }
+    val assignableGroups = remember(allGroups, extraCreatedGroups) {
+        (allGroups + extraCreatedGroups)
+            .filter { WeiboFeedParser.isAssignableFollowingGroup(it) }
+            .distinctBy { it.gid }
+            .sortedWith(
+                compareByDescending<FeedGroupEntity> {
+                    WeiboFeedParser.isSpecialFollowingGroup(it.title, it.gid)
+                }.thenBy { it.sortOrder },
+            )
     }
+    val specialGroupGid = remember(assignableGroups) {
+        assignableGroups.firstOrNull { WeiboFeedParser.isSpecialFollowingGroup(it.title, it.gid) }?.gid
+    }
+
     var groupTargetUser by remember { mutableStateOf<WeiboUserSummary?>(null) }
+    var initialUserGroupIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var selectedGroupIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var isLoadingUserGroups by remember { mutableStateOf(false) }
     var isSavingUserGroups by remember { mutableStateOf(false) }
+    var sheetErrorMessage by remember { mutableStateOf<String?>(null) }
+    var sheetNoticeMessage by remember { mutableStateOf<String?>(null) }
+
+    var showCreateGroupDialog by remember { mutableStateOf(false) }
+    var newGroupNameInput by remember { mutableStateOf("") }
+    var isCreatingGroup by remember { mutableStateOf(false) }
+    var createGroupError by remember { mutableStateOf<String?>(null) }
 
     fun showMessage(msg: String) {
         scope.launch {
@@ -214,17 +240,30 @@ fun RelationListScreen(
 
     fun openGroupSheet(user: WeiboUserSummary) {
         groupTargetUser = user
+        initialUserGroupIds = user.groupIds
         selectedGroupIds = user.groupIds
+        sheetErrorMessage = null
+        sheetNoticeMessage = null
         isLoadingUserGroups = true
         scope.launch {
-            repository.fetchUserBelongGroupIds(user.uid)
+            if (assignableGroups.isEmpty()) {
+                runCatching { repository.syncFeedGroups() }
+            }
+            val currentSpecialGid = (allGroups + extraCreatedGroups)
+                .firstOrNull { WeiboFeedParser.isSpecialFollowingGroup(it.title, it.gid) }
+                ?.gid
+            repository.fetchUserBelongGroupIds(
+                uid = user.uid,
+                fallbackGroupIds = user.groupIds,
+                specialGroupGid = currentSpecialGid,
+            )
                 .onSuccess { remoteIds ->
-                    if (remoteIds.isNotEmpty()) {
-                        selectedGroupIds = remoteIds
-                    }
+                    initialUserGroupIds = remoteIds
+                    selectedGroupIds = remoteIds
                 }
                 .onFailure { err ->
                     OjoAppLogger.w("Relation", "读取用户所属分组失败 uid=${user.uid}: ${err.message}")
+                    sheetNoticeMessage = "未能自动读取已有分组，请手动确认后保存"
                 }
             isLoadingUserGroups = false
         }
@@ -455,7 +494,7 @@ fun RelationListScreen(
                                         performFollowToggle(user, wantFollow = true)
                                     }
                                 },
-                                showGroupButton = isSelf && type == RelationType.FOLLOWING && assignableGroups.isNotEmpty(),
+                                showGroupButton = isSelf && type == RelationType.FOLLOWING,
                                 onGroupClick = { openGroupSheet(user) },
                             )
                         }
@@ -509,12 +548,12 @@ fun RelationListScreen(
         )
     }
 
-    // Group assignment bottom sheet (own following list)
+    // 3-section group assignment bottom sheet (own following list)
     val targetGroupUser = groupTargetUser
     if (targetGroupUser != null) {
         OjoModalBottomSheet(
             onDismissRequest = {
-                if (!isSavingUserGroups) groupTargetUser = null
+                if (!isSavingUserGroups && !isCreatingGroup) groupTargetUser = null
             },
         ) {
             Column(
@@ -522,59 +561,130 @@ fun RelationListScreen(
                     .fillMaxWidth()
                     .navigationBarsPadding()
                     .padding(horizontal = 20.dp)
-                    .padding(bottom = 18.dp),
+                    .padding(bottom = 16.dp),
             ) {
-                Text(
-                    text = "设置 @${targetGroupUser.screenName} 的关注分组",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                // Section 1: Fixed header with title + "+ 新增分组" button
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = "设置 @${targetGroupUser.screenName} 的关注分组",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(end = 8.dp),
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(16.dp))
+                            .clickable(enabled = !isSavingUserGroups) {
+                                newGroupNameInput = ""
+                                createGroupError = null
+                                showCreateGroupDialog = true
+                            },
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Add,
+                                contentDescription = "新增分组",
+                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.size(14.dp),
+                            )
+                            Text(
+                                text = "新增分组",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            )
+                        }
+                    }
+                }
+
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
-                    text = "可多选，留空则仅保留在「全部关注」中。",
+                    text = "勾选或取消后点击「保存」生效；留空则仅保留在「全部关注」中。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                Spacer(modifier = Modifier.height(12.dp))
+                Spacer(modifier = Modifier.height(10.dp))
 
+                // Section 2: Scrollable assignable group checkboxes (strict maxHeight prevents button clipping)
                 if (isLoadingUserGroups) {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(vertical = 24.dp),
+                            .height(120.dp),
                         contentAlignment = Alignment.Center,
                     ) {
-                        OjoDangoWaveLoadingIndicator(compact = true)
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            OjoDangoWaveLoadingIndicator(compact = true)
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Text(
+                                text = "正在读取已有分组…",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                     }
-                } else {
-                    Column(
+                } else if (assignableGroups.isEmpty()) {
+                    Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .verticalScroll(rememberScrollState()),
+                            .padding(vertical = 28.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = "暂无可分配分组，点击右上角「+ 新增分组」创建",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                } else {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f, fill = false)
+                            .heightIn(max = 360.dp),
                         verticalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
-                        assignableGroups.forEach { group: FeedGroupEntity ->
+                        items(
+                            items = assignableGroups,
+                            key = { it.gid },
+                        ) { group: FeedGroupEntity ->
                             val checked = group.gid in selectedGroupIds
+                            val isSpecial = WeiboFeedParser.isSpecialFollowingGroup(group.title, group.gid)
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(10.dp))
-                                    .clickable {
+                                    .clickable(enabled = !isSavingUserGroups) {
+                                        sheetErrorMessage = null
                                         selectedGroupIds = if (checked) {
                                             selectedGroupIds - group.gid
                                         } else {
                                             selectedGroupIds + group.gid
                                         }
                                     }
-                                    .padding(vertical = 4.dp, horizontal = 4.dp),
+                                    .padding(vertical = 3.dp, horizontal = 2.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Checkbox(
                                     checked = checked,
+                                    enabled = !isSavingUserGroups,
                                     onCheckedChange = { isChecked ->
+                                        sheetErrorMessage = null
                                         selectedGroupIds = if (isChecked) {
                                             selectedGroupIds + group.gid
                                         } else {
@@ -582,18 +692,61 @@ fun RelationListScreen(
                                         }
                                     },
                                 )
-                                Spacer(modifier = Modifier.width(8.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
                                 Text(
                                     text = group.title,
                                     style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = if (isSpecial) FontWeight.Medium else FontWeight.Normal,
                                     color = MaterialTheme.colorScheme.onSurface,
                                     modifier = Modifier.weight(1f),
                                 )
+                                if (isSpecial) {
+                                    Text(
+                                        text = "置顶提醒",
+                                        fontSize = 11.sp,
+                                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.85f),
+                                        modifier = Modifier.padding(end = 8.dp),
+                                    )
+                                }
                             }
                         }
                     }
                 }
 
+                // Inline feedback banner inside sheet window (never obscured by ModalBottomSheet)
+                val activeError = sheetErrorMessage
+                val activeNotice = sheetNoticeMessage
+                if (!activeError.isNullOrBlank()) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.85f),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = activeError,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        )
+                    }
+                } else if (!activeNotice.isNullOrBlank()) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = activeNotice,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        )
+                    }
+                }
+
+                // Section 3: Fixed bottom action bar
                 Spacer(modifier = Modifier.height(14.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -609,27 +762,36 @@ fun RelationListScreen(
                     Spacer(modifier = Modifier.width(8.dp))
                     Button(
                         enabled = !isSavingUserGroups && !isLoadingUserGroups,
+                        shape = RoundedCornerShape(20.dp),
                         onClick = {
                             isSavingUserGroups = true
+                            sheetErrorMessage = null
                             val uidToUpdate = targetGroupUser.uid
+                            val targetName = targetGroupUser.screenName
                             val nextGids = selectedGroupIds
+                            val prevGids = initialUserGroupIds
                             scope.launch {
-                                repository.updateUserGroups(uidToUpdate, nextGids)
-                                    .onSuccess {
-                                        val b = buckets[RelationType.FOLLOWING]
-                                        if (b != null) {
-                                            buckets[RelationType.FOLLOWING] = b.copy(
+                                repository.updateUserGroups(
+                                    uid = uidToUpdate,
+                                    selectedGroupIds = nextGids,
+                                    previousGroupIds = prevGids,
+                                    specialGroupGid = specialGroupGid,
+                                ).onSuccess {
+                                    RelationType.entries.forEach { t ->
+                                        val b = buckets[t] ?: return@forEach
+                                        if (b.items.any { it.uid == uidToUpdate }) {
+                                            buckets[t] = b.copy(
                                                 items = b.items.map {
                                                     if (it.uid == uidToUpdate) it.copy(groupIds = nextGids) else it
                                                 },
                                             )
                                         }
-                                        groupTargetUser = null
-                                        showMessage("已更新 @${targetGroupUser.screenName} 的关注分组")
                                     }
-                                    .onFailure { err ->
-                                        showMessage(err.message ?: "更新分组失败，请稍后重试")
-                                    }
+                                    groupTargetUser = null
+                                    showMessage("已保存 @$targetName 的分组设置")
+                                }.onFailure { err ->
+                                    sheetErrorMessage = err.message ?: "保存分组失败，请稍后重试"
+                                }
                                 isSavingUserGroups = false
                             }
                         },
@@ -639,5 +801,81 @@ fun RelationListScreen(
                 }
             }
         }
+    }
+
+    if (showCreateGroupDialog) {
+        val submitCreate: () -> Unit = {
+            val cleanName = newGroupNameInput.trim()
+            if (cleanName.isBlank()) {
+                createGroupError = "请输入分组名称"
+            } else if (!isCreatingGroup) {
+                isCreatingGroup = true
+                createGroupError = null
+                scope.launch {
+                    repository.createUserGroup(cleanName)
+                        .onSuccess { createdGroup ->
+                            if (allGroups.none { it.gid == createdGroup.gid }) {
+                                extraCreatedGroups = (extraCreatedGroups + createdGroup).distinctBy { it.gid }
+                            }
+                            selectedGroupIds = selectedGroupIds + createdGroup.gid
+                            sheetErrorMessage = null
+                            sheetNoticeMessage = "已创建「${createdGroup.title}」并自动勾选，点击「保存」生效"
+                            showCreateGroupDialog = false
+                        }
+                        .onFailure { err ->
+                            createGroupError = err.message ?: "创建分组失败，请稍后重试"
+                        }
+                    isCreatingGroup = false
+                }
+            }
+        }
+
+        AlertDialog(
+            onDismissRequest = { if (!isCreatingGroup) showCreateGroupDialog = false },
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            title = { Text("新建关注分组") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = newGroupNameInput,
+                        onValueChange = {
+                            newGroupNameInput = it
+                            createGroupError = null
+                        },
+                        label = { Text("分组名称") },
+                        placeholder = { Text("例如：科技资讯、摄影好友") },
+                        singleLine = true,
+                        enabled = !isCreatingGroup,
+                        isError = !createGroupError.isNullOrBlank(),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                        keyboardActions = KeyboardActions(onDone = { submitCreate() }),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    if (!createGroupError.isNullOrBlank()) {
+                        Text(
+                            text = createGroupError.orEmpty(),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = !isCreatingGroup && newGroupNameInput.trim().isNotEmpty(),
+                    onClick = submitCreate,
+                ) {
+                    Text(if (isCreatingGroup) "创建中…" else "创建")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    enabled = !isCreatingGroup,
+                    onClick = { showCreateGroupDialog = false },
+                ) {
+                    Text("取消")
+                }
+            },
+        )
     }
 }

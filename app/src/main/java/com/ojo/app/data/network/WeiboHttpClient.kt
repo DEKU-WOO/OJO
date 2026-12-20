@@ -286,6 +286,79 @@ class WeiboHttpClient(
         return first
     }
 
+    suspend fun postDesktopForm(
+        pathOrUrl: String,
+        params: Map<String, String>,
+        referer: String = DESKTOP_ORIGIN_REFERER,
+        requireXsrf: Boolean = true,
+        allowCaptchaRetry: Boolean = true,
+    ): JsonElement {
+        var xsrfToken = if (requireXsrf) ensureDesktopXsrfToken(forceRefresh = false) else ""
+
+        suspend fun executeOnce(activeXsrf: String): JsonElement = executeWithRiskRetry(
+            domain = WeiboDomain.DESKTOP,
+            url = resolveDesktopUrl(pathOrUrl),
+            allowCaptchaRetry = allowCaptchaRetry,
+        ) {
+            val session = sessionStorage.getSessionSnapshot()
+            val rawCookies = session?.desktopCookies?.takeIf { it.isNotBlank() }
+                ?: session?.mobileCookies.orEmpty()
+            val normalized = SessionStorage.normalizeCookieHeader(rawCookies)
+            val effectiveXsrf = activeXsrf.ifBlank {
+                SessionStorage.extractCookieValue(normalized, "XSRF-TOKEN").orEmpty()
+            }
+            val cookieHeader = if (
+                effectiveXsrf.isNotBlank() &&
+                SessionStorage.extractCookieValue(normalized, "XSRF-TOKEN") == null
+            ) {
+                SessionStorage.mergeCookieHeaders(normalized, "XSRF-TOKEN=$effectiveXsrf")
+            } else {
+                normalized
+            }
+            val formBuilder = FormBody.Builder()
+            params.forEach { (k, v) -> formBuilder.add(k, v) }
+
+            Request.Builder()
+                .url(resolveDesktopUrl(pathOrUrl))
+                .post(formBuilder.build())
+                .header("User-Agent", DESKTOP_USER_AGENT)
+                .header("Accept", ACCEPT_JSON)
+                .header("Accept-Language", ACCEPT_LANGUAGE)
+                .header("Referer", referer)
+                .header("Origin", DESKTOP_ORIGIN)
+                .header("X-Requested-With", X_REQUESTED_WITH)
+                .apply {
+                    if (cookieHeader.isNotBlank()) {
+                        header("Cookie", cookieHeader)
+                    }
+                    if (effectiveXsrf.isNotBlank()) {
+                        header("X-XSRF-TOKEN", effectiveXsrf)
+                    }
+                }
+                .build()
+        }
+
+        val first = executeOnce(xsrfToken)
+        if (!requireXsrf) return first
+
+        val rootObj = first as? JsonObject
+        val ok = rootObj?.intField("ok")
+        val msg = rootObj?.strField("msg", "message").orEmpty()
+        val staleToken = ok == 0 && (
+            msg.contains("token", ignoreCase = true) ||
+                msg.contains("xsrf", ignoreCase = true) ||
+                msg.contains("验证") ||
+                msg.contains("非法") ||
+                msg.contains("过期")
+            )
+        if (staleToken) {
+            OjoAppLogger.w("HTTP", "桌面端 XSRF-TOKEN 可能失效 ($msg)，自动刷新后重试")
+            xsrfToken = ensureDesktopXsrfToken(forceRefresh = true)
+            return executeOnce(xsrfToken)
+        }
+        return first
+    }
+
     suspend fun ensureDesktopXsrfToken(forceRefresh: Boolean = false): String = withContext(Dispatchers.IO) {
         val current = sessionStorage.getSessionSnapshot()
         val existingCookies = current?.desktopCookies?.takeIf { it.isNotBlank() }
