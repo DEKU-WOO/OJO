@@ -97,6 +97,7 @@ import com.ojo.app.data.db.entity.PostEntity
 import com.ojo.app.data.db.model.MediaType
 import com.ojo.app.data.db.model.PostMediaItem
 import com.ojo.app.data.detail.DetailTab
+import com.ojo.app.data.discover.RelationType
 import com.ojo.app.data.profile.FollowRelation
 import com.ojo.app.data.profile.ProfileTimelineTab
 import com.ojo.app.data.profile.UserProfileDetail
@@ -115,6 +116,8 @@ fun UserProfileScreen(
     onOpenUserProfile: (uid: String) -> Unit,
     onOpenMyInteractions: () -> Unit,
     onGenerateLongImage: (PostEntity) -> Unit,
+    onSearchUserPostsClick: (uid: String, screenName: String) -> Unit = { _, _ -> },
+    onOpenRelations: (uid: String, screenName: String, initialType: RelationType) -> Unit = { _, _, _ -> },
     onOpenImageViewer: (images: List<PostMediaItem>, initialIndex: Int) -> Unit = { _, _ -> },
     onDownloadImage: (media: PostMediaItem) -> Unit = {},
 ) {
@@ -277,6 +280,12 @@ fun UserProfileScreen(
                         onToggleFollow = viewModel::toggleFollow,
                         onMessageClick = { showMessage("私信功能 · Phase 3 消息中心接入") },
                         onMyInteractionsClick = onOpenMyInteractions,
+                        onOpenRelations = { type ->
+                            val targetUid = uiState.profile?.uid?.ifBlank { uiState.uid } ?: uiState.uid
+                            if (targetUid.isNotBlank()) {
+                                onOpenRelations(targetUid, uiState.profile?.screenName.orEmpty(), type)
+                            }
+                        },
                         onAvatarClick = { avatarUrl ->
                             if (avatarUrl.isNotBlank()) {
                                 val hdCandidate = avatarUrl
@@ -512,7 +521,12 @@ fun UserProfileScreen(
                     )
 
                     IconButton(
-                        onClick = { showMessage("搜 TA 的微博 · Phase 3 搜索模块接入") },
+                        onClick = {
+                            val targetUid = uiState.profile?.uid?.ifBlank { uiState.uid } ?: uiState.uid
+                            if (targetUid.isNotBlank()) {
+                                onSearchUserPostsClick(targetUid, uiState.profile?.screenName.orEmpty())
+                            }
+                        },
                         modifier = Modifier
                             .size(38.dp)
                             .clip(CircleShape)
@@ -543,6 +557,7 @@ private fun ProfileHeaderSection(
     onToggleFollow: () -> Unit,
     onMessageClick: () -> Unit,
     onMyInteractionsClick: () -> Unit,
+    onOpenRelations: (RelationType) -> Unit,
     onAvatarClick: (String) -> Unit,
     onRetryProfile: () -> Unit,
 ) {
@@ -830,8 +845,16 @@ private fun ProfileHeaderSection(
                     Spacer(modifier = Modifier.height(12.dp))
 
                     Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
-                        ProfileMetric(count = profile.followingCount, label = "关注")
-                        ProfileMetric(count = profile.followersCount, label = "粉丝")
+                        ProfileMetric(
+                            count = profile.followingCount,
+                            label = "关注",
+                            onClick = { onOpenRelations(RelationType.FOLLOWING) },
+                        )
+                        ProfileMetric(
+                            count = profile.followersCount,
+                            label = "粉丝",
+                            onClick = { onOpenRelations(RelationType.FOLLOWERS) },
+                        )
                         ProfileMetric(count = profile.statusesCount, label = "微博")
                     }
 
@@ -911,8 +934,22 @@ private fun ProfileHeaderSection(
 }
 
 @Composable
-private fun ProfileMetric(count: Long, label: String) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
+private fun ProfileMetric(
+    count: Long,
+    label: String,
+    onClick: (() -> Unit)? = null,
+) {
+    Row(
+        modifier = if (onClick != null) {
+            Modifier
+                .clip(RoundedCornerShape(8.dp))
+                .clickable(onClick = onClick)
+                .padding(horizontal = 2.dp, vertical = 2.dp)
+        } else {
+            Modifier
+        },
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
         Text(
             text = formatProfileMetric(count),
             fontSize = 15.sp,

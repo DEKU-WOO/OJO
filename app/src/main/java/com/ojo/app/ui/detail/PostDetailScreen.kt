@@ -161,6 +161,7 @@ import com.ojo.app.ui.components.PostMediaCard
 import com.ojo.app.ui.components.RepostBlock
 import com.ojo.app.ui.components.formatCount
 import com.ojo.app.ui.components.formatRelativeTime
+import com.ojo.app.ui.components.LocalOnTopicClick
 import com.ojo.app.ui.components.highlightWeiboText
 import com.ojo.app.ui.components.rememberDisplayCornerRadius
 import kotlinx.coroutines.delay
@@ -988,8 +989,9 @@ private fun DetailPostHeaderBody(
         }
         if (videoItem != null) WeiboFeedParser.stripTrailingVideoLinkSuffix(base) else base
     }
-    val annotatedBody = remember(displayBody, accentColor) {
-        highlightWeiboText(displayBody, accentColor)
+    val onTopicClick = LocalOnTopicClick.current
+    val annotatedBody = remember(displayBody, accentColor, onTopicClick) {
+        highlightWeiboText(displayBody, accentColor, onTopicClick)
     }
     val retweeted = remember(post.retweetedJson) {
         post.retweetedJson?.takeIf { it.isNotBlank() }?.let { raw ->
@@ -1423,8 +1425,9 @@ private fun DetailCommentRow(
     val itemBringIntoViewRequester = remember { BringIntoViewRequester() }
     val composerBringIntoViewRequester = remember { BringIntoViewRequester() }
 
-    val annotatedBody = remember(comment.textPlain, accentColor) {
-        highlightWeiboText(comment.textPlain, accentColor)
+    val onTopicClick = LocalOnTopicClick.current
+    val annotatedBody = remember(comment.textPlain, accentColor, onTopicClick) {
+        highlightWeiboText(comment.textPlain, accentColor, onTopicClick)
     }
     val metaText = remember(comment.createdAtDisplay, comment.source) {
         if (comment.source.isNotBlank()) "${comment.createdAtDisplay} · ${comment.source}" else comment.createdAtDisplay
@@ -1635,8 +1638,8 @@ private fun DetailCommentRow(
                         verticalArrangement = Arrangement.spacedBy(5.dp),
                     ) {
                         comment.previewReplies.take(2).forEach { reply ->
-                            val replyAnnotated = remember(reply.authorName, reply.textPlain, accentColor) {
-                                highlightWeiboText("${reply.authorName}: ${reply.textPlain}", accentColor)
+                            val replyAnnotated = remember(reply.authorName, reply.textPlain, accentColor, onTopicClick) {
+                                highlightWeiboText("${reply.authorName}: ${reply.textPlain}", accentColor, onTopicClick)
                             }
                             Text(
                                 text = replyAnnotated,
@@ -2110,8 +2113,9 @@ private fun InlineComposerCard(
 @Composable
 private fun DetailRepostRow(repost: WeiboRepostItem) {
     val accentColor = MaterialTheme.colorScheme.primary
-    val annotatedBody = remember(repost.textPlain, accentColor) {
-        highlightWeiboText(repost.textPlain, accentColor)
+    val onTopicClick = LocalOnTopicClick.current
+    val annotatedBody = remember(repost.textPlain, accentColor, onTopicClick) {
+        highlightWeiboText(repost.textPlain, accentColor, onTopicClick)
     }
     val metaText = remember(repost.createdAtDisplay, repost.source) {
         if (repost.source.isNotBlank()) "${repost.createdAtDisplay} · ${repost.source}" else repost.createdAtDisplay

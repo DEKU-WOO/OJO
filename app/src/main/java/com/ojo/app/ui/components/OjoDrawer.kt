@@ -68,6 +68,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import com.ojo.app.BuildConfig
+import com.ojo.app.data.discover.RelationType
 import com.ojo.app.data.session.UserProfile
 import kotlinx.coroutines.launch
 import java.util.Locale
@@ -304,6 +305,7 @@ fun OjoDrawerContent(
     userProfile: UserProfile,
     onMenuClick: (String) -> Unit,
     onOpenMyProfile: () -> Unit,
+    onOpenMyRelations: (RelationType) -> Unit = {},
     onOpenInteractions: (initialTabIndex: Int) -> Unit,
     onSettingsClick: () -> Unit,
     onSignOutClick: () -> Unit,
@@ -375,8 +377,16 @@ fun OjoDrawerContent(
                 Spacer(modifier = Modifier.height(12.dp))
 
                 Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                    ProfileStat(count = formatCompactStat(userProfile.followingCount), label = "关注")
-                    ProfileStat(count = formatCompactStat(userProfile.followersCount), label = "粉丝")
+                    ProfileStat(
+                        count = formatCompactStat(userProfile.followingCount),
+                        label = "关注",
+                        onClick = { onOpenMyRelations(RelationType.FOLLOWING) },
+                    )
+                    ProfileStat(
+                        count = formatCompactStat(userProfile.followersCount),
+                        label = "粉丝",
+                        onClick = { onOpenMyRelations(RelationType.FOLLOWERS) },
+                    )
                     if (userProfile.statusesCount > 0L) {
                         ProfileStat(count = formatCompactStat(userProfile.statusesCount), label = "微博")
                     }
@@ -512,8 +522,22 @@ private fun formatCompactStat(value: Long): String = when {
 }
 
 @Composable
-private fun ProfileStat(count: String, label: String) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
+private fun ProfileStat(
+    count: String,
+    label: String,
+    onClick: (() -> Unit)? = null,
+) {
+    Row(
+        modifier = if (onClick != null) {
+            Modifier
+                .clip(RoundedCornerShape(8.dp))
+                .clickable(onClick = onClick)
+                .padding(horizontal = 2.dp, vertical = 2.dp)
+        } else {
+            Modifier
+        },
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
         Text(
             text = count,
             style = MaterialTheme.typography.titleSmall,

@@ -46,8 +46,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -69,7 +71,9 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -109,6 +113,8 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
+val LocalOnTopicClick = compositionLocalOf<((String) -> Unit)?> { null }
+
 private val HighlightTokenRegex = Regex("(#[^#\\s]+#|@[\\u4e00-\\u9fa5A-Za-z0-9_-]+)")
 private val FeedJson = Json {
     ignoreUnknownKeys = true
@@ -144,6 +150,7 @@ fun FeedPostItem(
     onDownloadImageClick: ((media: PostMediaItem) -> Unit)? = null,
 ) {
     val accentColor = MaterialTheme.colorScheme.primary
+    val onTopicClick = LocalOnTopicClick.current
     val haptic = LocalHapticFeedback.current
     var isLongTextExpanded by remember(post.id) { mutableStateOf(false) }
 
@@ -166,8 +173,8 @@ fun FeedPostItem(
         }
         if (videoItem != null) WeiboFeedParser.stripTrailingVideoLinkSuffix(base) else base
     }
-    val annotatedBody = remember(displayBody, accentColor) {
-        highlightWeiboText(displayBody, accentColor)
+    val annotatedBody = remember(displayBody, accentColor, onTopicClick) {
+        highlightWeiboText(displayBody, accentColor, onTopicClick)
     }
     val retweeted = remember(post.retweetedJson) {
         post.retweetedJson?.takeIf { it.isNotBlank() }?.let { raw ->
@@ -587,8 +594,9 @@ internal fun RepostBlock(
         }
         if (repostVideo != null) WeiboFeedParser.stripTrailingVideoLinkSuffix(raw) else raw
     }
-    val annotatedBody = remember(effectiveBody, accentColor) {
-        highlightWeiboText(effectiveBody, accentColor)
+    val onTopicClick = LocalOnTopicClick.current
+    val annotatedBody = remember(effectiveBody, accentColor, onTopicClick) {
+        highlightWeiboText(effectiveBody, accentColor, onTopicClick)
     }
     val context = LocalContext.current
 
@@ -1350,14 +1358,35 @@ internal fun formatRelativeTime(createdAtMillis: Long, rawFallback: String): Str
     }
 }
 
-internal fun highlightWeiboText(text: String, accentColor: Color): AnnotatedString =
+internal fun highlightWeiboText(
+    text: String,
+    accentColor: Color,
+    onTopicClick: ((String) -> Unit)? = null,
+): AnnotatedString =
     buildAnnotatedString {
         append(text)
         HighlightTokenRegex.findAll(text).forEach { match ->
-            addStyle(
-                style = SpanStyle(color = accentColor, fontWeight = FontWeight.Medium),
-                start = match.range.first,
-                end = match.range.last + 1,
-            )
+            val token = match.value
+            val isTopic = token.startsWith("#") && token.endsWith("#") && token.length > 2
+            if (isTopic && onTopicClick != null) {
+                val topicName = token.trim('#')
+                addLink(
+                    clickable = LinkAnnotation.Clickable(
+                        tag = "topic",
+                        styles = TextLinkStyles(
+                            style = SpanStyle(color = accentColor, fontWeight = FontWeight.Medium),
+                        ),
+                        linkInteractionListener = { onTopicClick(topicName) },
+                    ),
+                    start = match.range.first,
+                    end = match.range.last + 1,
+                )
+            } else {
+                addStyle(
+                    style = SpanStyle(color = accentColor, fontWeight = FontWeight.Medium),
+                    start = match.range.first,
+                    end = match.range.last + 1,
+                )
+            }
         }
     }

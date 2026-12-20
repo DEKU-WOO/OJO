@@ -10,6 +10,7 @@ import com.ojo.app.data.cache.MediaDiskCacheLimit
 import com.ojo.app.data.cache.OjoCacheManager
 import com.ojo.app.data.db.OjoDatabase
 import com.ojo.app.data.detail.PostDetailRepository
+import com.ojo.app.data.discover.DiscoverRepository
 import com.ojo.app.data.feed.FeedRepository
 import com.ojo.app.data.feed.LongTextPreloader
 import com.ojo.app.data.media.MediaQualityConfig
@@ -80,6 +81,9 @@ class OjoApplication : Application(), SingletonImageLoader.Factory {
     lateinit var userProfileRepository: UserProfileRepository
         private set
 
+    lateinit var discoverRepository: DiscoverRepository
+        private set
+
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     override fun onCreate() {
@@ -123,6 +127,11 @@ class OjoApplication : Application(), SingletonImageLoader.Factory {
         userProfileRepository = UserProfileRepository(
             httpClient = weiboHttpClient,
             feedRepository = feedRepository,
+        )
+        discoverRepository = DiscoverRepository(
+            httpClient = weiboHttpClient,
+            feedRepository = feedRepository,
+            blockRuleDao = database.blockRuleDao(),
         )
 
         val latestMediaQualityConfig = AtomicReference(MediaQualityConfig())

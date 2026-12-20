@@ -127,6 +127,8 @@ import com.ojo.app.data.db.model.PostMediaItem
 import com.ojo.app.data.db.model.RetweetedPostPayload
 import com.ojo.app.data.detail.DetailTab
 import com.ojo.app.data.detail.PostDetailRepository
+import com.ojo.app.data.discover.DiscoverRepository
+import com.ojo.app.data.discover.RelationType
 import com.ojo.app.data.feed.FeedRepository
 import com.ojo.app.data.media.FeedImageQualityPolicy
 import com.ojo.app.data.media.LocalPreferBmiddleFeedImages
@@ -151,6 +153,7 @@ import com.ojo.app.diagnostics.OjoAppLogger
 import com.ojo.app.ui.components.AppUpdateDialog
 import com.ojo.app.ui.components.FeedGapItem
 import com.ojo.app.ui.components.FeedPostItem
+import com.ojo.app.ui.components.LocalOnTopicClick
 import com.ojo.app.ui.components.LongImageShareSheet
 import com.ojo.app.ui.components.OjoDangoWaveLoadingIndicator
 import com.ojo.app.ui.components.OjoDrawerContent
@@ -160,6 +163,7 @@ import com.ojo.app.ui.components.OjoStatusBarScrim
 import com.ojo.app.ui.components.rememberOjoParallaxDrawerState
 import com.ojo.app.ui.detail.PostDetailScreen
 import com.ojo.app.ui.detail.PostDetailViewModel
+import com.ojo.app.ui.discover.DiscoverScreen
 import com.ojo.app.ui.interactions.MyInteractionsScreen
 import com.ojo.app.ui.media.FullscreenImageViewer
 import com.ojo.app.ui.media.FullscreenVideoPlayer
@@ -172,8 +176,11 @@ import com.ojo.app.ui.media.LocalOjoNetworkType
 import com.ojo.app.ui.media.LocalOnDownloadVideo
 import com.ojo.app.ui.media.LocalOnOpenFullscreenVideo
 import com.ojo.app.ui.media.VideoPlayerRequest
+import com.ojo.app.ui.profile.RelationListScreen
 import com.ojo.app.ui.profile.UserProfileScreen
 import com.ojo.app.ui.profile.UserProfileViewModel
+import com.ojo.app.ui.search.SearchMode
+import com.ojo.app.ui.search.SearchScreen
 import com.ojo.app.ui.settings.OjoSettingsScreen
 import kotlinx.serialization.json.Json
 import okhttp3.OkHttpClient
@@ -223,6 +230,16 @@ private sealed interface HomeSubRoute {
     data class Profile(
         val uid: String,
     ) : HomeSubRoute
+
+    data class Search(
+        val mode: SearchMode,
+    ) : HomeSubRoute
+
+    data class Relations(
+        val uid: String,
+        val screenName: String,
+        val initialType: RelationType,
+    ) : HomeSubRoute
 }
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalSharedTransitionApi::class)
@@ -232,6 +249,7 @@ fun OjoHomeScreen(
     feedRepository: FeedRepository,
     postDetailRepository: PostDetailRepository,
     userProfileRepository: UserProfileRepository,
+    discoverRepository: DiscoverRepository,
     okHttpClient: OkHttpClient,
     postChangeBus: PostChangeBus,
     feedPreferences: FeedPreferencesRepository,
@@ -1002,6 +1020,15 @@ fun OjoHomeScreen(
         networkType = currentNetworkType,
     )
 
+    val openTopic: (String) -> Unit = remember {
+        { rawTopic: String ->
+            val clean = rawTopic.trim().trim('#')
+            if (clean.isNotBlank()) {
+                navStack = navStack + HomeSubRoute.Search(SearchMode.Topic(clean))
+            }
+        }
+    }
+
     CompositionLocalProvider(
         LocalPreferBmiddleFeedImages provides preferBmiddleFeedImages,
         LocalMediaQualityConfig provides mediaQualityConfig,
@@ -1011,6 +1038,7 @@ fun OjoHomeScreen(
         LocalFullscreenVideoActive provides (activeVideoPlayer != null),
         LocalOnOpenFullscreenVideo provides openFullscreenVideo,
         LocalOnDownloadVideo provides downloadVideo,
+        LocalOnTopicClick provides openTopic,
     ) {
     Box(
         modifier = Modifier
@@ -1061,6 +1089,17 @@ fun OjoHomeScreen(
                         val myUid = session.userProfile.uid
                         if (myUid.isNotBlank()) {
                             navStack = navStack + HomeSubRoute.Profile(myUid)
+                        }
+                    },
+                    onOpenMyRelations = { relType ->
+                        scope.launch { drawerState.close() }
+                        val myUid = session.userProfile.uid
+                        if (myUid.isNotBlank()) {
+                            navStack = navStack + HomeSubRoute.Relations(
+                                uid = myUid,
+                                screenName = session.userProfile.screenName,
+                                initialType = relType,
+                            )
                         }
                     },
                     onOpenInteractions = { tabIndex ->
@@ -1321,11 +1360,15 @@ fun OjoHomeScreen(
                             }
 
                             HomeNavTab.DISCOVER -> {
-                                PlaceholderTabContent(
-                                    title = "热搜发现与原生搜索",
-                                    subtitle = "搜索入口统一收口于此；Phase 3 接入总榜/分榜纯文字高密度排行与搜索过滤。",
+                                DiscoverScreen(
+                                    repository = discoverRepository,
                                     topPadding = feedTopPadding,
                                     bottomPadding = feedBottomPadding,
+                                    onOpenSearch = {
+                                        navStack = navStack + HomeSubRoute.Search(SearchMode.FreeSearch)
+                                    },
+                                    onOpenTopic = openTopic,
+                                    onMessage = showHint,
                                 )
                             }
 
@@ -1573,8 +1616,62 @@ fun OjoHomeScreen(
                                 onGenerateLongImage = { targetPost ->
                                     shareLongImagePost = targetPost
                                 },
+                                onSearchUserPostsClick = { targetUid, targetName ->
+                                    navStack = navStack + HomeSubRoute.Search(
+                                        SearchMode.UserPosts(uid = targetUid, screenName = targetName),
+                                    )
+                                },
+                                onOpenRelations = { targetUid, targetName, relType ->
+                                    navStack = navStack + HomeSubRoute.Relations(
+                                        uid = targetUid,
+                                        screenName = targetName,
+                                        initialType = relType,
+                                    )
+                                },
                                 onOpenImageViewer = openImageViewer,
                                 onDownloadImage = saveSingleImage,
+                            )
+                        }
+
+                        is HomeSubRoute.Search -> {
+                            SearchScreen(
+                                mode = activeRoute.mode,
+                                repository = discoverRepository,
+                                feedPreferences = feedPreferences,
+                                onBack = { navStack = navStack.dropLast(1) },
+                                onOpenPost = { postId, initialTab ->
+                                    navStack = navStack + HomeSubRoute.Detail(
+                                        postId = postId,
+                                        initialTab = initialTab,
+                                        sharedBoundsKey = null,
+                                    )
+                                },
+                                onOpenUserProfile = { targetUid ->
+                                    if (targetUid.isNotBlank()) {
+                                        navStack = navStack + HomeSubRoute.Profile(targetUid)
+                                    }
+                                },
+                                onGenerateLongImage = { targetPost ->
+                                    shareLongImagePost = targetPost
+                                },
+                                onOpenImageViewer = openImageViewer,
+                                onDownloadImage = saveSingleImage,
+                            )
+                        }
+
+                        is HomeSubRoute.Relations -> {
+                            RelationListScreen(
+                                uid = activeRoute.uid,
+                                screenName = activeRoute.screenName,
+                                initialType = activeRoute.initialType,
+                                isSelf = activeRoute.uid == session.userProfile.uid,
+                                repository = discoverRepository,
+                                onBack = { navStack = navStack.dropLast(1) },
+                                onOpenUserProfile = { targetUid ->
+                                    if (targetUid.isNotBlank() && targetUid != activeRoute.uid) {
+                                        navStack = navStack + HomeSubRoute.Profile(targetUid)
+                                    }
+                                },
                             )
                         }
                     }

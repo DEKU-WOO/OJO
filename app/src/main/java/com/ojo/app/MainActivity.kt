@@ -53,6 +53,7 @@ class MainActivity : ComponentActivity() {
         val feedRepository = app.feedRepository
         val postDetailRepository = app.postDetailRepository
         val userProfileRepository = app.userProfileRepository
+        val discoverRepository = app.discoverRepository
         val postChangeBus = app.postChangeBus
 
         setContent {
@@ -109,6 +110,7 @@ class MainActivity : ComponentActivity() {
                                 feedRepository = feedRepository,
                                 postDetailRepository = postDetailRepository,
                                 userProfileRepository = userProfileRepository,
+                                discoverRepository = discoverRepository,
                                 okHttpClient = weiboHttpClient.okHttpClient,
                                 postChangeBus = postChangeBus,
                                 feedPreferences = feedPreferences,
