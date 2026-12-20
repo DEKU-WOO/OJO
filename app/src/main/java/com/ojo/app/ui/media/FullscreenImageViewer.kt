@@ -170,8 +170,9 @@ fun FullscreenImageViewer(
     val dismissThresholdPx = remember(density) { with(density) { 140.dp.toPx() } }
     val dragSlopPx = remember(density) { with(density) { 12.dp.toPx() } }
 
-    // Track zoom/scroll state of the currently visible page so downward drag never conflicts
+    // Track zoom/scroll state of the currently visible page so downward drag & live photo never conflict
     var currentPageCanDismissDown by remember { mutableStateOf(true) }
+    var currentPageIsZoomed by remember { mutableStateOf(false) }
 
     val showToast: (String) -> Unit = remember {
         { msg ->
@@ -187,10 +188,29 @@ fun FullscreenImageViewer(
         }
     }
 
-    // Stop live photo playback immediately when swiping to another page
-    LaunchedEffect(pagerState.currentPage) {
-        if (activeLivePlayPage != null && activeLivePlayPage != pagerState.currentPage) {
+    // Stop live photo playback immediately when swiping away, zooming in, or dragging down to dismiss
+    LaunchedEffect(pagerState.currentPage, currentPageIsZoomed, isDraggingDown) {
+        if (activeLivePlayPage != null &&
+            (activeLivePlayPage != pagerState.currentPage || currentPageIsZoomed || isDraggingDown)
+        ) {
             activeLivePlayPage = null
+        }
+    }
+
+    // Auto-play the settled live photo once after 120ms (never pre-plays offscreen pages)
+    LaunchedEffect(pagerState.settledPage, images) {
+        val settled = pagerState.settledPage
+        val media = images.getOrNull(settled) ?: return@LaunchedEffect
+        if (media.type == MediaType.LIVE_PHOTO &&
+            media.livePhotoVideoUrl.isNotBlank() &&
+            !currentPageIsZoomed &&
+            !isDraggingDown
+        ) {
+            delay(120L)
+            if (pagerState.settledPage == settled && !currentPageIsZoomed && !isDraggingDown) {
+                activeLivePlayPage = settled
+                livePlayTriggerSeq++
+            }
         }
     }
 
@@ -399,6 +419,11 @@ fun FullscreenImageViewer(
                 onCanDismissDownChange = { canDismiss ->
                     if (isCurrentPage) {
                         currentPageCanDismissDown = canDismiss
+                    }
+                },
+                onZoomedChange = { zoomed ->
+                    if (isCurrentPage) {
+                        currentPageIsZoomed = zoomed
                     }
                 },
                 onSingleTap = { chromeVisible = !chromeVisible },
@@ -725,6 +750,7 @@ private fun ViewerImagePage(
     isLivePlaying: Boolean,
     livePlayTriggerSeq: Int,
     onCanDismissDownChange: (Boolean) -> Unit,
+    onZoomedChange: (Boolean) -> Unit,
     onSingleTap: () -> Unit,
     onLongPress: () -> Unit,
     onLivePlaybackEnded: () -> Unit,
@@ -764,15 +790,21 @@ private fun ViewerImagePage(
 
     // Report whether downward drag may dismiss (never when zoomed or ultra-long image scrolled down)
     val zoomFraction = zoomableState.zoomFraction ?: 0f
+    val isZoomed = zoomFraction > 0.02f
     val transform = zoomableState.contentTransformation
     val canDismissDown = if (isUltraLong) {
-        zoomFraction <= 0.02f && (!transform.isSpecified || transform.offset.y >= -4f)
+        !isZoomed && (!transform.isSpecified || transform.offset.y >= -4f)
     } else {
-        zoomFraction <= 0.02f
+        !isZoomed
     }
     LaunchedEffect(isCurrentPage, canDismissDown) {
         if (isCurrentPage) {
             onCanDismissDownChange(canDismissDown)
+        }
+    }
+    LaunchedEffect(isCurrentPage, isZoomed) {
+        if (isCurrentPage) {
+            onZoomedChange(isZoomed)
         }
     }
 
