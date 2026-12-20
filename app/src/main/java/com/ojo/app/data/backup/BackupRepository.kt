@@ -353,9 +353,7 @@ class BackupRepository(
             // Reserved for Phase 4 custom AI nodes
             aiNodes = emptyList(),
         )
-    }.flowOn(Dispatchers.IO)
-
-    suspend fun loadWebDavConfig(): WebDavConfig = settingsState.first().webDavConfig
+    }
 
     private suspend fun applyPayload(
         payload: OjoBackupPayload,
@@ -458,9 +456,7 @@ class BackupRepository(
             appliedSearchHistory = cleanHistory.size,
             aiNodeCount = payload.aiNodes.size,
         )
-    }.flowOn(Dispatchers.IO)
-
-    suspend fun loadWebDavConfig(): WebDavConfig = settingsState.first().webDavConfig
+    }
 
     companion object {
         private const val TAG = "Backup"
