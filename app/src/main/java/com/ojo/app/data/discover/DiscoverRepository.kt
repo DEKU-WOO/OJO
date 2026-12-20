@@ -524,13 +524,18 @@ class DiscoverRepository(
                                 .build()
                                 .toString()
                             val infoRoot = httpClient.getDesktopJson(url, referer = referer)
-                            val userObj = ((infoRoot as? JsonObject)?.get("data") as? JsonObject)
-                                ?.get("user") as? JsonObject
-                            (userObj?.get("special_follow") as? JsonPrimitive)?.let { p ->
+                            val dataNode = (infoRoot as? JsonObject)?.get("data") as? JsonObject
+                            val userObj = dataNode?.get("user") as? JsonObject
+                            val flagEl = userObj?.get("special_follow")
+                                ?: dataNode?.get("special_follow")
+                                ?: (infoRoot as? JsonObject)?.get("special_follow")
+                            (flagEl as? JsonPrimitive)?.let { p ->
                                 p.booleanOrNull == true ||
                                     p.content.trim() == "1" ||
                                     p.content.trim().equals("true", ignoreCase = true)
                             } ?: false
+                        }.onFailure { err ->
+                            OjoAppLogger.w("Relation", "读取 special_follow 失败 uid=$safeUid: ${err.message}")
                         }.getOrDefault(false)
                     }
 
@@ -700,27 +705,67 @@ class DiscoverRepository(
     }
 
     private suspend fun syncSpecialFollow(uid: String, enable: Boolean) {
-        val action = if (enable) "1" else "0"
-        runCatching {
+        val flag = if (enable) "1" else "0"
+        val desktopAttempt = runCatching {
             val root = httpClient.postDesktopForm(
                 pathOrUrl = "https://weibo.com/ajax/friendships/specialFollow",
                 params = mapOf(
-                    "friend_uid" to uid,
                     "uid" to uid,
-                    "action" to action,
+                    "friend_uid" to uid,
+                    "is_special" to flag,
+                    "type" to flag,
                 ),
                 referer = "https://weibo.com/u/$uid",
                 requireXsrf = true,
                 allowCaptchaRetry = true,
             )
-            if (root.okField() != 1) {
+            val ok = root.okField()
+            val msg = root.msgField()
+            if (ok == 1) {
+                OjoAppLogger.i(
+                    "Relation",
+                    "specialFollow 桌面端成功 uid=$uid enable=$enable ok=$ok raw=${root.truncatedHead(200)}",
+                )
+                true
+            } else {
                 OjoAppLogger.w(
                     "Relation",
-                    "specialFollow 同步返回非 ok=1 uid=$uid enable=$enable msg=${root.msgField()} raw=${root.truncatedHead()}",
+                    "specialFollow 桌面端未成功 uid=$uid enable=$enable ok=$ok msg=$msg raw=${root.truncatedHead(260)}",
+                )
+                false
+            }
+        }.onFailure { err ->
+            OjoAppLogger.w("Relation", "specialFollow 桌面端异常 uid=$uid enable=$enable: ${err.message}")
+        }
+        if (desktopAttempt.getOrDefault(false)) return
+
+        runCatching {
+            val mobileRoot = httpClient.postMobileForm(
+                pathOrUrl = "https://m.weibo.cn/api/friendships/specialFollow",
+                params = mapOf(
+                    "uid" to uid,
+                    "is_special" to flag,
+                    "type" to flag,
+                ),
+                referer = "https://m.weibo.cn/u/$uid",
+                requireWriteToken = true,
+                allowCaptchaRetry = true,
+            )
+            val ok = mobileRoot.okField()
+            val msg = mobileRoot.msgField()
+            if (ok == 1) {
+                OjoAppLogger.i(
+                    "Relation",
+                    "specialFollow 移动端成功 uid=$uid enable=$enable ok=$ok raw=${mobileRoot.truncatedHead(200)}",
+                )
+            } else {
+                OjoAppLogger.w(
+                    "Relation",
+                    "specialFollow 移动端未成功 uid=$uid enable=$enable ok=$ok msg=$msg raw=${mobileRoot.truncatedHead(260)}",
                 )
             }
         }.onFailure { err ->
-            OjoAppLogger.w("Relation", "specialFollow 同步异常 uid=$uid enable=$enable: ${err.message}")
+            OjoAppLogger.w("Relation", "specialFollow 移动端异常 uid=$uid enable=$enable: ${err.message}")
         }
     }
 

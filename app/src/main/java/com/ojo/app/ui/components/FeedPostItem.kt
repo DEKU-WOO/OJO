@@ -749,21 +749,26 @@ internal fun RepostBlock(
                 )
             }
 
-            // Retweeted external webpage / article summary card
+            // Retweeted external webpage / article / topic summary card
             val linkCard = repost.linkCard
             if (linkCard != null && repostVideo == null) {
                 Spacer(modifier = Modifier.height(10.dp))
+                val cardTopicName = remember(linkCard) { extractTopicNameFromCard(linkCard) }
                 ExternalLinkSummaryCard(
                     card = linkCard,
                     onClick = {
-                        val opened = runCatching {
-                            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(linkCard.url)).apply {
-                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        if (!cardTopicName.isNullOrBlank() && onTopicClick != null) {
+                            onTopicClick(cardTopicName)
+                        } else if (linkCard.url.isNotBlank()) {
+                            val opened = runCatching {
+                                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(linkCard.url)).apply {
+                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                }
+                                context.startActivity(intent)
+                            }.isSuccess
+                            if (!opened) {
+                                onActionClick("无法打开链接：${linkCard.url}")
                             }
-                            context.startActivity(intent)
-                        }.isSuccess
-                        if (!opened) {
-                            onActionClick("无法打开链接：${linkCard.url}")
                         }
                     },
                 )
@@ -1360,6 +1365,33 @@ internal fun formatRelativeTime(createdAtMillis: Long, rawFallback: String): Str
         diffSec < 86_400L -> "${diffSec / 3_600L}小时前"
         else -> ShortDateTimeFormatter.format(Instant.ofEpochMilli(createdAtMillis))
     }
+}
+
+private fun extractTopicNameFromCard(card: ExternalLinkCard): String? {
+    val cleanTitle = card.title.trim().trim('#')
+    if (card.typeLabel == "微博话题" && cleanTitle.isNotBlank()) {
+        return cleanTitle
+    }
+    if (card.title.trim().startsWith("#") && card.title.trim().endsWith("#") && cleanTitle.isNotBlank()) {
+        return cleanTitle
+    }
+    val url = card.url
+    if (url.contains("s.weibo.com/weibo", ignoreCase = true) ||
+        url.contains("m.weibo.cn/search", ignoreCase = true) ||
+        url.contains("100103type", ignoreCase = true)
+    ) {
+        val parsedQ = runCatching {
+            val uri = Uri.parse(url)
+            uri.getQueryParameter("q")?.takeIf { it.isNotBlank() }
+                ?: uri.getQueryParameter("containerid")?.let { cid ->
+                    Regex("(?:^|&)q=([^&]+)").find(cid)?.groupValues?.getOrNull(1)
+                        ?.let { Uri.decode(it) }
+                }
+        }.getOrNull()?.trim()?.trim('#')
+        if (!parsedQ.isNullOrBlank()) return parsedQ
+        if (cleanTitle.isNotBlank()) return cleanTitle
+    }
+    return null
 }
 
 private data class TopicSpan(

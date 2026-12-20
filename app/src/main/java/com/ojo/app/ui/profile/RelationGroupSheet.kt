@@ -24,6 +24,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -229,21 +230,6 @@ fun RelationGroupSheet(
                     }
                 }
 
-                customGroups.isEmpty() && specialGroup == null -> {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 28.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = "暂无自定义分组，点击右上角「+ 新增分组」创建",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
-
                 else -> {
                     LazyColumn(
                         modifier = Modifier
@@ -252,43 +238,63 @@ fun RelationGroupSheet(
                             .heightIn(max = 360.dp),
                         verticalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
-                        val spItem = specialGroup
-                        if (spItem != null) {
-                            item(key = "sp_${spItem.idstr}") {
+                        // Always render standalone "特别关注" switch at top (independent from custom groups & system filters)
+                        item(key = "fixed_special_follow") {
+                            GroupCheckboxRow(
+                                title = specialGroup?.name?.ifBlank { "特别关注" } ?: "特别关注",
+                                trailingHint = "独立开关",
+                                checked = draftSpecialFollowed,
+                                enabled = !isSaving,
+                                highlight = true,
+                                onToggle = { next ->
+                                    errorMessage = null
+                                    draftSpecialFollowed = next
+                                },
+                            )
+                            HorizontalDivider(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                thickness = 0.5.dp,
+                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
+                            )
+                        }
+
+                        if (customGroups.isEmpty()) {
+                            item(key = "empty_custom_groups_hint") {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 20.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = "暂无自定义分组，点击右上角「+ 新增分组」创建",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                        } else {
+                            items(
+                                items = customGroups,
+                                key = { "cg_${it.idstr}" },
+                            ) { group ->
+                                val checked = group.idstr in selectedListIds
                                 GroupCheckboxRow(
-                                    title = spItem.name,
-                                    trailingHint = "置顶提醒",
-                                    checked = draftSpecialFollowed,
+                                    title = group.name,
+                                    trailingHint = if (group.memberCount > 0) "${group.memberCount}人" else "",
+                                    checked = checked,
                                     enabled = !isSaving,
-                                    highlight = true,
+                                    highlight = false,
                                     onToggle = { next ->
                                         errorMessage = null
-                                        draftSpecialFollowed = next
+                                        selectedListIds = if (next) {
+                                            selectedListIds + group.idstr
+                                        } else {
+                                            selectedListIds - group.idstr
+                                        }
                                     },
                                 )
                             }
-                        }
-
-                        items(
-                            items = customGroups,
-                            key = { "cg_${it.idstr}" },
-                        ) { group ->
-                            val checked = group.idstr in selectedListIds
-                            GroupCheckboxRow(
-                                title = group.name,
-                                trailingHint = if (group.memberCount > 0) "${group.memberCount}人" else "",
-                                checked = checked,
-                                enabled = !isSaving,
-                                highlight = false,
-                                onToggle = { next ->
-                                    errorMessage = null
-                                    selectedListIds = if (next) {
-                                        selectedListIds + group.idstr
-                                    } else {
-                                        selectedListIds - group.idstr
-                                    }
-                                },
-                            )
                         }
                     }
                 }
@@ -349,7 +355,7 @@ fun RelationGroupSheet(
                         errorMessage = null
                         val nextSelected = selectedListIds
                         val origin = originListIds
-                        val specialChanged = if (specialGroup != null && draftSpecialFollowed != initialSpecialFollowed) {
+                        val specialChanged = if (draftSpecialFollowed != initialSpecialFollowed) {
                             draftSpecialFollowed
                         } else {
                             null

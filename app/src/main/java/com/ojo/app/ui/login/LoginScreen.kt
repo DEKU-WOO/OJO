@@ -9,16 +9,21 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Key
@@ -249,114 +254,137 @@ fun LoginScreen(
             }
         },
     ) { innerPadding ->
-        Box(
+        BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding),
+                .padding(innerPadding)
+                .background(MaterialTheme.colorScheme.background),
+            contentAlignment = Alignment.Center,
         ) {
-            AndroidView(
-                modifier = Modifier.fillMaxSize(),
-                factory = { ctx ->
-                    WebView(ctx).apply {
-                        val cm = CookieManager.getInstance()
-                        cm.setAcceptCookie(true)
-                        cm.setAcceptThirdPartyCookies(this, true)
+            val isWideScreen = maxWidth >= 600.dp
 
-                        settings.javaScriptEnabled = true
-                        settings.domStorageEnabled = true
-                        settings.databaseEnabled = true
-                        settings.javaScriptCanOpenWindowsAutomatically = true
-                        settings.setSupportMultipleWindows(true)
-                        settings.useWideViewPort = true
-                        settings.loadWithOverviewMode = true
-                        settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-                        settings.userAgentString = WeiboHttpClient.MOBILE_USER_AGENT
+            Surface(
+                shape = RoundedCornerShape(if (isWideScreen) 20.dp else 0.dp),
+                color = MaterialTheme.colorScheme.surface,
+                border = if (isWideScreen) {
+                    BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+                } else {
+                    null
+                },
+                shadowElevation = if (isWideScreen) 2.dp else 0.dp,
+                modifier = if (isWideScreen) {
+                    Modifier
+                        .padding(vertical = 16.dp)
+                        .widthIn(max = 440.dp)
+                        .fillMaxHeight()
+                } else {
+                    Modifier.fillMaxSize()
+                },
+            ) {
+                AndroidView(
+                    modifier = Modifier.fillMaxSize(),
+                    factory = { ctx ->
+                        WebView(ctx).apply {
+                            val cm = CookieManager.getInstance()
+                            cm.setAcceptCookie(true)
+                            cm.setAcceptThirdPartyCookies(this, true)
 
-                        webChromeClient = object : WebChromeClient() {
-                            override fun onProgressChanged(view: WebView?, newProgress: Int) {
-                                loadProgress = newProgress
-                            }
+                            settings.javaScriptEnabled = true
+                            settings.domStorageEnabled = true
+                            settings.databaseEnabled = true
+                            settings.javaScriptCanOpenWindowsAutomatically = true
+                            settings.setSupportMultipleWindows(true)
+                            settings.useWideViewPort = true
+                            settings.loadWithOverviewMode = true
+                            settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                            settings.userAgentString = WeiboHttpClient.MOBILE_USER_AGENT
 
-                            override fun onCreateWindow(
-                                view: WebView?,
-                                isDialog: Boolean,
-                                isUserGesture: Boolean,
-                                resultMsg: Message?,
-                            ): Boolean {
-                                val hostView = view ?: return false
-                                val directHref = hostView.hitTestResult.extra
-                                if (!directHref.isNullOrBlank() &&
-                                    (directHref.startsWith("http://") || directHref.startsWith("https://"))
-                                ) {
-                                    hostView.loadUrl(directHref)
-                                    return false
+                            webChromeClient = object : WebChromeClient() {
+                                override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                                    loadProgress = newProgress
                                 }
-                                val transport = resultMsg?.obj as? WebView.WebViewTransport ?: return false
-                                val tempWebView = WebView(hostView.context).apply {
-                                    settings.javaScriptEnabled = true
-                                    webViewClient = object : WebViewClient() {
-                                        override fun shouldOverrideUrlLoading(
-                                            popupView: WebView?,
-                                            request: WebResourceRequest?,
-                                        ): Boolean {
-                                            val popupUrl = request?.url?.toString().orEmpty()
-                                            if (popupUrl.startsWith("http://") || popupUrl.startsWith("https://")) {
-                                                hostView.loadUrl(popupUrl)
+
+                                override fun onCreateWindow(
+                                    view: WebView?,
+                                    isDialog: Boolean,
+                                    isUserGesture: Boolean,
+                                    resultMsg: Message?,
+                                ): Boolean {
+                                    val hostView = view ?: return false
+                                    val directHref = hostView.hitTestResult.extra
+                                    if (!directHref.isNullOrBlank() &&
+                                        (directHref.startsWith("http://") || directHref.startsWith("https://"))
+                                    ) {
+                                        hostView.loadUrl(directHref)
+                                        return false
+                                    }
+                                    val transport = resultMsg?.obj as? WebView.WebViewTransport ?: return false
+                                    val tempWebView = WebView(hostView.context).apply {
+                                        settings.javaScriptEnabled = true
+                                        webViewClient = object : WebViewClient() {
+                                            override fun shouldOverrideUrlLoading(
+                                                popupView: WebView?,
+                                                request: WebResourceRequest?,
+                                            ): Boolean {
+                                                val popupUrl = request?.url?.toString().orEmpty()
+                                                if (popupUrl.startsWith("http://") || popupUrl.startsWith("https://")) {
+                                                    hostView.loadUrl(popupUrl)
+                                                }
+                                                popupView?.destroy()
+                                                return true
                                             }
-                                            popupView?.destroy()
-                                            return true
                                         }
                                     }
+                                    transport.webView = tempWebView
+                                    resultMsg.sendToTarget()
+                                    return true
                                 }
-                                transport.webView = tempWebView
-                                resultMsg.sendToTarget()
-                                return true
-                            }
-                        }
-
-                        webViewClient = object : WebViewClient() {
-                            override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
-                                super.onPageStarted(view, url, favicon)
-                                tryHarvestDualDomainCookies(url)
                             }
 
-                            override fun shouldOverrideUrlLoading(
-                                view: WebView?,
-                                request: WebResourceRequest?,
-                            ): Boolean {
-                                val targetUrl = request?.url?.toString().orEmpty()
-                                val scheme = request?.url?.scheme?.lowercase().orEmpty()
-                                // Only block external app-launch schemes; allow all http/https including subframes & redirects
-                                if (scheme == "http" || scheme == "https") {
-                                    if (request?.isForMainFrame != false) {
-                                        tryHarvestDualDomainCookies(targetUrl)
+                            webViewClient = object : WebViewClient() {
+                                override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                                    super.onPageStarted(view, url, favicon)
+                                    tryHarvestDualDomainCookies(url)
+                                }
+
+                                override fun shouldOverrideUrlLoading(
+                                    view: WebView?,
+                                    request: WebResourceRequest?,
+                                ): Boolean {
+                                    val targetUrl = request?.url?.toString().orEmpty()
+                                    val scheme = request?.url?.scheme?.lowercase().orEmpty()
+                                    // Only block external app-launch schemes; allow all http/https including subframes & redirects
+                                    if (scheme == "http" || scheme == "https") {
+                                        if (request?.isForMainFrame != false) {
+                                            tryHarvestDualDomainCookies(targetUrl)
+                                        }
+                                        return false
+                                    }
+                                    if (
+                                        scheme == "sinaweibo" ||
+                                        scheme == "intent" ||
+                                        scheme == "market" ||
+                                        scheme.isNotBlank()
+                                    ) {
+                                        OjoAppLogger.d("Login", "已拦截外部协议跳转: $scheme://")
+                                        return true
                                     }
                                     return false
                                 }
-                                if (
-                                    scheme == "sinaweibo" ||
-                                    scheme == "intent" ||
-                                    scheme == "market" ||
-                                    scheme.isNotBlank()
-                                ) {
-                                    OjoAppLogger.d("Login", "已拦截外部协议跳转: $scheme://")
-                                    return true
+
+                                override fun onPageFinished(view: WebView?, url: String?) {
+                                    super.onPageFinished(view, url)
+                                    loadProgress = 100
+                                    tryHarvestDualDomainCookies(url)
                                 }
-                                return false
                             }
 
-                            override fun onPageFinished(view: WebView?, url: String?) {
-                                super.onPageFinished(view, url)
-                                loadProgress = 100
-                                tryHarvestDualDomainCookies(url)
-                            }
+                            webViewRef = this
+                            loadUrl(WEIBO_MOBILE_LOGIN_URL)
                         }
-
-                        webViewRef = this
-                        loadUrl(WEIBO_MOBILE_LOGIN_URL)
-                    }
-                },
-            )
+                    },
+                )
+            }
 
             if (isValidating) {
                 Surface(

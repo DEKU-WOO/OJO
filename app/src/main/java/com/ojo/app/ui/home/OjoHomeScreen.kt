@@ -242,6 +242,22 @@ private sealed interface HomeSubRoute {
     ) : HomeSubRoute
 }
 
+private data class NavStackEntry(
+    val id: Long,
+    val route: HomeSubRoute,
+)
+
+private fun HomeSubRoute.logLabel(): String = when (this) {
+    is HomeSubRoute.Detail -> "detail(${postId})"
+    is HomeSubRoute.Profile -> "profile(${uid})"
+    is HomeSubRoute.Search -> when (val m = mode) {
+        SearchMode.FreeSearch -> "search(free)"
+        is SearchMode.Topic -> "topic(#${m.cleanTopic}#)"
+        is SearchMode.UserPosts -> "searchUser(${m.uid})"
+    }
+    is HomeSubRoute.Relations -> "relations(${uid},${initialType.name})"
+}
+
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalSharedTransitionApi::class)
 @Composable
 fun OjoHomeScreen(
@@ -281,7 +297,58 @@ fun OjoHomeScreen(
 
     var showSettings by rememberSaveable { mutableStateOf(false) }
     var activeInteractionsTab by rememberSaveable { mutableStateOf<Int?>(null) }
-    var navStack by remember { mutableStateOf<List<HomeSubRoute>>(emptyList()) }
+    var navStack by remember { mutableStateOf<List<NavStackEntry>>(emptyList()) }
+    val latestNavStack by rememberUpdatedState(navStack)
+    var nextRouteId by remember { mutableLongStateOf(1L) }
+    var lastTopicPushAtMs by remember { mutableLongStateOf(0L) }
+
+    val pushRoute: (HomeSubRoute, String) -> Unit = remember {
+        { route, reason ->
+            val now = SystemClock.elapsedRealtime()
+            val current = latestNavStack
+            if (route is HomeSubRoute.Detail && now - lastTopicPushAtMs < 320L) {
+                OjoAppLogger.i(
+                    "Route",
+                    "ignore detail push within topic-tap guard reason=$reason target=${route.logLabel()} depth=${current.size}",
+                )
+            } else {
+                val topRoute = current.lastOrNull()?.route
+                val isDuplicateTopic = route is HomeSubRoute.Search &&
+                    route.mode is SearchMode.Topic &&
+                    topRoute is HomeSubRoute.Search &&
+                    topRoute.mode is SearchMode.Topic &&
+                    topRoute.mode.cleanTopic == route.mode.cleanTopic
+                if (!isDuplicateTopic) {
+                    if (route is HomeSubRoute.Search && route.mode is SearchMode.Topic) {
+                        lastTopicPushAtMs = now
+                    }
+                    val entry = NavStackEntry(id = nextRouteId++, route = route)
+                    val updated = current + entry
+                    navStack = updated
+                    OjoAppLogger.i(
+                        "Route",
+                        "push ${route.logLabel()} id=${entry.id} reason=$reason depth=${updated.size}",
+                    )
+                }
+            }
+        }
+    }
+
+    val popRoute: (String) -> Unit = remember {
+        { reason ->
+            val current = latestNavStack
+            if (current.isNotEmpty()) {
+                val removed = current.last()
+                val updated = current.dropLast(1)
+                navStack = updated
+                OjoAppLogger.i(
+                    "Route",
+                    "pop ${removed.route.logLabel()} id=${removed.id} reason=$reason depth=${updated.size}",
+                )
+            }
+        }
+    }
+
     var shareLongImagePost by remember { mutableStateOf<PostEntity?>(null) }
     var activeImageViewer by remember { mutableStateOf<ImageViewerRequest?>(null) }
     var activeVideoPlayer by remember { mutableStateOf<VideoPlayerRequest?>(null) }
@@ -294,7 +361,7 @@ fun OjoHomeScreen(
             activeImageViewer == null &&
             activeVideoPlayer == null,
     ) {
-        navStack = navStack.dropLast(1)
+        popRoute("system_back")
     }
     var selectedTabIndex by rememberSaveable { mutableIntStateOf(0) }
     var selectedGroupId by rememberSaveable { mutableStateOf(PostEntity.GROUP_ALL_FOLLOWING) }
@@ -1020,34 +1087,18 @@ fun OjoHomeScreen(
         networkType = currentNetworkType,
     )
 
-    val latestNavStack by rememberUpdatedState(navStack)
-    var lastTopicPushAtMs by remember { mutableLongStateOf(0L) }
-
     val openTopic: (String) -> Unit = remember {
         { rawTopic: String ->
             val clean = rawTopic.trim().trim('#')
             if (clean.isNotBlank()) {
-                val now = SystemClock.elapsedRealtime()
-                val current = latestNavStack
-                val top = current.lastOrNull()
-                val isSameTopTopic = top is HomeSubRoute.Search &&
-                    top.mode is SearchMode.Topic &&
-                    top.mode.cleanTopic == clean
-                if (!isSameTopTopic) {
-                    lastTopicPushAtMs = now
-                    navStack = current + HomeSubRoute.Search(SearchMode.Topic(clean))
-                }
+                pushRoute(HomeSubRoute.Search(SearchMode.Topic(clean)), "topic_click")
             }
         }
     }
 
     val pushDetailRoute: (HomeSubRoute.Detail) -> Unit = remember {
         { route ->
-            val elapsedSinceTopic = SystemClock.elapsedRealtime() - lastTopicPushAtMs
-            // Guard against any bubbled detail click within the same tap gesture as a #topic# click
-            if (elapsedSinceTopic >= 320L) {
-                navStack = latestNavStack + route
-            }
+            pushRoute(route, "post_click")
         }
     }
 
@@ -1084,15 +1135,7 @@ fun OjoHomeScreen(
         ) {
             AnimatedContent(
                 targetState = navStack.lastOrNull(),
-                contentKey = { route ->
-                    when (route) {
-                        null -> "home_root"
-                        is HomeSubRoute.Detail -> "detail_${route.postId}_${navStack.size}"
-                        is HomeSubRoute.Profile -> "profile_${route.uid}_${navStack.size}"
-                        is HomeSubRoute.Search -> "search_${route.mode.hashCode()}_${navStack.size}"
-                        is HomeSubRoute.Relations -> "relations_${route.uid}_${route.initialType.name}_${navStack.size}"
-                    }
-                },
+                contentKey = { entry -> entry?.id ?: -1L },
                 transitionSpec = {
                     if (targetState != null) {
                         fadeIn(tween(durationMillis = 320, easing = FastOutSlowInEasing)) togetherWith
@@ -1103,8 +1146,9 @@ fun OjoHomeScreen(
                     }
                 },
                 label = "homeDetailTransition",
-            ) { activeRoute ->
-                if (activeRoute == null) {
+            ) { activeEntry ->
+                val activeRoute = activeEntry?.route
+                if (activeEntry == null || activeRoute == null) {
                     OjoParallaxDrawerLayout(
                         drawerState = drawerState,
                         gesturesEnabled = !showSettings && activeInteractionsTab == null && navStack.isEmpty(),
@@ -1119,17 +1163,20 @@ fun OjoHomeScreen(
                         scope.launch { drawerState.close() }
                         val myUid = session.userProfile.uid
                         if (myUid.isNotBlank()) {
-                            navStack = navStack + HomeSubRoute.Profile(myUid)
+                            pushRoute(HomeSubRoute.Profile(myUid), "drawer_profile")
                         }
                     },
                     onOpenMyRelations = { relType ->
                         scope.launch { drawerState.close() }
                         val myUid = session.userProfile.uid
                         if (myUid.isNotBlank()) {
-                            navStack = navStack + HomeSubRoute.Relations(
-                                uid = myUid,
-                                screenName = session.userProfile.screenName,
-                                initialType = relType,
+                            pushRoute(
+                                HomeSubRoute.Relations(
+                                    uid = myUid,
+                                    screenName = session.userProfile.screenName,
+                                    initialType = relType,
+                                ),
+                                "drawer_relations",
                             )
                         }
                     },
@@ -1266,12 +1313,12 @@ fun OjoHomeScreen(
                                                         },
                                                         onAuthorClick = { authorUid ->
                                                             if (authorUid.isNotBlank()) {
-                                                                navStack = navStack + HomeSubRoute.Profile(authorUid)
+                                                                pushRoute(HomeSubRoute.Profile(authorUid), "feed_author")
                                                             }
                                                         },
                                                         onRetweetAuthorClick = { rtUid ->
                                                             if (rtUid.isNotBlank()) {
-                                                                navStack = navStack + HomeSubRoute.Profile(rtUid)
+                                                                pushRoute(HomeSubRoute.Profile(rtUid), "feed_rt_author")
                                                             }
                                                         },
                                                         onImageClick = openImageViewer,
@@ -1404,7 +1451,7 @@ fun OjoHomeScreen(
                                     topPadding = feedTopPadding,
                                     bottomPadding = feedBottomPadding,
                                     onOpenSearch = {
-                                        navStack = navStack + HomeSubRoute.Search(SearchMode.FreeSearch)
+                                        pushRoute(HomeSubRoute.Search(SearchMode.FreeSearch), "discover_search")
                                     },
                                     onOpenTopic = openTopic,
                                     onMessage = showHint,
@@ -1589,7 +1636,7 @@ fun OjoHomeScreen(
                     when (activeRoute) {
                         is HomeSubRoute.Detail -> {
                             val detailVm: PostDetailViewModel = viewModel(
-                                key = "detail_${activeRoute.postId}_${navStack.size}",
+                                key = "detail_${activeRoute.postId}_${activeEntry.id}",
                                 factory = PostDetailViewModel.Factory(
                                     postId = activeRoute.postId,
                                     initialTab = activeRoute.initialTab,
@@ -1600,17 +1647,20 @@ fun OjoHomeScreen(
                             PostDetailScreen(
                                 postId = activeRoute.postId,
                                 viewModel = detailVm,
-                                onBack = { navStack = navStack.dropLast(1) },
+                                onBack = { popRoute("detail_back") },
                                 onOpenNestedPost = { nestedPostId ->
-                                    navStack = navStack + HomeSubRoute.Detail(
-                                        postId = nestedPostId,
-                                        initialTab = DetailTab.COMMENTS,
-                                        sharedBoundsKey = null,
+                                    pushRoute(
+                                        HomeSubRoute.Detail(
+                                            postId = nestedPostId,
+                                            initialTab = DetailTab.COMMENTS,
+                                            sharedBoundsKey = null,
+                                        ),
+                                        "detail_nested_post",
                                     )
                                 },
                                 onOpenUserProfile = { targetUid ->
                                     if (targetUid.isNotBlank()) {
-                                        navStack = navStack + HomeSubRoute.Profile(targetUid)
+                                        pushRoute(HomeSubRoute.Profile(targetUid), "detail_profile")
                                     }
                                 },
                                 onGenerateLongImage = { targetPost ->
@@ -1627,7 +1677,7 @@ fun OjoHomeScreen(
 
                         is HomeSubRoute.Profile -> {
                             val profileVm: UserProfileViewModel = viewModel(
-                                key = "profile_${activeRoute.uid}_${navStack.size}",
+                                key = "profile_${activeRoute.uid}_${activeEntry.id}",
                                 factory = UserProfileViewModel.Factory(
                                     uid = activeRoute.uid,
                                     repository = userProfileRepository,
@@ -1637,17 +1687,20 @@ fun OjoHomeScreen(
                             UserProfileScreen(
                                 viewModel = profileVm,
                                 discoverRepository = discoverRepository,
-                                onBack = { navStack = navStack.dropLast(1) },
+                                onBack = { popRoute("profile_back") },
                                 onOpenPost = { postId, initialTab ->
-                                    navStack = navStack + HomeSubRoute.Detail(
-                                        postId = postId,
-                                        initialTab = initialTab,
-                                        sharedBoundsKey = null,
+                                    pushRoute(
+                                        HomeSubRoute.Detail(
+                                            postId = postId,
+                                            initialTab = initialTab,
+                                            sharedBoundsKey = null,
+                                        ),
+                                        "profile_post",
                                     )
                                 },
                                 onOpenUserProfile = { nextUid ->
                                     if (nextUid.isNotBlank() && nextUid != activeRoute.uid) {
-                                        navStack = navStack + HomeSubRoute.Profile(nextUid)
+                                        pushRoute(HomeSubRoute.Profile(nextUid), "profile_next")
                                     }
                                 },
                                 onOpenMyInteractions = {
@@ -1657,15 +1710,21 @@ fun OjoHomeScreen(
                                     shareLongImagePost = targetPost
                                 },
                                 onSearchUserPostsClick = { targetUid, targetName ->
-                                    navStack = navStack + HomeSubRoute.Search(
-                                        SearchMode.UserPosts(uid = targetUid, screenName = targetName),
+                                    pushRoute(
+                                        HomeSubRoute.Search(
+                                            SearchMode.UserPosts(uid = targetUid, screenName = targetName),
+                                        ),
+                                        "profile_search_posts",
                                     )
                                 },
                                 onOpenRelations = { targetUid, targetName, relType ->
-                                    navStack = navStack + HomeSubRoute.Relations(
-                                        uid = targetUid,
-                                        screenName = targetName,
-                                        initialType = relType,
+                                    pushRoute(
+                                        HomeSubRoute.Relations(
+                                            uid = targetUid,
+                                            screenName = targetName,
+                                            initialType = relType,
+                                        ),
+                                        "profile_relations",
                                     )
                                 },
                                 onOpenImageViewer = openImageViewer,
@@ -1678,17 +1737,20 @@ fun OjoHomeScreen(
                                 mode = activeRoute.mode,
                                 repository = discoverRepository,
                                 feedPreferences = feedPreferences,
-                                onBack = { navStack = navStack.dropLast(1) },
+                                onBack = { popRoute("search_back") },
                                 onOpenPost = { postId, initialTab ->
-                                    navStack = navStack + HomeSubRoute.Detail(
-                                        postId = postId,
-                                        initialTab = initialTab,
-                                        sharedBoundsKey = null,
+                                    pushRoute(
+                                        HomeSubRoute.Detail(
+                                            postId = postId,
+                                            initialTab = initialTab,
+                                            sharedBoundsKey = null,
+                                        ),
+                                        "search_post",
                                     )
                                 },
                                 onOpenUserProfile = { targetUid ->
                                     if (targetUid.isNotBlank()) {
-                                        navStack = navStack + HomeSubRoute.Profile(targetUid)
+                                        pushRoute(HomeSubRoute.Profile(targetUid), "search_profile")
                                     }
                                 },
                                 onGenerateLongImage = { targetPost ->
@@ -1706,10 +1768,10 @@ fun OjoHomeScreen(
                                 initialType = activeRoute.initialType,
                                 isSelf = activeRoute.uid == session.userProfile.uid,
                                 repository = discoverRepository,
-                                onBack = { navStack = navStack.dropLast(1) },
+                                onBack = { popRoute("relations_back") },
                                 onOpenUserProfile = { targetUid ->
                                     if (targetUid.isNotBlank() && targetUid != activeRoute.uid) {
-                                        navStack = navStack + HomeSubRoute.Profile(targetUid)
+                                        pushRoute(HomeSubRoute.Profile(targetUid), "relations_profile")
                                     }
                                 },
                             )
