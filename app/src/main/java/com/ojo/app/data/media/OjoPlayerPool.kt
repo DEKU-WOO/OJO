@@ -4,19 +4,24 @@ import android.content.Context
 import androidx.annotation.OptIn
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
-import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.database.StandaloneDatabaseProvider
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.HttpDataSource
+import androidx.media3.datasource.cache.CacheDataSource
+import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
+import androidx.media3.datasource.cache.SimpleCache
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import com.ojo.app.data.db.model.PostMediaItem
 import com.ojo.app.data.db.model.VideoQualityVariant
 import com.ojo.app.data.feed.WeiboFeedParser
 import com.ojo.app.data.network.WeiboHttpClient
 import com.ojo.app.diagnostics.OjoAppLogger
+import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -58,9 +63,18 @@ data class OjoPlayerState(
 object OjoPlayerPool {
 
     private const val TAG = "PlayerPool"
+    private const val MEDIA_CACHE_DIR = "media_cache"
+    private const val MEDIA_CACHE_MAX_BYTES = 128L * 1024L * 1024L // 128 MB
+
+    private val cacheLock = Any()
+    @Volatile
+    private var sharedCache: SimpleCache? = null
+    @Volatile
+    private var sharedCacheDataSourceFactory: CacheDataSource.Factory? = null
 
     private var exoPlayer: ExoPlayer? = null
     private val failedUrls = mutableSetOf<String>()
+    private var defaultPlaybackSpeed: Float = 1.0f
 
     // At most 1 silent auto-refresh per postId per app session to prevent retry loops
     private val autoRefreshedPostIds = mutableSetOf<String>()
@@ -268,21 +282,71 @@ object OjoPlayerPool {
         return true
     }
 
+    fun getOrCreateCacheDataSourceFactory(context: Context): CacheDataSource.Factory {
+        sharedCacheDataSourceFactory?.let { return it }
+        synchronized(cacheLock) {
+            sharedCacheDataSourceFactory?.let { return it }
+            val appContext = context.applicationContext
+            val upstreamFactory = DefaultHttpDataSource.Factory()
+                .setUserAgent(WeiboHttpClient.MOBILE_USER_AGENT)
+                .setDefaultRequestProperties(
+                    mapOf("Referer" to WeiboHttpClient.MOBILE_ORIGIN_REFERER),
+                )
+                .setAllowCrossProtocolRedirects(true)
+
+            val cache = sharedCache ?: runCatching {
+                val cacheDir = File(appContext.cacheDir, MEDIA_CACHE_DIR).apply {
+                    if (!exists()) mkdirs()
+                }
+                val evictor = LeastRecentlyUsedCacheEvictor(MEDIA_CACHE_MAX_BYTES)
+                val databaseProvider = StandaloneDatabaseProvider(appContext)
+                SimpleCache(cacheDir, evictor, databaseProvider)
+            }.onFailure { err ->
+                OjoAppLogger.w(TAG, "初始化共享视频缓存失败: ${err.message}")
+            }.getOrNull()?.also { sharedCache = it }
+
+            return if (cache != null) {
+                CacheDataSource.Factory()
+                    .setCache(cache)
+                    .setUpstreamDataSourceFactory(upstreamFactory)
+                    .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+            } else {
+                CacheDataSource.Factory()
+                    .setUpstreamDataSourceFactory(upstreamFactory)
+                    .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+            }.also { sharedCacheDataSourceFactory = it }
+        }
+    }
+
+    /**
+     * Build a muted secondary ExoPlayer for fullscreen scrubbing preview, sharing the exact
+     * same [SimpleCache] and Weibo request headers as the main player for 0ms local cache hits.
+     */
+    fun createPreviewPlayer(context: Context): ExoPlayer {
+        val appContext = context.applicationContext
+        val cacheFactory = getOrCreateCacheDataSourceFactory(appContext)
+        return ExoPlayer.Builder(appContext)
+            .setMediaSourceFactory(DefaultMediaSourceFactory(cacheFactory))
+            .build()
+            .apply {
+                setSeekParameters(SeekParameters.CLOSEST_SYNC)
+                repeatMode = Player.REPEAT_MODE_OFF
+                volume = 0f
+                playWhenReady = false
+            }
+    }
+
     private fun ensurePlayer(context: Context): ExoPlayer {
         exoPlayer?.let { return it }
         val appContext = context.applicationContext
-        val httpFactory = DefaultHttpDataSource.Factory()
-            .setUserAgent(WeiboHttpClient.MOBILE_USER_AGENT)
-            .setDefaultRequestProperties(
-                mapOf("Referer" to WeiboHttpClient.MOBILE_ORIGIN_REFERER),
-            )
-            .setAllowCrossProtocolRedirects(true)
+        val cacheFactory = getOrCreateCacheDataSourceFactory(appContext)
 
         return ExoPlayer.Builder(appContext)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(httpFactory))
+            .setMediaSourceFactory(DefaultMediaSourceFactory(cacheFactory))
             .build()
             .apply {
                 repeatMode = Player.REPEAT_MODE_OFF
+                setPlaybackSpeed(defaultPlaybackSpeed)
                 addListener(playerListener)
                 exoPlayer = this
             }
@@ -407,7 +471,7 @@ object OjoPlayerPool {
         failedUrls.clear()
         player.stop()
         player.clearMediaItems()
-        player.playbackParameters = PlaybackParameters(1.0f)
+        player.setPlaybackSpeed(defaultPlaybackSpeed)
         player.volume = if (muted) 0f else 1f
         player.repeatMode = Player.REPEAT_MODE_OFF
 
@@ -417,7 +481,7 @@ object OjoPlayerPool {
             activeVariant = resolvedPreferred,
             refreshedMedia = null,
             isMuted = muted,
-            playbackSpeed = 1.0f,
+            playbackSpeed = defaultPlaybackSpeed,
             isFirstFrameRendered = false,
             isPlaying = false,
             isEnded = false,
@@ -483,10 +547,22 @@ object OjoPlayerPool {
         setMuted(!_state.value.isMuted)
     }
 
+    fun setDefaultPlaybackSpeed(speed: Float, applyToActivePlayer: Boolean = true) {
+        val normalized = MediaQualityManager.normalizePlaybackSpeed(speed)
+        defaultPlaybackSpeed = normalized
+        if (applyToActivePlayer) {
+            val player = exoPlayer
+            if (player != null) {
+                player.setPlaybackSpeed(normalized)
+            }
+            _state.value = _state.value.copy(playbackSpeed = normalized)
+        }
+    }
+
     fun setPlaybackSpeed(speed: Float) {
         val clamped = speed.coerceIn(0.5f, 3.0f)
         val player = exoPlayer ?: return
-        player.playbackParameters = PlaybackParameters(clamped)
+        player.setPlaybackSpeed(clamped)
         _state.value = _state.value.copy(playbackSpeed = clamped)
     }
 

@@ -166,6 +166,7 @@ import com.ojo.app.ui.media.FullscreenVideoPlayer
 import com.ojo.app.ui.media.ImageViewerRequest
 import com.ojo.app.ui.media.LocalActiveInlineVideoPostId
 import com.ojo.app.ui.media.LocalFullscreenVideoActive
+import com.ojo.app.ui.media.LocalDefaultPlaybackSpeed
 import com.ojo.app.ui.media.LocalMediaQualityConfig
 import com.ojo.app.ui.media.LocalOjoNetworkType
 import com.ojo.app.ui.media.LocalOnDownloadVideo
@@ -244,6 +245,7 @@ fun OjoHomeScreen(
     onSelectFeedImageQuality: (FeedImageQualityPolicy) -> Unit,
     onSelectVideoQuality: (VideoQualityPolicy) -> Unit,
     onSelectVideoAutoPlay: (VideoAutoPlayPolicy) -> Unit,
+    onSelectDefaultPlaybackSpeed: (Float) -> Unit,
     onSelectAutoCleanDays: (AutoCleanDays) -> Unit,
     onSelectTimelineMaxCount: (TimelineMaxCount) -> Unit,
     onSelectMediaDiskCacheLimit: (MediaDiskCacheLimit) -> Unit,
@@ -1003,6 +1005,7 @@ fun OjoHomeScreen(
     CompositionLocalProvider(
         LocalPreferBmiddleFeedImages provides preferBmiddleFeedImages,
         LocalMediaQualityConfig provides mediaQualityConfig,
+        LocalDefaultPlaybackSpeed provides mediaQualityConfig.defaultPlaybackSpeed,
         LocalOjoNetworkType provides currentNetworkType,
         LocalActiveInlineVideoPostId provides activeInlineVideoPostId,
         LocalFullscreenVideoActive provides (activeVideoPlayer != null),
@@ -1612,6 +1615,7 @@ fun OjoHomeScreen(
                 onSelectFeedImageQuality = onSelectFeedImageQuality,
                 onSelectVideoQuality = onSelectVideoQuality,
                 onSelectVideoAutoPlay = onSelectVideoAutoPlay,
+                onSelectDefaultPlaybackSpeed = onSelectDefaultPlaybackSpeed,
                 onSelectAutoCleanDays = onSelectAutoCleanDays,
                 onSelectTimelineMaxCount = onSelectTimelineMaxCount,
                 onSelectMediaDiskCacheLimit = onSelectMediaDiskCacheLimit,
@@ -1801,6 +1805,7 @@ fun OjoHomeScreen(
         ) {
             CompositionLocalProvider(
                 LocalMediaQualityConfig provides mediaQualityConfig,
+                LocalDefaultPlaybackSpeed provides mediaQualityConfig.defaultPlaybackSpeed,
                 LocalOjoNetworkType provides currentNetworkType,
             ) {
                 FullscreenVideoPlayer(

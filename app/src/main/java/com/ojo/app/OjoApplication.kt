@@ -31,6 +31,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.concurrent.atomic.AtomicReference
 
 class OjoApplication : Application(), SingletonImageLoader.Factory {
@@ -125,9 +126,16 @@ class OjoApplication : Application(), SingletonImageLoader.Factory {
         )
 
         val latestMediaQualityConfig = AtomicReference(MediaQualityConfig())
+        var lastAppliedDefaultSpeed = 1.0f
         appScope.launch {
             mediaQualityManager.config.collect { cfg ->
                 latestMediaQualityConfig.set(cfg)
+                if (cfg.defaultPlaybackSpeed != lastAppliedDefaultSpeed) {
+                    lastAppliedDefaultSpeed = cfg.defaultPlaybackSpeed
+                    withContext(Dispatchers.Main) {
+                        OjoPlayerPool.setDefaultPlaybackSpeed(cfg.defaultPlaybackSpeed)
+                    }
+                }
             }
         }
         OjoPlayerPool.configure(

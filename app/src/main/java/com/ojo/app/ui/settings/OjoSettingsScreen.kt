@@ -84,6 +84,7 @@ import com.ojo.app.data.cache.TimelineMaxCount
 import com.ojo.app.data.feed.FeedRepository
 import com.ojo.app.data.media.FeedImageQualityPolicy
 import com.ojo.app.data.media.MediaQualityConfig
+import com.ojo.app.data.media.MediaQualityManager
 import com.ojo.app.data.media.OjoNetworkType
 import com.ojo.app.data.media.VideoAutoPlayPolicy
 import com.ojo.app.data.media.VideoQualityPolicy
@@ -125,6 +126,7 @@ fun OjoSettingsScreen(
     onSelectFeedImageQuality: (FeedImageQualityPolicy) -> Unit,
     onSelectVideoQuality: (VideoQualityPolicy) -> Unit,
     onSelectVideoAutoPlay: (VideoAutoPlayPolicy) -> Unit,
+    onSelectDefaultPlaybackSpeed: (Float) -> Unit,
     onSelectAutoCleanDays: (AutoCleanDays) -> Unit,
     onSelectTimelineMaxCount: (TimelineMaxCount) -> Unit,
     onSelectMediaDiskCacheLimit: (MediaDiskCacheLimit) -> Unit,
@@ -209,6 +211,7 @@ fun OjoSettingsScreen(
                         onSelectFeedImageQuality = onSelectFeedImageQuality,
                         onSelectVideoQuality = onSelectVideoQuality,
                         onSelectVideoAutoPlay = onSelectVideoAutoPlay,
+                        onSelectDefaultPlaybackSpeed = onSelectDefaultPlaybackSpeed,
                         onBack = handleBack,
                     )
                 }
@@ -476,6 +479,7 @@ private fun SettingsMediaQualityPage(
     onSelectFeedImageQuality: (FeedImageQualityPolicy) -> Unit,
     onSelectVideoQuality: (VideoQualityPolicy) -> Unit,
     onSelectVideoAutoPlay: (VideoAutoPlayPolicy) -> Unit,
+    onSelectDefaultPlaybackSpeed: (Float) -> Unit,
     onBack: () -> Unit,
 ) {
     Column(
@@ -641,6 +645,61 @@ private fun SettingsMediaQualityPage(
         }
         Text(
             text = config.videoAutoPlay.subtitle,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 24.dp, vertical = 2.dp),
+        )
+
+        Spacer(modifier = Modifier.height(12.dp))
+        SettingsSectionLabel(text = "默认播放速度")
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 24.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            MediaQualityManager.PLAYBACK_SPEED_OPTIONS.chunked(3).forEach { rowSpeeds ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    rowSpeeds.forEach { speed ->
+                        val selected = kotlin.math.abs(speed - config.defaultPlaybackSpeed) < 0.01f
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = if (selected) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.surfaceContainerLow
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(14.dp))
+                                .clickable { onSelectDefaultPlaybackSpeed(speed) },
+                        ) {
+                            Box(
+                                modifier = Modifier.padding(vertical = 12.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = MediaQualityManager.formatPlaybackSpeed(speed),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = if (selected) {
+                                        MaterialTheme.colorScheme.onPrimary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Text(
+            text = "当前默认 ${MediaQualityManager.formatPlaybackSpeed(config.defaultPlaybackSpeed)}（全屏内点按或长按滑选仅对当前视频生效，切换视频自动恢复默认倍速）",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(horizontal = 24.dp, vertical = 2.dp),

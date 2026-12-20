@@ -11,6 +11,7 @@ data class VideoPlayerRequest(
 )
 
 val LocalMediaQualityConfig = staticCompositionLocalOf { MediaQualityConfig() }
+val LocalDefaultPlaybackSpeed = staticCompositionLocalOf { 1.0f }
 val LocalOjoNetworkType = staticCompositionLocalOf { OjoNetworkType.WIFI }
 val LocalActiveInlineVideoPostId = staticCompositionLocalOf<String?> { null }
 val LocalFullscreenVideoActive = staticCompositionLocalOf { false }

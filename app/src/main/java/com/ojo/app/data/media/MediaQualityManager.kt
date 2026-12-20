@@ -6,6 +6,7 @@ import android.net.Network
 import android.net.NetworkCapabilities
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import com.ojo.app.data.db.model.VideoQualityVariant
 import com.ojo.app.data.preferences.ojoDataStore
@@ -15,6 +16,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.map
+import java.util.Locale
+import kotlin.math.abs
 
 enum class OjoNetworkType(val label: String) {
     WIFI("WiFi"),
@@ -62,6 +65,7 @@ data class MediaQualityConfig(
     val feedImageQuality: FeedImageQualityPolicy = FeedImageQualityPolicy.AUTO,
     val videoQuality: VideoQualityPolicy = VideoQualityPolicy.AUTO,
     val videoAutoPlay: VideoAutoPlayPolicy = VideoAutoPlayPolicy.WIFI_ONLY,
+    val defaultPlaybackSpeed: Float = 1.0f,
 )
 
 /**
@@ -81,6 +85,7 @@ class MediaQualityManager(private val context: Context) {
         val FEED_IMAGE_QUALITY = stringPreferencesKey("media_feed_image_quality")
         val VIDEO_QUALITY = stringPreferencesKey("media_video_quality")
         val VIDEO_AUTO_PLAY = stringPreferencesKey("media_video_auto_play")
+        val DEFAULT_PLAYBACK_SPEED = floatPreferencesKey("media_default_playback_speed")
     }
 
     private val connectivityManager =
@@ -89,11 +94,17 @@ class MediaQualityManager(private val context: Context) {
     private val _networkType = MutableStateFlow(queryCurrentNetworkType())
     val networkType: StateFlow<OjoNetworkType> = _networkType.asStateFlow()
 
+    private val _defaultPlaybackSpeed = MutableStateFlow(1.0f)
+    val defaultPlaybackSpeed: StateFlow<Float> = _defaultPlaybackSpeed.asStateFlow()
+
     val config: Flow<MediaQualityConfig> = context.ojoDataStore.data.map { prefs ->
+        val resolvedSpeed = normalizePlaybackSpeed(prefs[Keys.DEFAULT_PLAYBACK_SPEED])
+        _defaultPlaybackSpeed.value = resolvedSpeed
         MediaQualityConfig(
             feedImageQuality = FeedImageQualityPolicy.fromName(prefs[Keys.FEED_IMAGE_QUALITY]),
             videoQuality = VideoQualityPolicy.fromName(prefs[Keys.VIDEO_QUALITY]),
             videoAutoPlay = VideoAutoPlayPolicy.fromName(prefs[Keys.VIDEO_AUTO_PLAY]),
+            defaultPlaybackSpeed = resolvedSpeed,
         )
     }
 
@@ -160,7 +171,30 @@ class MediaQualityManager(private val context: Context) {
         OjoAppLogger.i("MediaQuality", "信息流视频自动播放 -> ${policy.label}")
     }
 
+    suspend fun setDefaultPlaybackSpeed(speed: Float) {
+        val normalized = normalizePlaybackSpeed(speed)
+        _defaultPlaybackSpeed.value = normalized
+        context.ojoDataStore.edit { prefs ->
+            prefs[Keys.DEFAULT_PLAYBACK_SPEED] = normalized
+        }
+        OjoAppLogger.i("MediaQuality", "默认播放速度 -> ${formatPlaybackSpeed(normalized)}")
+    }
+
     companion object {
+        val PLAYBACK_SPEED_OPTIONS = listOf(0.75f, 1.0f, 1.25f, 1.5f, 2.0f, 3.0f)
+
+        fun normalizePlaybackSpeed(speed: Float?): Float {
+            if (speed == null) return 1.0f
+            return PLAYBACK_SPEED_OPTIONS.firstOrNull { abs(it - speed) < 0.01f } ?: 1.0f
+        }
+
+        fun formatPlaybackSpeed(speed: Float): String =
+            if (speed == speed.toInt().toFloat()) {
+                "${speed.toInt()}.0x"
+            } else {
+                val text = String.format(Locale.US, "%.2f", speed).trimEnd('0').trimEnd('.')
+                "${text}x"
+            }
         fun preferBmiddleForFeed(
             config: MediaQualityConfig,
             networkType: OjoNetworkType,

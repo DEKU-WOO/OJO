@@ -89,6 +89,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
@@ -112,20 +113,18 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.datasource.DefaultHttpDataSource
-import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.exoplayer.SeekParameters
-import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
+import coil3.compose.AsyncImage
 import com.ojo.app.data.feed.WeiboFeedParser
 import com.ojo.app.data.media.MediaQualityManager
 import com.ojo.app.data.media.MediaSaveResult
 import com.ojo.app.data.media.OjoMediaSaveManager
 import com.ojo.app.data.media.OjoPlayerPool
-import com.ojo.app.data.network.WeiboHttpClient
 import com.ojo.app.ui.components.OjoDangoWaveLoadingIndicator
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -141,7 +140,7 @@ private val PlayerGlassBorder = Color(0xFFD4B8FF)
 private val TrackUnbufferedColor = Color.White.copy(alpha = 0.22f)
 private val TrackBufferedColor = Color.White.copy(alpha = 0.48f)
 
-private val PlaybackSpeedOptions = listOf(0.75f, 1.0f, 1.25f, 1.5f, 2.0f, 3.0f)
+private val PlaybackSpeedOptions = MediaQualityManager.PLAYBACK_SPEED_OPTIONS
 
 private enum class GestureZone {
     NONE,
@@ -205,13 +204,7 @@ private fun formatDurationMs(ms: Long): String {
     }
 }
 
-private fun formatSpeedLabel(speed: Float): String =
-    if (speed == speed.toInt().toFloat()) {
-        "${speed.toInt()}.0x"
-    } else {
-        val text = String.format(Locale.US, "%.2f", speed).trimEnd('0').trimEnd('.')
-        "${text}x"
-    }
+private fun formatSpeedLabel(speed: Float): String = MediaQualityManager.formatPlaybackSpeed(speed)
 
 @OptIn(UnstableApi::class)
 @Composable
@@ -283,42 +276,66 @@ fun FullscreenVideoPlayer(
     }
     val activeVariant = playerState.activeVariant ?: preferredVariant
 
-    // Select lowest-bitrate / lowest-resolution progressive MP4 for real-time frame preview player
-    val previewVariant = remember(availableVariants, activeVariant?.url) {
-        val validMp4s = availableVariants.filter {
-            !it.isHls && it.url.isNotBlank() && !WeiboFeedParser.isVideoUrlExpired(it.url)
+    // Prefer the exact same URL currently playing in the main player so SimpleCache hits 0ms locally.
+    val previewUrl = remember(activeVariant?.url, availableVariants) {
+        val current = activeVariant
+        if (current != null && !current.isHls && current.url.isNotBlank()) {
+            current.url
+        } else {
+            val validMp4s = availableVariants.filter {
+                !it.isHls && it.url.isNotBlank() && !WeiboFeedParser.isVideoUrlExpired(it.url)
+            }
+            val mp4Pool = validMp4s.ifEmpty {
+                availableVariants.filter { !it.isHls && it.url.isNotBlank() }
+            }
+            mp4Pool.firstOrNull()?.url
+                ?: current?.url.orEmpty()
         }
-        val mp4Pool = validMp4s.ifEmpty {
-            availableVariants.filter { !it.isHls && it.url.isNotBlank() }
-        }
-        mp4Pool.minByOrNull { it.height.takeIf { h -> h > 0 } ?: Int.MAX_VALUE }
-            ?: availableVariants.firstOrNull { it.url.isNotBlank() }
+    }
+    val previewCoverUrl = remember(request.media.bmiddleUrl, request.media.thumbnailUrl, request.media.largeUrl) {
+        request.media.bmiddleUrl
+            .ifBlank { request.media.thumbnailUrl }
+            .ifBlank { request.media.largeUrl }
     }
 
-    // Independent muted lightweight secondary ExoPlayer for keyframe preview window
-    var previewHasFrame by remember { mutableStateOf(false) }
-    val previewPlayer = remember(context) {
-        val httpFactory = DefaultHttpDataSource.Factory()
-            .setUserAgent(WeiboHttpClient.MOBILE_USER_AGENT)
-            .setDefaultRequestProperties(
-                mapOf("Referer" to WeiboHttpClient.MOBILE_ORIGIN_REFERER),
-            )
-            .setAllowCrossProtocolRedirects(true)
-        ExoPlayer.Builder(context.applicationContext)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(httpFactory))
-            .build()
-            .apply {
-                setSeekParameters(SeekParameters.CLOSEST_SYNC)
-                repeatMode = Player.REPEAT_MODE_OFF
-                volume = 0f
-                playWhenReady = false
-            }
-    }
+    // Persistent muted secondary ExoPlayer sharing SimpleCache with the main player
+    var hasRenderedPreviewFrame by remember { mutableStateOf(false) }
+    var previewFailed by remember { mutableStateOf(false) }
+    var warmedUpPreviewUrl by remember { mutableStateOf("") }
+    val previewPlayer = remember(context) { OjoPlayerPool.createPreviewPlayer(context) }
 
     DisposableEffect(previewPlayer) {
         val listener = object : Player.Listener {
             override fun onRenderedFirstFrame() {
-                previewHasFrame = true
+                hasRenderedPreviewFrame = true
+                previewFailed = false
+            }
+
+            override fun onVideoSizeChanged(videoSize: VideoSize) {
+                if (videoSize.width > 0 && videoSize.height > 0 && previewPlayer.playbackState == Player.STATE_READY) {
+                    hasRenderedPreviewFrame = true
+                    previewFailed = false
+                }
+            }
+
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                if (playbackState == Player.STATE_READY) {
+                    val vs = previewPlayer.videoSize
+                    if (vs.width > 0 && vs.height > 0) {
+                        hasRenderedPreviewFrame = true
+                        previewFailed = false
+                    }
+                    val currentMediaUrl = previewPlayer.currentMediaItem?.localConfiguration?.uri?.toString().orEmpty()
+                    if (!hasRenderedPreviewFrame && !previewFailed && currentMediaUrl.isNotBlank() && warmedUpPreviewUrl != currentMediaUrl) {
+                        warmedUpPreviewUrl = currentMediaUrl
+                        val warmupPos = OjoPlayerPool.currentPlayer?.currentPosition?.coerceAtLeast(0L) ?: 0L
+                        previewPlayer.seekTo(warmupPos)
+                    }
+                }
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                previewFailed = true
             }
         }
         previewPlayer.addListener(listener)
@@ -331,14 +348,19 @@ fun FullscreenVideoPlayer(
         }
     }
 
-    LaunchedEffect(previewVariant?.url) {
-        val url = previewVariant?.url.orEmpty()
-        previewHasFrame = false
-        if (url.isNotBlank()) {
-            previewPlayer.setMediaItem(MediaItem.fromUri(url))
-            previewPlayer.prepare()
-            previewPlayer.playWhenReady = false
+    LaunchedEffect(previewUrl) {
+        previewFailed = false
+        warmedUpPreviewUrl = ""
+        if (previewUrl.isNotBlank()) {
+            val currentMediaUrl = previewPlayer.currentMediaItem?.localConfiguration?.uri?.toString()
+            if (currentMediaUrl != previewUrl) {
+                hasRenderedPreviewFrame = false
+                previewPlayer.setMediaItem(MediaItem.fromUri(previewUrl))
+                previewPlayer.prepare()
+                previewPlayer.playWhenReady = false
+            }
         } else {
+            hasRenderedPreviewFrame = false
             previewPlayer.stop()
             previewPlayer.clearMediaItems()
         }
@@ -360,21 +382,32 @@ fun FullscreenVideoPlayer(
         mutableLongStateOf((request.media.videoDurationSeconds * 1000L).coerceAtLeast(0L))
     }
 
-    // Throttled 90ms keyframe preview seek while scrubbing (main player keeps playing continuously!)
+    // Throttled 100ms keyframe preview seek (>=400ms delta) while scrubbing so decoder never stalls
     val latestScrubTargetMs by rememberUpdatedState(scrubTargetPosMs)
-    LaunchedEffect(isScrubbing, previewVariant?.url) {
-        if (!isScrubbing || previewVariant?.url.isNullOrBlank()) return@LaunchedEffect
+    LaunchedEffect(isScrubbing, previewUrl, previewFailed) {
+        if (!isScrubbing || previewUrl.isBlank() || previewFailed) return@LaunchedEffect
         var lastSeekPos = -1L
         var lastSeekUptime = 0L
         while (isScrubbing) {
             val target = latestScrubTargetMs
             val now = SystemClock.uptimeMillis()
-            if (target != lastSeekPos && now - lastSeekUptime >= 90L) {
+            val deltaSufficient = lastSeekPos < 0L || abs(target - lastSeekPos) >= 400L
+            if (deltaSufficient && (lastSeekUptime == 0L || now - lastSeekUptime >= 100L)) {
                 previewPlayer.seekTo(target)
                 lastSeekPos = target
                 lastSeekUptime = now
             }
-            delay(30L)
+            delay(35L)
+        }
+    }
+
+    // Timeout fallback: never keep spinning longer than 2500ms if first preview frame cannot render
+    LaunchedEffect(isScrubbing, previewUrl, hasRenderedPreviewFrame, previewFailed) {
+        if (isScrubbing && previewUrl.isNotBlank() && !hasRenderedPreviewFrame && !previewFailed) {
+            delay(2_500L)
+            if (!hasRenderedPreviewFrame) {
+                previewFailed = true
+            }
         }
     }
 
@@ -1384,56 +1417,102 @@ fun FullscreenVideoPlayer(
                     .height(previewHeightDp),
             ) {
                 Box(modifier = Modifier.fillMaxSize()) {
-                    AndroidView(
-                        factory = { ctx ->
-                            TextureView(ctx).also { tv ->
-                                previewPlayer.setVideoTextureView(tv)
-                            }
-                        },
-                        onRelease = { tv ->
-                            previewPlayer.clearVideoTextureView(tv)
-                        },
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .graphicsLayer { alpha = if (previewHasFrame) 1f else 0f },
-                    )
+                    // Clear video cover image underneath so fallback/initial state never flashes black
+                    if (previewCoverUrl.isNotBlank()) {
+                        AsyncImage(
+                            model = previewCoverUrl,
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
 
-                    if (!previewHasFrame) {
+                    if (!previewFailed) {
+                        AndroidView(
+                            factory = { ctx ->
+                                TextureView(ctx).also { tv ->
+                                    previewPlayer.setVideoTextureView(tv)
+                                }
+                            },
+                            update = { tv ->
+                                previewPlayer.setVideoTextureView(tv)
+                            },
+                            onRelease = { tv ->
+                                previewPlayer.clearVideoTextureView(tv)
+                            },
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .graphicsLayer { alpha = if (hasRenderedPreviewFrame) 1f else 0f },
+                        )
+                    }
+
+                    // Show spinner ONLY before the first preview frame arrives and before timeout/error
+                    if (!hasRenderedPreviewFrame && !previewFailed) {
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .background(Color(0xFF1D1124)),
+                                .background(Color.Black.copy(alpha = 0.35f)),
                             contentAlignment = Alignment.Center,
                         ) {
                             CircularProgressIndicator(
                                 strokeWidth = 1.6.dp,
-                                color = PlayerPurpleBright.copy(alpha = 0.7f),
+                                color = PlayerPurpleBright.copy(alpha = 0.85f),
                                 modifier = Modifier.size(18.dp),
                             )
                         }
                     }
 
-                    // Bottom monospace target time & relative offset overlay
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .fillMaxWidth()
-                            .background(
-                                Brush.verticalGradient(
-                                    colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.85f)),
-                                ),
+                    if (previewFailed) {
+                        // Graceful fallback: clear cover + prominent target timestamp & offset
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(Color.Black.copy(alpha = 0.42f))
+                                .padding(horizontal = 8.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text(
+                                    text = formatDurationMs(scrubTargetPosMs),
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 16.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = Color.White,
+                                    maxLines = 1,
+                                )
+                                Text(
+                                    text = "($sign${formatDurationMs(abs(deltaMs))})",
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = PlayerPurpleBright,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                    } else {
+                        // Bottom monospace target time & relative offset overlay on live preview frame
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .fillMaxWidth()
+                                .background(
+                                    Brush.verticalGradient(
+                                        colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.85f)),
+                                    ),
+                                )
+                                .padding(horizontal = 6.dp, vertical = 4.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = previewLabel,
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = Color.White,
+                                maxLines = 1,
                             )
-                            .padding(horizontal = 6.dp, vertical = 4.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = previewLabel,
-                            fontFamily = FontFamily.Monospace,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = Color.White,
-                            maxLines = 1,
-                        )
+                        }
                     }
                 }
             }

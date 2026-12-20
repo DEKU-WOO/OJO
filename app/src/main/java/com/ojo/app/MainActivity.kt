@@ -133,6 +133,9 @@ class MainActivity : ComponentActivity() {
                                 onSelectVideoAutoPlay = { policy ->
                                     scope.launch { mediaQualityManager.setVideoAutoPlay(policy) }
                                 },
+                                onSelectDefaultPlaybackSpeed = { speed ->
+                                    scope.launch { mediaQualityManager.setDefaultPlaybackSpeed(speed) }
+                                },
                                 onSelectAutoCleanDays = { days ->
                                     scope.launch { cachePreferences.setAutoCleanDays(days) }
                                 },
