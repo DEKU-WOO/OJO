@@ -8,17 +8,24 @@ import android.graphics.Color as AndroidColor
 import android.graphics.drawable.ColorDrawable
 import android.media.AudioManager
 import android.os.Build
+import android.os.SystemClock
 import android.provider.Settings
+import android.view.HapticFeedbackConstants
+import android.view.TextureView
+import android.view.View
+import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -51,8 +58,7 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Replay
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -62,6 +68,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -70,13 +77,22 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -85,6 +101,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -94,14 +111,21 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.SeekParameters
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
-import com.ojo.app.data.db.model.VideoQualityVariant
+import com.ojo.app.data.feed.WeiboFeedParser
 import com.ojo.app.data.media.MediaQualityManager
 import com.ojo.app.data.media.MediaSaveResult
 import com.ojo.app.data.media.OjoMediaSaveManager
 import com.ojo.app.data.media.OjoPlayerPool
+import com.ojo.app.data.network.WeiboHttpClient
 import com.ojo.app.ui.components.OjoDangoWaveLoadingIndicator
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -111,10 +135,11 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 private val PlayerBgBlack = Color(0xFF000000)
-private val PlayerPurple = Color(0xFFAF52DE)
 private val PlayerPurpleBright = Color(0xFFD4B8FF)
 private val PlayerGlassBg = Color(0xD91E1228) // ~85% dark dreamy purple glass
 private val PlayerGlassBorder = Color(0xFFD4B8FF)
+private val TrackUnbufferedColor = Color.White.copy(alpha = 0.22f)
+private val TrackBufferedColor = Color.White.copy(alpha = 0.48f)
 
 private val PlaybackSpeedOptions = listOf(0.75f, 1.0f, 1.25f, 1.5f, 2.0f, 3.0f)
 
@@ -130,6 +155,42 @@ private enum class ActiveBubbleType {
     NONE,
     SPEED,
     QUALITY,
+}
+
+private data class BubbleOption(
+    val label: String,
+    val valueIndex: Int,
+)
+
+private class CrownHapticController(private val view: View) {
+    private var lastTickUptimeMs = 0L
+
+    fun tick() {
+        val now = SystemClock.uptimeMillis()
+        if (now - lastTickUptimeMs >= 25L) {
+            lastTickUptimeMs = now
+            view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+        }
+    }
+
+    fun confirm() {
+        lastTickUptimeMs = SystemClock.uptimeMillis()
+        val code = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            HapticFeedbackConstants.CONFIRM
+        } else {
+            HapticFeedbackConstants.LONG_PRESS
+        }
+        view.performHapticFeedback(code)
+    }
+
+    fun rowCross() {
+        val code = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            HapticFeedbackConstants.TEXT_HANDLE_MOVE
+        } else {
+            HapticFeedbackConstants.CLOCK_TICK
+        }
+        view.performHapticFeedback(code)
+    }
 }
 
 private fun formatDurationMs(ms: Long): String {
@@ -164,42 +225,134 @@ fun FullscreenVideoPlayer(
     val view = LocalView.current
     val density = LocalDensity.current
     val haptic = LocalHapticFeedback.current
+    val crownHaptic = remember(view) { CrownHapticController(view) }
     val scope = rememberCoroutineScope()
     val activity = remember(context) { context.findActivity() }
     val audioManager = remember(context) {
         context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
     }
 
+    val primaryPurple = MaterialTheme.colorScheme.primary
     val qualityConfig = LocalMediaQualityConfig.current
     val networkType = LocalOjoNetworkType.current
     val playerState by OjoPlayerPool.state.collectAsStateWithLifecycle()
 
-    val preferredVariant = remember(request.media.videoVariants, qualityConfig, networkType) {
+    val requestDedupedVariants = remember(request.media.videoVariants) {
+        WeiboFeedParser.dedupeVideoVariants(request.media.videoVariants)
+    }
+    val preferredVariant = remember(requestDedupedVariants, qualityConfig, networkType) {
         MediaQualityManager.selectPreferredVideoVariant(
-            request.media.videoVariants,
+            requestDedupedVariants,
             qualityConfig,
             networkType,
-        ) ?: request.media.videoVariants.firstOrNull()
+        ) ?: requestDedupedVariants.firstOrNull()
     }
 
-    // Hand off the exact same ExoPlayer instance seamlessly (unmuting automatically in fullscreen)
+    // Hand off the exact same ExoPlayer instance seamlessly (unmuting automatically in fullscreen).
+    // Automatically triggers silent single-shot refresh if URL is expired or quality list is missing.
     LaunchedEffect(request.postId, preferredVariant?.url) {
-        val target = preferredVariant ?: return@LaunchedEffect
-        OjoPlayerPool.prepareOrReuse(
-            context = context,
-            postId = request.postId,
-            variants = request.media.videoVariants,
-            preferredVariant = target,
-            muted = false,
-            fallbackWidth = request.media.width,
-            fallbackHeight = request.media.height,
-        )
+        val target = preferredVariant
+        if (target != null) {
+            OjoPlayerPool.prepareOrReuse(
+                context = context,
+                postId = request.postId,
+                variants = requestDedupedVariants,
+                preferredVariant = target,
+                muted = false,
+                fallbackWidth = request.media.width,
+                fallbackHeight = request.media.height,
+            )
+        } else {
+            OjoPlayerPool.triggerRefreshForMissingStream(
+                context = context,
+                postId = request.postId,
+                muted = false,
+                fallbackWidth = request.media.width,
+                fallbackHeight = request.media.height,
+            )
+        }
+    }
+
+    val rawActiveVariants = if (playerState.activePostId == request.postId && playerState.variants.isNotEmpty()) {
+        playerState.variants
+    } else {
+        requestDedupedVariants
+    }
+    val availableVariants = remember(rawActiveVariants) {
+        WeiboFeedParser.dedupeVideoVariants(rawActiveVariants)
+    }
+    val activeVariant = playerState.activeVariant ?: preferredVariant
+
+    // Select lowest-bitrate / lowest-resolution progressive MP4 for real-time frame preview player
+    val previewVariant = remember(availableVariants, activeVariant?.url) {
+        val validMp4s = availableVariants.filter {
+            !it.isHls && it.url.isNotBlank() && !WeiboFeedParser.isVideoUrlExpired(it.url)
+        }
+        val mp4Pool = validMp4s.ifEmpty {
+            availableVariants.filter { !it.isHls && it.url.isNotBlank() }
+        }
+        mp4Pool.minByOrNull { it.height.takeIf { h -> h > 0 } ?: Int.MAX_VALUE }
+            ?: availableVariants.firstOrNull { it.url.isNotBlank() }
+    }
+
+    // Independent muted lightweight secondary ExoPlayer for keyframe preview window
+    var previewHasFrame by remember { mutableStateOf(false) }
+    val previewPlayer = remember(context) {
+        val httpFactory = DefaultHttpDataSource.Factory()
+            .setUserAgent(WeiboHttpClient.MOBILE_USER_AGENT)
+            .setDefaultRequestProperties(
+                mapOf("Referer" to WeiboHttpClient.MOBILE_ORIGIN_REFERER),
+            )
+            .setAllowCrossProtocolRedirects(true)
+        ExoPlayer.Builder(context.applicationContext)
+            .setMediaSourceFactory(DefaultMediaSourceFactory(httpFactory))
+            .build()
+            .apply {
+                setSeekParameters(SeekParameters.CLOSEST_SYNC)
+                repeatMode = Player.REPEAT_MODE_OFF
+                volume = 0f
+                playWhenReady = false
+            }
+    }
+
+    DisposableEffect(previewPlayer) {
+        val listener = object : Player.Listener {
+            override fun onRenderedFirstFrame() {
+                previewHasFrame = true
+            }
+        }
+        previewPlayer.addListener(listener)
+        onDispose {
+            previewPlayer.removeListener(listener)
+            runCatching {
+                previewPlayer.stop()
+                previewPlayer.release()
+            }
+        }
+    }
+
+    LaunchedEffect(previewVariant?.url) {
+        val url = previewVariant?.url.orEmpty()
+        previewHasFrame = false
+        if (url.isNotBlank()) {
+            previewPlayer.setMediaItem(MediaItem.fromUri(url))
+            previewPlayer.prepare()
+            previewPlayer.playWhenReady = false
+        } else {
+            previewPlayer.stop()
+            previewPlayer.clearMediaItems()
+        }
     }
 
     var controlsVisible by remember { mutableStateOf(false) }
     var interactionTick by remember { mutableIntStateOf(0) }
-    var isSeekingBySlider by remember { mutableStateOf(false) }
-    var sliderProgress by remember { mutableFloatStateOf(0f) }
+
+    // Unified scrubbing state (supports both direct bar drag & lower-half blind swipe)
+    var isScrubbing by remember { mutableStateOf(false) }
+    var isBlindScrubbing by remember { mutableStateOf(false) }
+    var scrubOriginPosMs by remember { mutableLongStateOf(0L) }
+    var scrubTargetPosMs by remember { mutableLongStateOf(0L) }
+    var scrubThumbFraction by remember { mutableFloatStateOf(0f) }
 
     var currentPosMs by remember { mutableLongStateOf(0L) }
     var bufferedPosMs by remember { mutableLongStateOf(0L) }
@@ -207,7 +360,25 @@ fun FullscreenVideoPlayer(
         mutableLongStateOf((request.media.videoDurationSeconds * 1000L).coerceAtLeast(0L))
     }
 
-    // Gesture HUD state
+    // Throttled 90ms keyframe preview seek while scrubbing (main player keeps playing continuously!)
+    val latestScrubTargetMs by rememberUpdatedState(scrubTargetPosMs)
+    LaunchedEffect(isScrubbing, previewVariant?.url) {
+        if (!isScrubbing || previewVariant?.url.isNullOrBlank()) return@LaunchedEffect
+        var lastSeekPos = -1L
+        var lastSeekUptime = 0L
+        while (isScrubbing) {
+            val target = latestScrubTargetMs
+            val now = SystemClock.uptimeMillis()
+            if (target != lastSeekPos && now - lastSeekUptime >= 90L) {
+                previewPlayer.seekTo(target)
+                lastSeekPos = target
+                lastSeekUptime = now
+            }
+            delay(30L)
+        }
+    }
+
+    // Gesture HUD state (brightness / volume / orientation only; seek uses frame preview window)
     var hudText by remember { mutableStateOf<String?>(null) }
     var hudIconType by remember { mutableStateOf(GestureZone.NONE) }
     var hudSeq by remember { mutableIntStateOf(0) }
@@ -217,9 +388,20 @@ fun FullscreenVideoPlayer(
     var toastSeq by remember { mutableIntStateOf(0) }
     var isDownloading by remember { mutableStateOf(false) }
 
-    // Long-press bubble picker state
+    // Long-press bubble picker state (root-level overlay with absolute coordinate hit-testing)
     var activeBubble by remember { mutableStateOf(ActiveBubbleType.NONE) }
-    var bubblePreviewIndex by remember { mutableIntStateOf(0) }
+    var bubbleHighlightedRow by remember { mutableIntStateOf(-1) }
+    var speedPillBounds by remember { mutableStateOf(Rect.Zero) }
+    var qualityPillBounds by remember { mutableStateOf(Rect.Zero) }
+    var bubbleBoundsInRoot by remember { mutableStateOf(Rect.Zero) }
+    var bubbleSizePx by remember { mutableStateOf(IntSize.Zero) }
+    val optionYRanges = remember { mutableStateMapOf<Int, ClosedFloatingPointRange<Float>>() }
+
+    // Track progress bar root position & width for accurate preview window clamping
+    var controlsBarTopY by remember { mutableFloatStateOf(0f) }
+    var controlsBarHorizontalBounds by remember { mutableStateOf(Rect.Zero) }
+    var blindTrackTopY by remember { mutableFloatStateOf(0f) }
+    var rootSizePx by remember { mutableStateOf(IntSize.Zero) }
 
     // Orientation tracking
     var isLandscapeMode by remember { mutableStateOf(false) }
@@ -253,7 +435,6 @@ fun FullscreenVideoPlayer(
         }
     }
 
-    // Auto-hide HUD after short pause
     LaunchedEffect(hudSeq) {
         if (hudText != null) {
             delay(1_100L)
@@ -269,27 +450,28 @@ fun FullscreenVideoPlayer(
     }
 
     // Auto-hide controls after 3 seconds of inactivity (paused during scrubbing or bubble drag)
-    LaunchedEffect(controlsVisible, interactionTick, isSeekingBySlider, activeBubble, playerState.isEnded) {
-        if (controlsVisible && !isSeekingBySlider && activeBubble == ActiveBubbleType.NONE && !playerState.isEnded) {
+    LaunchedEffect(controlsVisible, interactionTick, isScrubbing, activeBubble, playerState.isEnded) {
+        if (controlsVisible && !isScrubbing && activeBubble == ActiveBubbleType.NONE && !playerState.isEnded) {
             delay(3_000L)
             controlsVisible = false
         }
     }
 
-    // Poll playback position & buffered progress smoothly
-    LaunchedEffect(request.postId, playerState.isPlaying, playerState.isEnded, isSeekingBySlider) {
+    // Poll playback position & buffered progress smoothly (main player stays playing during scrub)
+    LaunchedEffect(request.postId, playerState.isPlaying, playerState.isEnded) {
         while (true) {
             val player = OjoPlayerPool.currentPlayer
-            if (player != null && !isSeekingBySlider) {
+            if (player != null) {
                 val pos = player.currentPosition.coerceAtLeast(0L)
                 val buf = player.bufferedPosition.coerceAtLeast(0L)
                 val dur = player.duration.takeIf { it > 0L }
+                    ?: playerState.durationMs.takeIf { it > 0L }
                     ?: (request.media.videoDurationSeconds * 1000L).coerceAtLeast(0L)
                 currentPosMs = pos
                 bufferedPosMs = buf
                 totalDurationMs = dur
             }
-            delay(250L)
+            delay(200L)
         }
     }
 
@@ -333,12 +515,10 @@ fun FullscreenVideoPlayer(
         controller?.isAppearanceLightNavigationBars = false
         activityController?.isAppearanceLightStatusBars = false
         activityController?.isAppearanceLightNavigationBars = false
-        // Default entry hides system bars & chrome completely
         controller?.hide(WindowInsetsCompat.Type.systemBars())
         activityController?.hide(WindowInsetsCompat.Type.systemBars())
 
         onDispose {
-            // Restore portrait / original orientation and re-mute when returning to inline feed
             activity?.requestedOrientation = prevOrientation
             OjoPlayerPool.setMuted(true)
             controller?.systemBarsBehavior = prevBehavior
@@ -377,25 +557,23 @@ fun FullscreenVideoPlayer(
         } else {
             ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
         }
-        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        crownHaptic.rowCross()
         showHud(GestureZone.ORIENTATION, if (nextLandscape) "横屏全屏" else "竖屏模式")
     }
 
-    val isLandscapeVideo = remember(
-        playerState.videoWidth,
-        playerState.videoHeight,
-        request.media.width,
-        request.media.height,
-    ) {
-        val w = if (playerState.videoWidth > 0) playerState.videoWidth else request.media.width
-        val h = if (playerState.videoHeight > 0) playerState.videoHeight else request.media.height
-        w > 0 && h > 0 && w > h
+    val resolvedVideoWidth = if (playerState.videoWidth > 0) playerState.videoWidth else request.media.width
+    val resolvedVideoHeight = if (playerState.videoHeight > 0) playerState.videoHeight else request.media.height
+    val isLandscapeVideo = remember(resolvedVideoWidth, resolvedVideoHeight) {
+        resolvedVideoWidth > 0 && resolvedVideoHeight > 0 && resolvedVideoWidth > resolvedVideoHeight
     }
 
-    // Back / system edge swipe closes fullscreen player and restores portrait orientation
     BackHandler(enabled = true) {
         if (activeBubble != ActiveBubbleType.NONE) {
             activeBubble = ActiveBubbleType.NONE
+            bubbleHighlightedRow = -1
+            optionYRanges.clear()
+            bubbleBoundsInRoot = Rect.Zero
+            bubbleSizePx = IntSize.Zero
         } else if (isLandscapeMode) {
             isLandscapeMode = false
             activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
@@ -410,28 +588,77 @@ fun FullscreenVideoPlayer(
     val latestActiveBubble by rememberUpdatedState(activeBubble)
 
     val edgeGuardPx = remember(density) { with(density) { 24.dp.toPx() } }
-    val zoneDividerGapPx = remember(density) { with(density) { 14.dp.toPx() } }
-    val dragSlopPx = remember(density) { with(density) { 12.dp.toPx() } }
+    val crownStepPx = remember(density) { with(density) { 9.dp.toPx() } }
+    val touchSlopPx = remember(context) { ViewConfiguration.get(context).scaledTouchSlop.toFloat() }
+    val cancelHorizontalPx = remember(density) { with(density) { 72.dp.toPx() } }
 
     val activePlayer = OjoPlayerPool.currentPlayer
-    val availableVariants = remember(playerState.variants, request.media.videoVariants) {
-        if (playerState.variants.isNotEmpty()) playerState.variants else request.media.videoVariants
-    }
-    val activeVariant = playerState.activeVariant ?: preferredVariant
     val speedOptions = PlaybackSpeedOptions
     val currentSpeedIndex = remember(playerState.playbackSpeed) {
         speedOptions.indexOfFirst { abs(it - playerState.playbackSpeed) < 0.05f }.coerceAtLeast(1)
     }
     val currentQualityIndex = remember(activeVariant?.url, availableVariants) {
-        availableVariants.indexOfFirst { it.url == activeVariant?.url }.coerceAtLeast(0)
+        val byUrl = availableVariants.indexOfFirst { it.url == activeVariant?.url }
+        if (byUrl >= 0) {
+            byUrl
+        } else {
+            availableVariants.indexOfFirst { it.label == activeVariant?.label }.coerceAtLeast(0)
+        }
     }
 
-    val remainingMs = (totalDurationMs - currentPosMs).coerceAtLeast(0L)
+    // Bubble rows arranged ergonomically top-to-bottom (higher speed / higher quality at top)
+    val speedBubbleOptions = remember {
+        speedOptions.indices.reversed().map { idx ->
+            BubbleOption(label = formatSpeedLabel(speedOptions[idx]), valueIndex = idx)
+        }
+    }
+    val qualityBubbleOptions = remember(availableVariants) {
+        availableVariants.indices.map { idx ->
+            BubbleOption(label = availableVariants[idx].label, valueIndex = idx)
+        }
+    }
+
+    val onSelectSpeed: (Int) -> Unit = { idx ->
+        val nextSpeed = speedOptions.getOrNull(idx)
+        if (nextSpeed != null) {
+            OjoPlayerPool.setPlaybackSpeed(nextSpeed)
+            showToast("倍速 ${formatSpeedLabel(nextSpeed)}")
+        }
+        interactionTick++
+    }
+    val onSelectQuality: (Int) -> Unit = { idx ->
+        val nextVariant = availableVariants.getOrNull(idx)
+        if (nextVariant != null) {
+            OjoPlayerPool.switchVariant(nextVariant)
+            showToast("清晰度切换至 ${nextVariant.label}")
+        }
+        interactionTick++
+    }
+
+    val displayedPlayedFraction = if (isScrubbing) {
+        scrubThumbFraction
+    } else if (totalDurationMs > 0L) {
+        (currentPosMs.toFloat() / totalDurationMs.toFloat()).coerceIn(0f, 1f)
+    } else {
+        0f
+    }
+    val originMarkerFraction = if (isScrubbing && totalDurationMs > 0L) {
+        (scrubOriginPosMs.toFloat() / totalDurationMs.toFloat()).coerceIn(0f, 1f)
+    } else {
+        null
+    }
+    val bufferedFraction = if (totalDurationMs > 0L) {
+        (bufferedPosMs.toFloat() / totalDurationMs.toFloat()).coerceIn(0f, 1f)
+    } else {
+        0f
+    }
+    val remainingMs = (totalDurationMs - (if (isScrubbing) scrubTargetPosMs else currentPosMs)).coerceAtLeast(0L)
 
     BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
-            .background(PlayerBgBlack),
+            .background(PlayerBgBlack)
+            .onSizeChanged { rootSizePx = it },
     ) {
         // Video surface seamlessly reusing ExoPlayer from OjoPlayerPool
         if (activePlayer != null) {
@@ -458,11 +685,15 @@ fun FullscreenVideoPlayer(
             )
         }
 
-        // 4-zone blind gesture layer with edge & inter-zone safety isolation bands
+        // Blind gesture layer:
+        // - Lower half (50% ~ 92% height) horizontal swipe scrubs progress with live frame preview
+        // - Left / Right 1/3 vertical swipe adjusts brightness / volume
+        // - Middle 1/3 downward swipe toggles landscape/portrait (landscape videos only)
+        // First-frame axis locking after touchSlop ensures smooth coexistence.
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .pointerInput(edgeGuardPx, zoneDividerGapPx, dragSlopPx) {
+                .pointerInput(edgeGuardPx, touchSlopPx, crownStepPx) {
                     var lastTapTime = 0L
                     var singleTapJob: kotlinx.coroutines.Job? = null
 
@@ -470,22 +701,20 @@ fun FullscreenVideoPlayer(
                         val down = awaitFirstDown(requireUnconsumed = false)
                         if (latestActiveBubble != ActiveBubbleType.NONE) return@awaitEachGesture
 
-                        val w = size.width.toFloat()
-                        val h = size.height.toFloat()
+                        val w = size.width.toFloat().coerceAtLeast(1f)
+                        val h = size.height.toFloat().coerceAtLeast(1f)
                         val startX = down.position.x
                         val startY = down.position.y
 
-                        // Edge safety isolation band for system back gestures
                         val inEdgeGuard = startX < edgeGuardPx ||
                             startX > w - edgeGuardPx ||
                             startY < edgeGuardPx ||
                             startY > h - edgeGuardPx
 
-                        val isBottomThird = startY > h * 0.66f + zoneDividerGapPx * 0.5f
-                        val isLeftThird = startX < w * 0.33f - zoneDividerGapPx * 0.5f
-                        val isRightThird = startX > w * 0.67f + zoneDividerGapPx * 0.5f
-                        val isMiddleThird = startX > w * 0.33f + zoneDividerGapPx * 0.5f &&
-                            startX < w * 0.67f - zoneDividerGapPx * 0.5f
+                        val inSeekBand = startY in (h * 0.50f)..(h * 0.92f)
+                        val isLeftThird = startX < w * 0.33f
+                        val isRightThird = startX > w * 0.67f
+                        val isMiddleThird = !isLeftThird && !isRightThird
 
                         var activeZone = GestureZone.NONE
                         var totalDx = 0f
@@ -493,8 +722,12 @@ fun FullscreenVideoPlayer(
                         var startBrightness = currentBrightness
                         var startVolume = audioManager?.getStreamVolume(AudioManager.STREAM_MUSIC) ?: 0
                         val maxVolume = (audioManager?.getStreamMaxVolume(AudioManager.STREAM_MUSIC) ?: 15).coerceAtLeast(1)
-                        var seekStartPos = OjoPlayerPool.currentPlayer?.currentPosition?.coerceAtLeast(0L) ?: 0L
-                        var seekTargetPos = seekStartPos
+                        var seekStartPos = 0L
+                        var seekTargetPos = 0L
+                        var lastCrownStep = 0
+                        var lastDeltaMs = 0L
+                        var movedAwayFromOrigin = false
+                        var edgePulseState = 0 // -1 start, 1 end, 0 middle
                         var orientationTriggered = false
 
                         while (true) {
@@ -503,8 +736,10 @@ fun FullscreenVideoPlayer(
                             if (!change.pressed) {
                                 if (activeZone == GestureZone.SEEK) {
                                     OjoPlayerPool.seekTo(seekTargetPos)
+                                    currentPosMs = seekTargetPos
+                                    isScrubbing = false
+                                    isBlindScrubbing = false
                                 } else if (activeZone == GestureZone.NONE) {
-                                    // Tap vs double-tap detection
                                     val now = System.currentTimeMillis()
                                     if (now - lastTapTime < 260L) {
                                         singleTapJob?.cancel()
@@ -533,24 +768,36 @@ fun FullscreenVideoPlayer(
                             if (activeZone == GestureZone.NONE) {
                                 val absX = abs(totalDx)
                                 val absY = abs(totalDy)
-                                if (absX > dragSlopPx || absY > dragSlopPx) {
+                                if (absX > touchSlopPx || absY > touchSlopPx) {
                                     activeZone = when {
-                                        isBottomThird && absX > absY * 1.2f -> GestureZone.SEEK
-                                        !isBottomThird && isLeftThird && absY > absX * 1.25f -> GestureZone.BRIGHTNESS
-                                        !isBottomThird && isRightThird && absY > absX * 1.25f -> GestureZone.VOLUME
-                                        !isBottomThird && isMiddleThird && totalDy > dragSlopPx && absY > absX * 1.4f -> {
-                                            // Only landscape videos respond to middle-zone downward swipe!
-                                            if (latestIsLandscapeVideo) GestureZone.ORIENTATION else GestureZone.NONE
+                                        inSeekBand && absX > absY -> GestureZone.SEEK
+                                        absY > absX && isLeftThird -> GestureZone.BRIGHTNESS
+                                        absY > absX && isRightThird -> GestureZone.VOLUME
+                                        absY > absX && isMiddleThird && totalDy > 0f && latestIsLandscapeVideo -> {
+                                            GestureZone.ORIENTATION
                                         }
                                         else -> GestureZone.NONE
                                     }
-                                    if (activeZone == GestureZone.SEEK) {
-                                        seekStartPos = OjoPlayerPool.currentPlayer?.currentPosition?.coerceAtLeast(0L) ?: 0L
-                                        seekTargetPos = seekStartPos
-                                    } else if (activeZone == GestureZone.BRIGHTNESS) {
-                                        startBrightness = currentBrightness
-                                    } else if (activeZone == GestureZone.VOLUME) {
-                                        startVolume = audioManager?.getStreamVolume(AudioManager.STREAM_MUSIC) ?: 0
+                                    when (activeZone) {
+                                        GestureZone.SEEK -> {
+                                            seekStartPos = OjoPlayerPool.currentPlayer?.currentPosition?.coerceAtLeast(0L) ?: currentPosMs
+                                            seekTargetPos = seekStartPos
+                                            val dur = latestTotalDuration.coerceAtLeast(1_000L)
+                                            scrubOriginPosMs = seekStartPos
+                                            scrubTargetPosMs = seekTargetPos
+                                            scrubThumbFraction = (seekTargetPos.toFloat() / dur.toFloat()).coerceIn(0f, 1f)
+                                            isScrubbing = true
+                                            isBlindScrubbing = !controlsVisible
+                                            lastCrownStep = 0
+                                            lastDeltaMs = 0L
+                                            movedAwayFromOrigin = false
+                                            edgePulseState = 0
+                                        }
+                                        GestureZone.BRIGHTNESS -> startBrightness = currentBrightness
+                                        GestureZone.VOLUME -> {
+                                            startVolume = audioManager?.getStreamVolume(AudioManager.STREAM_MUSIC) ?: 0
+                                        }
+                                        else -> Unit
                                     }
                                 }
                             }
@@ -579,17 +826,44 @@ fun FullscreenVideoPlayer(
                                 GestureZone.SEEK -> {
                                     change.consume()
                                     val dur = latestTotalDuration.coerceAtLeast(1_000L)
-                                    val deltaMs = ((totalDx / w) * 90_000f).toLong()
+                                    val maxSpanMs = dur.coerceIn(15_000L, 120_000L)
+                                    val deltaMs = ((totalDx / w) * maxSpanMs.toFloat()).toLong()
                                     seekTargetPos = (seekStartPos + deltaMs).coerceIn(0L, dur)
-                                    val sign = if (deltaMs >= 0L) "+" else "-"
-                                    showHud(
-                                        GestureZone.SEEK,
-                                        "${formatDurationMs(seekTargetPos)} / ${formatDurationMs(dur)} ($sign${formatDurationMs(abs(deltaMs))})",
-                                    )
+                                    val actualDeltaMs = seekTargetPos - seekStartPos
+                                    scrubTargetPosMs = seekTargetPos
+                                    scrubThumbFraction = (seekTargetPos.toFloat() / dur.toFloat()).coerceIn(0f, 1f)
+
+                                    val currentStep = (totalDx / crownStepPx).toInt()
+                                    val newEdgeState = when {
+                                        seekTargetPos <= 0L -> -1
+                                        seekTargetPos >= dur -> 1
+                                        else -> 0
+                                    }
+                                    if (abs(actualDeltaMs) > 800L) {
+                                        movedAwayFromOrigin = true
+                                    }
+                                    val crossedOrigin = movedAwayFromOrigin && (
+                                        (lastDeltaMs < 0L && actualDeltaMs >= 0L) ||
+                                            (lastDeltaMs > 0L && actualDeltaMs <= 0L)
+                                        )
+                                    when {
+                                        newEdgeState != 0 && newEdgeState != edgePulseState -> {
+                                            crownHaptic.confirm()
+                                        }
+                                        crossedOrigin -> {
+                                            crownHaptic.confirm()
+                                        }
+                                        currentStep != lastCrownStep -> {
+                                            crownHaptic.tick()
+                                        }
+                                    }
+                                    lastCrownStep = currentStep
+                                    lastDeltaMs = actualDeltaMs
+                                    edgePulseState = newEdgeState
                                 }
                                 GestureZone.ORIENTATION -> {
                                     change.consume()
-                                    if (!orientationTriggered && totalDy > dragSlopPx * 4.2f) {
+                                    if (!orientationTriggered && totalDy > touchSlopPx * 4.2f) {
                                         orientationTriggered = true
                                         latestToggleOrientation()
                                     }
@@ -601,8 +875,11 @@ fun FullscreenVideoPlayer(
                 },
         )
 
-        // Buffering indicator when loading stream
-        if (playerState.isBuffering && !playerState.isEnded && playerState.errorMessage == null) {
+        // Buffering indicator when loading or silently refreshing expired stream
+        if ((playerState.isBuffering || playerState.isRefreshingStream) &&
+            !playerState.isEnded &&
+            playerState.errorMessage == null
+        ) {
             OjoDangoWaveLoadingIndicator(
                 compact = true,
                 modifier = Modifier.align(Alignment.Center),
@@ -620,7 +897,7 @@ fun FullscreenVideoPlayer(
                     .size(64.dp)
                     .clip(CircleShape)
                     .clickable {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        crownHaptic.rowCross()
                         OjoPlayerPool.replay()
                         controlsVisible = false
                     },
@@ -654,10 +931,10 @@ fun FullscreenVideoPlayer(
             }
         }
 
-        // Soft centered HUD for brightness / volume / seek preview
+        // Soft centered HUD for brightness / volume / orientation
         val activeHud = hudText
         androidx.compose.animation.AnimatedVisibility(
-            visible = activeHud != null,
+            visible = activeHud != null && !isScrubbing,
             enter = fadeIn(tween(120)),
             exit = fadeOut(tween(180)),
             modifier = Modifier
@@ -707,7 +984,7 @@ fun FullscreenVideoPlayer(
             }
         }
 
-        // Top-most floating toast capsule for save / quality switches
+        // Top-most floating toast capsule for save / speed / quality feedback
         val activeToast = toastMessage
         androidx.compose.animation.AnimatedVisibility(
             visible = activeToast != null,
@@ -717,7 +994,7 @@ fun FullscreenVideoPlayer(
                 .align(Alignment.TopCenter)
                 .statusBarsPadding()
                 .padding(top = 20.dp, start = 24.dp, end = 24.dp)
-                .zIndex(12f),
+                .zIndex(30f),
         ) {
             Surface(
                 shape = RoundedCornerShape(22.dp),
@@ -735,7 +1012,34 @@ fun FullscreenVideoPlayer(
             }
         }
 
-        // Bottom control bar with generous safe padding & spacing
+        // Minimalist bottom track displayed transiently while blind-swiping with controls hidden
+        androidx.compose.animation.AnimatedVisibility(
+            visible = isBlindScrubbing && !controlsVisible,
+            enter = fadeIn(tween(100)),
+            exit = fadeOut(tween(140)),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 22.dp, vertical = 32.dp)
+                .zIndex(14f),
+        ) {
+            XStyleProgressTrackVisual(
+                playedFraction = displayedPlayedFraction,
+                bufferedFraction = bufferedFraction,
+                originMarkerFraction = originMarkerFraction,
+                isScrubbing = true,
+                primaryColor = primaryPurple,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(22.dp)
+                    .onGloballyPositioned { coords ->
+                        blindTrackTopY = coords.positionInRoot().y
+                    },
+            )
+        }
+
+        // Bottom control bar (bubble pickers decoupled to root overlay so Row baseline never shifts)
         androidx.compose.animation.AnimatedVisibility(
             visible = controlsVisible || playerState.isEnded,
             enter = fadeIn(tween(180)),
@@ -785,7 +1089,7 @@ fun FullscreenVideoPlayer(
                                 .background(Color.White.copy(alpha = 0.12f))
                                 .clickable {
                                     interactionTick++
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    crownHaptic.rowCross()
                                     OjoPlayerPool.toggleMute()
                                 },
                             contentAlignment = Alignment.Center,
@@ -803,7 +1107,7 @@ fun FullscreenVideoPlayer(
                                 .size(38.dp)
                                 .clip(CircleShape)
                                 .background(Color.White.copy(alpha = 0.12f))
-                                .clickable(enabled = !isDownloading) {
+                                .clickable(enabled = !isDownloading && availableVariants.isNotEmpty()) {
                                     interactionTick++
                                     isDownloading = true
                                     showToast("正在准备下载最高清 MP4…")
@@ -811,7 +1115,7 @@ fun FullscreenVideoPlayer(
                                         val res = OjoMediaSaveManager.saveVideoToDownloads(
                                             context = context,
                                             videoQualities = availableVariants,
-                                            postId = request.postId,
+                                            postId = request.postId.removePrefix("rt_"),
                                             okHttpClient = okHttpClient,
                                             onProgress = { pct ->
                                                 if (pct % 20 == 0 || pct == 100) {
@@ -848,65 +1152,44 @@ fun FullscreenVideoPlayer(
 
                 Spacer(modifier = Modifier.height(6.dp))
 
-                // Double-layer progress bar (buffered track + dreamy purple played track)
-                val displayedFraction = if (isSeekingBySlider) {
-                    sliderProgress
-                } else if (totalDurationMs > 0L) {
-                    (currentPosMs.toFloat() / totalDurationMs.toFloat()).coerceIn(0f, 1f)
-                } else {
-                    0f
-                }
-                val bufferedFraction = if (totalDurationMs > 0L) {
-                    (bufferedPosMs.toFloat() / totalDurationMs.toFloat()).coerceIn(0f, 1f)
-                } else {
-                    0f
-                }
-
-                Box(
+                // X-style minimalist 3-color thin progress bar with crown haptics & live frame preview
+                XStyleInteractiveScrubber(
+                    playedFraction = displayedPlayedFraction,
+                    bufferedFraction = bufferedFraction,
+                    originMarkerFraction = originMarkerFraction,
+                    isScrubbing = isScrubbing && !isBlindScrubbing,
+                    primaryColor = primaryPurple,
+                    durationMs = totalDurationMs,
+                    currentPosMs = currentPosMs,
+                    crownStepPx = crownStepPx,
+                    crownHaptic = crownHaptic,
+                    onScrubStart = { originMs, targetMs, fraction ->
+                        isBlindScrubbing = false
+                        isScrubbing = true
+                        scrubOriginPosMs = originMs
+                        scrubTargetPosMs = targetMs
+                        scrubThumbFraction = fraction
+                        interactionTick++
+                    },
+                    onScrubMove = { targetMs, fraction ->
+                        scrubTargetPosMs = targetMs
+                        scrubThumbFraction = fraction
+                        interactionTick++
+                    },
+                    onScrubEnd = { finalMs ->
+                        OjoPlayerPool.seekTo(finalMs)
+                        currentPosMs = finalMs
+                        isScrubbing = false
+                        interactionTick++
+                    },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(28.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    // Buffered secondary track
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(3.dp)
-                            .clip(RoundedCornerShape(2.dp))
-                            .background(Color.White.copy(alpha = 0.22f)),
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth(bufferedFraction)
-                                .height(3.dp)
-                                .background(Color.White.copy(alpha = 0.48f)),
-                        )
-                    }
-
-                    Slider(
-                        value = displayedFraction,
-                        onValueChange = { next ->
-                            isSeekingBySlider = true
-                            sliderProgress = next
-                            interactionTick++
-                            val targetMs = (next * totalDurationMs).toLong()
-                            currentPosMs = targetMs
+                        .height(34.dp)
+                        .onGloballyPositioned { coords ->
+                            controlsBarTopY = coords.positionInRoot().y
+                            controlsBarHorizontalBounds = coords.boundsInRoot()
                         },
-                        onValueChangeFinished = {
-                            val targetMs = (sliderProgress * totalDurationMs).toLong()
-                            OjoPlayerPool.seekTo(targetMs)
-                            isSeekingBySlider = false
-                            interactionTick++
-                        },
-                        colors = SliderDefaults.colors(
-                            thumbColor = PlayerPurpleBright,
-                            activeTrackColor = PlayerPurple,
-                            inactiveTrackColor = Color.Transparent,
-                        ),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
+                )
 
                 Spacer(modifier = Modifier.height(6.dp))
 
@@ -923,7 +1206,7 @@ fun FullscreenVideoPlayer(
                             .background(Color.White.copy(alpha = 0.14f))
                             .clickable {
                                 interactionTick++
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                crownHaptic.rowCross()
                                 OjoPlayerPool.togglePlayPause()
                             },
                         contentAlignment = Alignment.Center,
@@ -944,122 +1227,82 @@ fun FullscreenVideoPlayer(
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        // Speed button: tap to cycle, long-press to slide-select anchored glass bubble
-                        Box(contentAlignment = Alignment.BottomCenter) {
-                            androidx.compose.animation.AnimatedVisibility(
-                                visible = activeBubble == ActiveBubbleType.SPEED,
-                                enter = fadeIn(tween(120)) + scaleIn(
-                                    initialScale = 0.85f,
-                                    transformOrigin = TransformOrigin(0.5f, 1f),
-                                ),
-                                exit = fadeOut(tween(120)) + scaleOut(
-                                    targetScale = 0.85f,
-                                    transformOrigin = TransformOrigin(0.5f, 1f),
-                                ),
-                                modifier = Modifier
-                                    .offset(y = (-48).dp)
-                                    .zIndex(20f),
-                            ) {
-                                AnchorGlassBubblePicker(
-                                    labels = speedOptions.map(::formatSpeedLabel),
-                                    highlightedIndex = bubblePreviewIndex,
-                                )
-                            }
-
-                            TapOrHoldSlidePill(
-                                label = formatSpeedLabel(playerState.playbackSpeed),
-                                enabled = true,
-                                optionCount = speedOptions.size,
-                                currentIndex = currentSpeedIndex,
-                                onTap = {
-                                    interactionTick++
-                                    val nextIdx = (currentSpeedIndex + 1) % speedOptions.size
-                                    val nextSpeed = speedOptions[nextIdx]
-                                    OjoPlayerPool.setPlaybackSpeed(nextSpeed)
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    showToast("倍速 ${formatSpeedLabel(nextSpeed)}")
-                                },
-                                onHoldStart = { idx ->
-                                    activeBubble = ActiveBubbleType.SPEED
-                                    bubblePreviewIndex = idx
-                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                },
-                                onHoldMove = { idx ->
-                                    if (bubblePreviewIndex != idx) {
-                                        bubblePreviewIndex = idx
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        // Speed button: tap cycles reliably via rememberUpdatedState; long-press slides upward bubble
+                        TapOrHoldSlidePill(
+                            label = formatSpeedLabel(playerState.playbackSpeed),
+                            enabled = true,
+                            options = speedBubbleOptions,
+                            currentValueIndex = currentSpeedIndex,
+                            cancelHorizontalPx = cancelHorizontalPx,
+                            bubbleBoundsInRoot = if (activeBubble == ActiveBubbleType.SPEED) bubbleBoundsInRoot else Rect.Zero,
+                            optionYRanges = optionYRanges,
+                            onBoundsChanged = { speedPillBounds = it },
+                            onSelectValueIndex = onSelectSpeed,
+                            onHoldStart = {
+                                interactionTick++
+                                optionYRanges.clear()
+                                bubbleBoundsInRoot = Rect.Zero
+                                bubbleSizePx = IntSize.Zero
+                                activeBubble = ActiveBubbleType.SPEED
+                                bubbleHighlightedRow = -1
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            },
+                            onHoldHighlightRowChanged = { row ->
+                                if (bubbleHighlightedRow != row) {
+                                    bubbleHighlightedRow = row
+                                    if (row >= 0) {
+                                        crownHaptic.rowCross()
                                     }
-                                },
-                                onHoldRelease = { idx ->
-                                    activeBubble = ActiveBubbleType.NONE
-                                    if (idx != null) {
-                                        val nextSpeed = speedOptions[idx]
-                                        OjoPlayerPool.setPlaybackSpeed(nextSpeed)
-                                        showToast("倍速 ${formatSpeedLabel(nextSpeed)}")
-                                    }
-                                    interactionTick++
-                                },
-                            )
-                        }
+                                }
+                            },
+                            onHoldEnd = {
+                                activeBubble = ActiveBubbleType.NONE
+                                bubbleHighlightedRow = -1
+                                optionYRanges.clear()
+                                bubbleBoundsInRoot = Rect.Zero
+                                bubbleSizePx = IntSize.Zero
+                                interactionTick++
+                            },
+                        )
 
-                        // Quality button: disabled/grayed out if only 1 variant exists
+                        // Quality button: shows active label; grayed out & non-interactive when <= 1 variant
                         val canSwitchQuality = availableVariants.size > 1
-                        Box(contentAlignment = Alignment.BottomCenter) {
-                            androidx.compose.animation.AnimatedVisibility(
-                                visible = activeBubble == ActiveBubbleType.QUALITY && canSwitchQuality,
-                                enter = fadeIn(tween(120)) + scaleIn(
-                                    initialScale = 0.85f,
-                                    transformOrigin = TransformOrigin(0.5f, 1f),
-                                ),
-                                exit = fadeOut(tween(120)) + scaleOut(
-                                    targetScale = 0.85f,
-                                    transformOrigin = TransformOrigin(0.5f, 1f),
-                                ),
-                                modifier = Modifier
-                                    .offset(y = (-48).dp)
-                                    .zIndex(20f),
-                            ) {
-                                AnchorGlassBubblePicker(
-                                    labels = availableVariants.map { it.label },
-                                    highlightedIndex = bubblePreviewIndex,
-                                )
-                            }
-
-                            TapOrHoldSlidePill(
-                                label = activeVariant?.label ?: "标清",
-                                enabled = canSwitchQuality,
-                                optionCount = availableVariants.size,
-                                currentIndex = currentQualityIndex,
-                                onTap = {
-                                    interactionTick++
-                                    val nextIdx = (currentQualityIndex + 1) % availableVariants.size
-                                    val nextVariant = availableVariants[nextIdx]
-                                    OjoPlayerPool.switchVariant(nextVariant)
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    showToast("清晰度切换至 ${nextVariant.label}")
-                                },
-                                onHoldStart = { idx ->
-                                    activeBubble = ActiveBubbleType.QUALITY
-                                    bubblePreviewIndex = idx
-                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                },
-                                onHoldMove = { idx ->
-                                    if (bubblePreviewIndex != idx) {
-                                        bubblePreviewIndex = idx
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        TapOrHoldSlidePill(
+                            label = activeVariant?.label ?: "标清",
+                            enabled = canSwitchQuality,
+                            options = qualityBubbleOptions,
+                            currentValueIndex = currentQualityIndex,
+                            cancelHorizontalPx = cancelHorizontalPx,
+                            bubbleBoundsInRoot = if (activeBubble == ActiveBubbleType.QUALITY) bubbleBoundsInRoot else Rect.Zero,
+                            optionYRanges = optionYRanges,
+                            onBoundsChanged = { qualityPillBounds = it },
+                            onSelectValueIndex = onSelectQuality,
+                            onHoldStart = {
+                                interactionTick++
+                                optionYRanges.clear()
+                                bubbleBoundsInRoot = Rect.Zero
+                                bubbleSizePx = IntSize.Zero
+                                activeBubble = ActiveBubbleType.QUALITY
+                                bubbleHighlightedRow = -1
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            },
+                            onHoldHighlightRowChanged = { row ->
+                                if (bubbleHighlightedRow != row) {
+                                    bubbleHighlightedRow = row
+                                    if (row >= 0) {
+                                        crownHaptic.rowCross()
                                     }
-                                },
-                                onHoldRelease = { idx ->
-                                    activeBubble = ActiveBubbleType.NONE
-                                    if (idx != null) {
-                                        val nextVariant = availableVariants[idx]
-                                        OjoPlayerPool.switchVariant(nextVariant)
-                                        showToast("清晰度切换至 ${nextVariant.label}")
-                                    }
-                                    interactionTick++
-                                },
-                            )
-                        }
+                                }
+                            },
+                            onHoldEnd = {
+                                activeBubble = ActiveBubbleType.NONE
+                                bubbleHighlightedRow = -1
+                                optionYRanges.clear()
+                                bubbleBoundsInRoot = Rect.Zero
+                                bubbleSizePx = IntSize.Zero
+                                interactionTick++
+                            },
+                        )
 
                         // Rotate button (landscape/portrait toggle)
                         Box(
@@ -1084,44 +1327,422 @@ fun FullscreenVideoPlayer(
                 }
             }
         }
+
+        // Root-level floating real-time video frame preview window above scrubbing thumb
+        if (isScrubbing && totalDurationMs > 0L) {
+            val previewWidthDp = when {
+                isLandscapeVideo -> 160.dp
+                resolvedVideoWidth > 0 && resolvedVideoHeight > 0 -> 90.dp
+                else -> 144.dp
+            }
+            val previewHeightDp = when {
+                isLandscapeVideo -> 90.dp
+                resolvedVideoWidth > 0 && resolvedVideoHeight > 0 -> 144.dp
+                else -> 88.dp
+            }
+            val previewWidthPx = with(density) { previewWidthDp.toPx() }
+            val previewHeightPx = with(density) { previewHeightDp.toPx() }
+            val edgeMarginPx = with(density) { 14.dp.toPx() }
+            val gapAboveBarPx = with(density) { 14.dp.toPx() }
+            val rootW = rootSizePx.width.toFloat().coerceAtLeast(1f)
+            val rootH = rootSizePx.height.toFloat().coerceAtLeast(1f)
+
+            val trackLeft = if (!isBlindScrubbing && controlsBarHorizontalBounds.width > 0f) {
+                controlsBarHorizontalBounds.left
+            } else {
+                with(density) { 22.dp.toPx() }
+            }
+            val trackWidth = if (!isBlindScrubbing && controlsBarHorizontalBounds.width > 0f) {
+                controlsBarHorizontalBounds.width
+            } else {
+                (rootW - with(density) { 44.dp.toPx() }).coerceAtLeast(1f)
+            }
+            val thumbCenterX = trackLeft + scrubThumbFraction * trackWidth
+            val previewX = (thumbCenterX - previewWidthPx / 2f)
+                .coerceIn(edgeMarginPx, (rootW - previewWidthPx - edgeMarginPx).coerceAtLeast(edgeMarginPx))
+
+            val anchorTopY = when {
+                isBlindScrubbing && !controlsVisible && blindTrackTopY > 0f -> blindTrackTopY
+                controlsBarTopY > 0f -> controlsBarTopY
+                else -> rootH - with(density) { 112.dp.toPx() }
+            }
+            val previewY = (anchorTopY - previewHeightPx - gapAboveBarPx).coerceAtLeast(edgeMarginPx)
+
+            val deltaMs = scrubTargetPosMs - scrubOriginPosMs
+            val sign = if (deltaMs >= 0L) "+" else "-"
+            val previewLabel = "${formatDurationMs(scrubTargetPosMs)} ($sign${formatDurationMs(abs(deltaMs))})"
+
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = Color(0xFF140A19),
+                border = BorderStroke(1.dp, PlayerGlassBorder.copy(alpha = 0.72f)),
+                shadowElevation = 10.dp,
+                modifier = Modifier
+                    .zIndex(22f)
+                    .offset { IntOffset(previewX.roundToInt(), previewY.roundToInt()) }
+                    .width(previewWidthDp)
+                    .height(previewHeightDp),
+            ) {
+                Box(modifier = Modifier.fillMaxSize()) {
+                    AndroidView(
+                        factory = { ctx ->
+                            TextureView(ctx).also { tv ->
+                                previewPlayer.setVideoTextureView(tv)
+                            }
+                        },
+                        onRelease = { tv ->
+                            previewPlayer.clearVideoTextureView(tv)
+                        },
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer { alpha = if (previewHasFrame) 1f else 0f },
+                    )
+
+                    if (!previewHasFrame) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(Color(0xFF1D1124)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            CircularProgressIndicator(
+                                strokeWidth = 1.6.dp,
+                                color = PlayerPurpleBright.copy(alpha = 0.7f),
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
+
+                    // Bottom monospace target time & relative offset overlay
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .fillMaxWidth()
+                            .background(
+                                Brush.verticalGradient(
+                                    colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.85f)),
+                                ),
+                            )
+                            .padding(horizontal = 6.dp, vertical = 4.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = previewLabel,
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = Color.White,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+        }
+
+        // Root-level upward floating glass bubble picker (never shifts bottom bar alignment)
+        val bubbleOptions = when (activeBubble) {
+            ActiveBubbleType.SPEED -> speedBubbleOptions
+            ActiveBubbleType.QUALITY -> if (availableVariants.size > 1) qualityBubbleOptions else emptyList()
+            ActiveBubbleType.NONE -> emptyList()
+        }
+        val activeValueIndexForBubble = when (activeBubble) {
+            ActiveBubbleType.SPEED -> currentSpeedIndex
+            ActiveBubbleType.QUALITY -> currentQualityIndex
+            ActiveBubbleType.NONE -> -1
+        }
+        val anchorBounds = when (activeBubble) {
+            ActiveBubbleType.SPEED -> speedPillBounds
+            ActiveBubbleType.QUALITY -> qualityPillBounds
+            ActiveBubbleType.NONE -> Rect.Zero
+        }
+
+        if (activeBubble != ActiveBubbleType.NONE && bubbleOptions.isNotEmpty() && anchorBounds.width > 0f) {
+            val bubbleMarginPx = with(density) { 14.dp.toPx() }
+            val bubbleGapPx = with(density) { 10.dp.toPx() }
+            val estBubbleW = if (bubbleSizePx.width > 0) bubbleSizePx.width.toFloat() else with(density) { 94.dp.toPx() }
+            val estBubbleH = if (bubbleSizePx.height > 0) bubbleSizePx.height.toFloat() else with(density) { (bubbleOptions.size * 34 + 12).dp.toPx() }
+            val rootW = rootSizePx.width.toFloat().coerceAtLeast(1f)
+            val bubbleX = (anchorBounds.center.x - estBubbleW / 2f)
+                .coerceIn(bubbleMarginPx, (rootW - estBubbleW - bubbleMarginPx).coerceAtLeast(bubbleMarginPx))
+            val bubbleY = (anchorBounds.top - estBubbleH - bubbleGapPx).coerceAtLeast(bubbleMarginPx)
+
+            Box(
+                modifier = Modifier
+                    .zIndex(25f)
+                    .offset { IntOffset(bubbleX.roundToInt(), bubbleY.roundToInt()) },
+            ) {
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = activeBubble != ActiveBubbleType.NONE,
+                    enter = fadeIn(tween(110)) + scaleIn(
+                        initialScale = 0.88f,
+                        transformOrigin = TransformOrigin(0.5f, 1f),
+                    ),
+                    exit = fadeOut(tween(100)) + scaleOut(
+                        targetScale = 0.88f,
+                        transformOrigin = TransformOrigin(0.5f, 1f),
+                    ),
+                ) {
+                    AnchorGlassBubblePicker(
+                        options = bubbleOptions,
+                        activeValueIndex = activeValueIndexForBubble,
+                        highlightedRowIndex = bubbleHighlightedRow,
+                        primaryColor = primaryPurple,
+                        onBubblePositioned = { bounds, size ->
+                            bubbleBoundsInRoot = bounds
+                            bubbleSizePx = size
+                        },
+                        onOptionRowPositioned = { rowIdx, yRange ->
+                            optionYRanges[rowIdx] = yRange
+                        },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun XStyleInteractiveScrubber(
+    playedFraction: Float,
+    bufferedFraction: Float,
+    originMarkerFraction: Float?,
+    isScrubbing: Boolean,
+    primaryColor: Color,
+    durationMs: Long,
+    currentPosMs: Long,
+    crownStepPx: Float,
+    crownHaptic: CrownHapticController,
+    onScrubStart: (originMs: Long, targetMs: Long, fraction: Float) -> Unit,
+    onScrubMove: (targetMs: Long, fraction: Float) -> Unit,
+    onScrubEnd: (finalMs: Long) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val latestDurationMs by rememberUpdatedState(durationMs)
+    val latestCurrentPosMs by rememberUpdatedState(currentPosMs)
+    val latestOnScrubStart by rememberUpdatedState(onScrubStart)
+    val latestOnScrubMove by rememberUpdatedState(onScrubMove)
+    val latestOnScrubEnd by rememberUpdatedState(onScrubEnd)
+
+    Box(
+        modifier = modifier.pointerInput(crownStepPx) {
+            awaitEachGesture {
+                val down = awaitFirstDown(requireUnconsumed = false)
+                down.consume()
+                val dur = latestDurationMs.coerceAtLeast(1L)
+                val trackW = size.width.toFloat().coerceAtLeast(1f)
+                val originMs = latestCurrentPosMs.coerceIn(0L, dur)
+                val startFraction = (down.position.x / trackW).coerceIn(0f, 1f)
+                var targetMs = (startFraction * dur).toLong().coerceIn(0L, dur)
+                var lastCrownStep = 0
+                var lastDeltaMs = targetMs - originMs
+                var movedAwayFromOrigin = abs(lastDeltaMs) > 800L
+                var edgePulseState = when {
+                    targetMs <= 0L -> -1
+                    targetMs >= dur -> 1
+                    else -> 0
+                }
+                var cumulativeDx = 0f
+
+                latestOnScrubStart(originMs, targetMs, startFraction)
+                crownHaptic.tick()
+
+                while (true) {
+                    val event = awaitPointerEvent()
+                    val ch = event.changes.firstOrNull { it.id == down.id } ?: break
+                    ch.consume()
+                    if (!ch.pressed) break
+
+                    val dx = ch.positionChange().x
+                    cumulativeDx += dx
+                    val fraction = (ch.position.x / trackW).coerceIn(0f, 1f)
+                    targetMs = (fraction * dur).toLong().coerceIn(0L, dur)
+                    val deltaMs = targetMs - originMs
+
+                    val currentStep = (cumulativeDx / crownStepPx).toInt()
+                    val newEdgeState = when {
+                        targetMs <= 0L -> -1
+                        targetMs >= dur -> 1
+                        else -> 0
+                    }
+                    if (abs(deltaMs) > 800L) {
+                        movedAwayFromOrigin = true
+                    }
+                    val crossedOrigin = movedAwayFromOrigin && (
+                        (lastDeltaMs < 0L && deltaMs >= 0L) ||
+                            (lastDeltaMs > 0L && deltaMs <= 0L)
+                        )
+                    when {
+                        newEdgeState != 0 && newEdgeState != edgePulseState -> crownHaptic.confirm()
+                        crossedOrigin -> crownHaptic.confirm()
+                        currentStep != lastCrownStep -> crownHaptic.tick()
+                    }
+                    lastCrownStep = currentStep
+                    lastDeltaMs = deltaMs
+                    edgePulseState = newEdgeState
+
+                    latestOnScrubMove(targetMs, fraction)
+                }
+
+                latestOnScrubEnd(targetMs)
+            }
+        },
+        contentAlignment = Alignment.Center,
+    ) {
+        XStyleProgressTrackVisual(
+            playedFraction = playedFraction,
+            bufferedFraction = bufferedFraction,
+            originMarkerFraction = originMarkerFraction,
+            isScrubbing = isScrubbing,
+            primaryColor = primaryColor,
+            modifier = Modifier.fillMaxSize(),
+        )
+    }
+}
+
+@Composable
+private fun XStyleProgressTrackVisual(
+    playedFraction: Float,
+    bufferedFraction: Float,
+    originMarkerFraction: Float?,
+    isScrubbing: Boolean,
+    primaryColor: Color,
+    modifier: Modifier = Modifier,
+) {
+    val trackHeight by animateDpAsState(
+        targetValue = if (isScrubbing) 5.dp else 3.dp,
+        animationSpec = tween(durationMillis = 120),
+        label = "videoTrackHeight",
+    )
+    val thumbDiameter by animateDpAsState(
+        targetValue = if (isScrubbing) 14.dp else 10.dp,
+        animationSpec = tween(durationMillis = 120),
+        label = "videoThumbDiameter",
+    )
+
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val centerY = size.height / 2f
+        val trackH = trackHeight.toPx()
+        val trackTop = centerY - trackH / 2f
+        val radius = CornerRadius(trackH / 2f, trackH / 2f)
+
+        // 1) Unbuffered dark gray background rail
+        drawRoundRect(
+            color = TrackUnbufferedColor,
+            topLeft = Offset(0f, trackTop),
+            size = Size(w, trackH),
+            cornerRadius = radius,
+        )
+
+        // 2) Buffered light gray pre-read rail
+        val bufW = (w * bufferedFraction.coerceIn(0f, 1f))
+        if (bufW > 0f) {
+            drawRoundRect(
+                color = TrackBufferedColor,
+                topLeft = Offset(0f, trackTop),
+                size = Size(bufW, trackH),
+                cornerRadius = radius,
+            )
+        }
+
+        // 3) Played dreamy purple rail
+        val playedClamped = playedFraction.coerceIn(0f, 1f)
+        val playedW = w * playedClamped
+        if (playedW > 0f) {
+            drawRoundRect(
+                color = primaryColor,
+                topLeft = Offset(0f, trackTop),
+                size = Size(playedW, trackH),
+                cornerRadius = radius,
+            )
+        }
+
+        // 4) Semi-transparent origin jump dot during scrubbing
+        if (originMarkerFraction != null) {
+            val originX = (w * originMarkerFraction.coerceIn(0f, 1f))
+            drawCircle(
+                color = Color.White.copy(alpha = 0.58f),
+                radius = 3.dp.toPx(),
+                center = Offset(originX, centerY),
+            )
+        }
+
+        // 5) Crisp thumb dot (white with subtle primary ring when dragging)
+        val thumbRadius = thumbDiameter.toPx() / 2f
+        val thumbX = playedW.coerceIn(0f, w)
+        drawCircle(
+            color = Color.White,
+            radius = thumbRadius,
+            center = Offset(thumbX, centerY),
+        )
+        if (isScrubbing) {
+            drawCircle(
+                color = primaryColor.copy(alpha = 0.65f),
+                radius = thumbRadius + 1.dp.toPx(),
+                center = Offset(thumbX, centerY),
+                style = Stroke(width = 1.5.dp.toPx()),
+            )
+        }
     }
 }
 
 @Composable
 private fun AnchorGlassBubblePicker(
-    labels: List<String>,
-    highlightedIndex: Int,
+    options: List<BubbleOption>,
+    activeValueIndex: Int,
+    highlightedRowIndex: Int,
+    primaryColor: Color,
+    onBubblePositioned: (Rect, IntSize) -> Unit,
+    onOptionRowPositioned: (Int, ClosedFloatingPointRange<Float>) -> Unit,
 ) {
     Surface(
         shape = RoundedCornerShape(16.dp),
         color = PlayerGlassBg,
         border = BorderStroke(1.dp, PlayerGlassBorder),
         shadowElevation = 10.dp,
+        modifier = Modifier
+            .onGloballyPositioned { coords ->
+                onBubblePositioned(coords.boundsInRoot(), coords.size)
+            },
     ) {
         Column(
             modifier = Modifier
-                .width(90.dp)
+                .width(96.dp)
                 .padding(vertical = 6.dp, horizontal = 6.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
-            labels.forEachIndexed { idx, text ->
-                val selected = idx == highlightedIndex
+            options.forEachIndexed { rowIdx, option ->
+                val isHovered = rowIdx == highlightedRowIndex
+                val isCurrent = option.valueIndex == activeValueIndex
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .onGloballyPositioned { coords ->
+                            val topY = coords.positionInRoot().y
+                            val bottomY = topY + coords.size.height.toFloat()
+                            onOptionRowPositioned(rowIdx, topY..bottomY)
+                        }
                         .clip(RoundedCornerShape(10.dp))
                         .background(
-                            if (selected) PlayerPurple.copy(alpha = 0.72f) else Color.Transparent,
+                            when {
+                                isHovered -> primaryColor.copy(alpha = 0.85f)
+                                isCurrent -> Color.White.copy(alpha = 0.14f)
+                                else -> Color.Transparent
+                            },
                         )
-                        .padding(vertical = 7.dp),
+                        .padding(vertical = 8.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
-                        text = text,
+                        text = option.label,
                         fontSize = 12.5.sp,
-                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                        color = if (selected) Color.White else Color.White.copy(alpha = 0.76f),
+                        fontWeight = if (isHovered || isCurrent) FontWeight.SemiBold else FontWeight.Normal,
+                        color = when {
+                            isHovered -> Color.White
+                            isCurrent -> PlayerPurpleBright
+                            else -> Color.White.copy(alpha = 0.78f)
+                        },
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -1135,18 +1756,29 @@ private fun AnchorGlassBubblePicker(
 private fun TapOrHoldSlidePill(
     label: String,
     enabled: Boolean,
-    optionCount: Int,
-    currentIndex: Int,
-    onTap: () -> Unit,
-    onHoldStart: (Int) -> Unit,
-    onHoldMove: (Int) -> Unit,
-    onHoldRelease: (Int?) -> Unit,
+    options: List<BubbleOption>,
+    currentValueIndex: Int,
+    cancelHorizontalPx: Float,
+    bubbleBoundsInRoot: Rect,
+    optionYRanges: Map<Int, ClosedFloatingPointRange<Float>>,
+    onBoundsChanged: (Rect) -> Unit,
+    onSelectValueIndex: (Int) -> Unit,
+    onHoldStart: () -> Unit,
+    onHoldHighlightRowChanged: (Int) -> Unit,
+    onHoldEnd: () -> Unit,
 ) {
-    val density = LocalDensity.current
-    val itemStepPx = remember(density) { with(density) { 30.dp.toPx() } }
-    val cancelHorizontalPx = remember(density) { with(density) { 96.dp.toPx() } }
-    val latestCurrentIndex by rememberUpdatedState(currentIndex)
-    val latestOptionCount by rememberUpdatedState(optionCount)
+    // Always read live state inside pointerInput so tap cycling never captures stale closures
+    val latestCurrentIndex by rememberUpdatedState(currentValueIndex)
+    val latestOptions by rememberUpdatedState(options)
+    val latestOnSelect by rememberUpdatedState(onSelectValueIndex)
+    val latestOnHoldStart by rememberUpdatedState(onHoldStart)
+    val latestOnHoldHighlight by rememberUpdatedState(onHoldHighlightRowChanged)
+    val latestOnHoldEnd by rememberUpdatedState(onHoldEnd)
+    val latestBubbleBounds by rememberUpdatedState(bubbleBoundsInRoot)
+    val latestOptionYRanges by rememberUpdatedState(optionYRanges)
+
+    var localPillBounds by remember { mutableStateOf(Rect.Zero) }
+    val latestPillBounds by rememberUpdatedState(localPillBounds)
 
     Surface(
         shape = RoundedCornerShape(16.dp),
@@ -1157,21 +1789,25 @@ private fun TapOrHoldSlidePill(
         ),
         modifier = Modifier
             .height(34.dp)
+            .onGloballyPositioned { coords ->
+                val bounds = coords.boundsInRoot()
+                localPillBounds = bounds
+                onBoundsChanged(bounds)
+            }
             .clip(RoundedCornerShape(16.dp))
             .then(
                 if (enabled) {
-                    Modifier.pointerInput(optionCount, itemStepPx, cancelHorizontalPx) {
+                    Modifier.pointerInput(cancelHorizontalPx) {
                         awaitEachGesture {
                             val down = awaitFirstDown(requireUnconsumed = false)
-                            val holdStartPos = down.position
-                            var holdActivated = false
-                            var selectedIdx = latestCurrentIndex.coerceIn(0, (latestOptionCount - 1).coerceAtLeast(0))
+                            down.consume()
 
-                            // Wait up to 180ms to distinguish tap vs long-press slide selection
+                            // Wait up to 180ms to distinguish short tap vs long-press slide selection
                             val releasedEarly = withTimeoutOrNull(180L) {
                                 while (true) {
                                     val event = awaitPointerEvent()
                                     val ch = event.changes.firstOrNull { it.id == down.id } ?: return@withTimeoutOrNull true
+                                    ch.consume()
                                     if (!ch.pressed) return@withTimeoutOrNull true
                                 }
                                 @Suppress("UNREACHABLE_CODE")
@@ -1179,13 +1815,16 @@ private fun TapOrHoldSlidePill(
                             } ?: false
 
                             if (releasedEarly) {
-                                onTap()
+                                val count = latestOptions.size
+                                if (count > 0) {
+                                    val nextIdx = (latestCurrentIndex + 1) % count
+                                    latestOnSelect(nextIdx)
+                                }
                                 return@awaitEachGesture
                             }
 
-                            holdActivated = true
-                            onHoldStart(selectedIdx)
-                            var cancelled = false
+                            latestOnHoldStart()
+                            var currentHitRow = -1
 
                             while (true) {
                                 val event = awaitPointerEvent()
@@ -1193,25 +1832,37 @@ private fun TapOrHoldSlidePill(
                                 ch.consume()
                                 if (!ch.pressed) break
 
-                                val dx = abs(ch.position.x - holdStartPos.x)
-                                if (dx > cancelHorizontalPx) {
-                                    cancelled = true
+                                val pillRect = latestPillBounds
+                                val fingerRootX = pillRect.left + ch.position.x
+                                val fingerRootY = pillRect.top + ch.position.y
+
+                                val bRect = latestBubbleBounds
+                                val horizontallyCancelled = bRect.width > 0f && (
+                                    fingerRootX < bRect.left - cancelHorizontalPx ||
+                                        fingerRootX > bRect.right + cancelHorizontalPx
+                                    )
+
+                                val nextHitRow = if (horizontallyCancelled) {
+                                    -1
                                 } else {
-                                    cancelled = false
-                                    val dy = ch.position.y - holdStartPos.y
-                                    val deltaSteps = (dy / itemStepPx).roundToInt()
-                                    val nextIdx = (latestCurrentIndex + deltaSteps)
-                                        .coerceIn(0, (latestOptionCount - 1).coerceAtLeast(0))
-                                    if (nextIdx != selectedIdx) {
-                                        selectedIdx = nextIdx
-                                        onHoldMove(nextIdx)
-                                    }
+                                    latestOptionYRanges.entries
+                                        .firstOrNull { (_, range) -> fingerRootY >= range.start && fingerRootY <= range.endInclusive }
+                                        ?.key ?: -1
+                                }
+
+                                if (nextHitRow != currentHitRow) {
+                                    currentHitRow = nextHitRow
+                                    latestOnHoldHighlight(nextHitRow)
                                 }
                             }
 
-                            if (holdActivated) {
-                                onHoldRelease(if (cancelled) null else selectedIdx)
+                            if (currentHitRow >= 0) {
+                                val chosen = latestOptions.getOrNull(currentHitRow)
+                                if (chosen != null) {
+                                    latestOnSelect(chosen.valueIndex)
+                                }
                             }
+                            latestOnHoldEnd()
                         }
                     }
                 } else {

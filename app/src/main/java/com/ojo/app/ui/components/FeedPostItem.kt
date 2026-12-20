@@ -931,8 +931,11 @@ internal fun InlineVideoCard(
     val onDownloadVideo = LocalOnDownloadVideo.current
 
     val playerState by OjoPlayerPool.state.collectAsStateWithLifecycle()
-    val preferredVariant = remember(video.videoVariants, qualityConfig, networkType) {
-        MediaQualityManager.selectPreferredVideoVariant(video.videoVariants, qualityConfig, networkType)
+    val dedupedVariants = remember(video.videoVariants) {
+        WeiboFeedParser.dedupeVideoVariants(video.videoVariants)
+    }
+    val preferredVariant = remember(dedupedVariants, qualityConfig, networkType) {
+        MediaQualityManager.selectPreferredVideoVariant(dedupedVariants, qualityConfig, networkType)
     }
 
     val isThisActiveInline = postId.isNotBlank() &&
@@ -953,7 +956,7 @@ internal fun InlineVideoCard(
             OjoPlayerPool.prepareOrReuse(
                 context = context,
                 postId = postId,
-                variants = video.videoVariants,
+                variants = dedupedVariants,
                 preferredVariant = preferredVariant,
                 muted = shouldMute,
                 fallbackWidth = video.width,
@@ -1007,11 +1010,11 @@ internal fun InlineVideoCard(
             .clip(RoundedCornerShape(12.dp))
             .background(MaterialTheme.colorScheme.surfaceContainerHigh)
             .clickable {
-                if (preferredVariant != null && onOpenFullscreen != null) {
+                if ((preferredVariant != null || postId.isNotBlank()) && onOpenFullscreen != null) {
                     onOpenFullscreen(
                         VideoPlayerRequest(
-                            postId = postId.ifBlank { preferredVariant.url },
-                            media = video,
+                            postId = postId.ifBlank { preferredVariant?.url.orEmpty() },
+                            media = video.copy(videoVariants = dedupedVariants),
                         ),
                     )
                 } else {
@@ -1074,11 +1077,11 @@ internal fun InlineVideoCard(
                     .clickable {
                         if (isEndedHere && isThisActiveInline) {
                             OjoPlayerPool.replay()
-                        } else if (preferredVariant != null && onOpenFullscreen != null) {
+                        } else if ((preferredVariant != null || postId.isNotBlank()) && onOpenFullscreen != null) {
                             onOpenFullscreen(
                                 VideoPlayerRequest(
-                                    postId = postId.ifBlank { preferredVariant.url },
-                                    media = video,
+                                    postId = postId.ifBlank { preferredVariant?.url.orEmpty() },
+                                    media = video.copy(videoVariants = dedupedVariants),
                                 ),
                             )
                         }

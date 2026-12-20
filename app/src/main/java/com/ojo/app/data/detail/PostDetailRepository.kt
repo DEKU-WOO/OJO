@@ -6,6 +6,9 @@ import android.graphics.BitmapFactory
 import android.net.Uri
 import com.ojo.app.data.db.dao.PostDao
 import com.ojo.app.data.db.entity.PostEntity
+import com.ojo.app.data.db.model.MediaType
+import com.ojo.app.data.db.model.PostMediaItem
+import com.ojo.app.data.db.model.RetweetedPostPayload
 import com.ojo.app.data.feed.FeedRepository
 import com.ojo.app.data.feed.WeiboFeedParser
 import com.ojo.app.data.network.PostChangeBus
@@ -14,6 +17,8 @@ import com.ojo.app.data.network.WeiboHttpClient
 import com.ojo.app.diagnostics.OjoAppLogger
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import java.io.ByteArrayOutputStream
 
@@ -51,16 +56,33 @@ class PostDetailRepository(
             val merged = if (local != null) {
                 val resolvedLongText = local.longText ?: freshRemote.longText
                 val resolvedLongHtml = local.longTextHtml ?: freshRemote.longTextHtml
+                val resolvedMediaJson = if (freshRemote.mediaJson.isNotBlank() && freshRemote.mediaJson != "[]") {
+                    freshRemote.mediaJson
+                } else {
+                    local.mediaJson
+                }
+                val resolvedRetweetedJson = mergeRetweetedMediaPreservingLongText(
+                    localRetweetedJson = local.retweetedJson,
+                    freshRetweetedJson = freshRemote.retweetedJson,
+                )
                 val mergedEntity = freshRemote.copy(
                     groupId = local.groupId,
                     insertedAtMillis = local.insertedAtMillis,
                     longText = resolvedLongText,
                     longTextHtml = resolvedLongHtml,
+                    mediaJson = resolvedMediaJson,
+                    retweetedJson = resolvedRetweetedJson,
                 )
                 postDao.updateLikeState(postId, mergedEntity.liked, mergedEntity.attitudesCount)
                 postDao.updateFavoriteState(postId, mergedEntity.favorited)
                 postDao.updateCommentsCount(postId, mergedEntity.commentsCount)
                 postDao.updateRepostsCount(postId, mergedEntity.repostsCount)
+                if (resolvedMediaJson != local.mediaJson) {
+                    postDao.updateMediaJson(postId, resolvedMediaJson)
+                }
+                if (resolvedRetweetedJson != null && resolvedRetweetedJson != local.retweetedJson) {
+                    postDao.updateRetweetedJson(postId, resolvedRetweetedJson)
+                }
                 postChangeBus.emit(
                     PostChangeEvent.LikeChanged(postId, mergedEntity.liked, mergedEntity.attitudesCount),
                 )
@@ -79,6 +101,76 @@ class PostDetailRepository(
             }
             enrichLongTextIfNeeded(merged, updateLocal = local != null)
         }
+    }
+
+    /**
+     * Silently fetches the latest single-status payload (desktop `ajax/statuses/show` first for
+     * complete `playback_list` including 1080P, mobile `statuses/show` fallback), persists the
+     * refreshed video media JSON back to Room [PostDao], and returns the updated video item.
+     */
+    suspend fun refreshVideoMediaForPost(postId: String): PostMediaItem? = withContext(Dispatchers.IO) {
+        val isRetweetKey = postId.startsWith("rt_")
+        val realStatusId = postId.removePrefix("rt_").trim()
+        if (realStatusId.isBlank()) return@withContext null
+
+        val freshRemote = fetchRemoteSingleStatus(realStatusId) ?: return@withContext null
+        val freshMediaList = runCatching {
+            mediaJsonCodec.decodeFromString<List<PostMediaItem>>(freshRemote.mediaJson)
+        }.getOrDefault(emptyList())
+
+        var freshVideo = freshMediaList.firstOrNull { it.type == MediaType.VIDEO && it.videoVariants.isNotEmpty() }
+
+        if (freshMediaList.isNotEmpty()) {
+            // Update direct post rows in Room
+            postDao.updateMediaJson(realStatusId, freshRemote.mediaJson)
+        }
+
+        // If this was a retweeted video (or embedded inside another post's retweetedJson), update parent rows too
+        if (isRetweetKey || freshVideo == null) {
+            val parents = runCatching { postDao.findPostsContainingRetweet(realStatusId) }.getOrDefault(emptyList())
+            parents.forEach { parent ->
+                val rawRt = parent.retweetedJson?.takeIf { it.isNotBlank() } ?: return@forEach
+                val rt = runCatching { mediaJsonCodec.decodeFromString<RetweetedPostPayload>(rawRt) }.getOrNull()
+                    ?: return@forEach
+                if (rt.id == realStatusId && freshMediaList.isNotEmpty()) {
+                    val updatedRt = rt.copy(media = freshMediaList)
+                    runCatching {
+                        postDao.updateRetweetedJson(parent.id, mediaJsonCodec.encodeToString(updatedRt))
+                    }
+                }
+            }
+            if (freshVideo == null && !freshRemote.retweetedJson.isNullOrBlank()) {
+                val rt = runCatching {
+                    mediaJsonCodec.decodeFromString<RetweetedPostPayload>(freshRemote.retweetedJson)
+                }.getOrNull()
+                freshVideo = rt?.media?.firstOrNull { it.type == MediaType.VIDEO && it.videoVariants.isNotEmpty() }
+            }
+        }
+
+        if (freshVideo != null) {
+            OjoAppLogger.i(
+                "VideoRefresh",
+                "已静默刷新视频流 postId=$postId, variants=${freshVideo.videoVariants.joinToString { it.label }}",
+            )
+        }
+        freshVideo
+    }
+
+    private fun mergeRetweetedMediaPreservingLongText(
+        localRetweetedJson: String?,
+        freshRetweetedJson: String?,
+    ): String? {
+        if (freshRetweetedJson.isNullOrBlank()) return localRetweetedJson
+        if (localRetweetedJson.isNullOrBlank()) return freshRetweetedJson
+        return runCatching {
+            val localRt = mediaJsonCodec.decodeFromString<RetweetedPostPayload>(localRetweetedJson)
+            val freshRt = mediaJsonCodec.decodeFromString<RetweetedPostPayload>(freshRetweetedJson)
+            val mergedRt = freshRt.copy(
+                longText = localRt.longText ?: freshRt.longText,
+                media = if (freshRt.media.isNotEmpty()) freshRt.media else localRt.media,
+            )
+            mediaJsonCodec.encodeToString(mergedRt)
+        }.getOrDefault(freshRetweetedJson)
     }
 
     private suspend fun enrichLongTextIfNeeded(
@@ -112,7 +204,18 @@ class PostDetailRepository(
     }
 
     private suspend fun fetchRemoteSingleStatus(postId: String): PostEntity? {
-        val mobileAttempt = runCatching {
+        // Prefer desktop ajax endpoint first so playback_list (incl. 1080P) is returned completely
+        val desktopAttempt = runCatching {
+            val desktopUrl = "https://weibo.com/ajax/statuses/show".toHttpUrl().newBuilder()
+                .addQueryParameter("id", postId)
+                .build()
+                .toString()
+            val root = httpClient.getDesktopJson(desktopUrl)
+            WeiboDetailParser.parseSingleStatus(root)
+        }.getOrNull()
+        if (desktopAttempt != null) return desktopAttempt
+
+        return runCatching {
             val url = "https://m.weibo.cn/statuses/show".toHttpUrl().newBuilder()
                 .addQueryParameter("id", postId)
                 .build()
@@ -121,16 +224,6 @@ class PostDetailRepository(
                 pathOrUrl = url,
                 referer = "https://m.weibo.cn/detail/$postId",
             )
-            WeiboDetailParser.parseSingleStatus(root)
-        }.getOrNull()
-        if (mobileAttempt != null) return mobileAttempt
-
-        return runCatching {
-            val desktopUrl = "https://weibo.com/ajax/statuses/show".toHttpUrl().newBuilder()
-                .addQueryParameter("id", postId)
-                .build()
-                .toString()
-            val root = httpClient.getDesktopJson(desktopUrl)
             WeiboDetailParser.parseSingleStatus(root)
         }.getOrNull()
     }
@@ -450,5 +543,9 @@ class PostDetailRepository(
     companion object {
         private const val MAX_UPLOAD_IMAGE_BYTES = 4 * 1024 * 1024
         private const val MAX_UPLOAD_IMAGE_SIDE_PX = 2048
+        private val mediaJsonCodec = Json {
+            ignoreUnknownKeys = true
+            encodeDefaults = false
+        }
     }
 }

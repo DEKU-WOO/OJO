@@ -9,25 +9,36 @@ import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import com.ojo.app.data.db.model.PostMediaItem
 import com.ojo.app.data.db.model.VideoQualityVariant
+import com.ojo.app.data.feed.WeiboFeedParser
 import com.ojo.app.data.network.WeiboHttpClient
 import com.ojo.app.diagnostics.OjoAppLogger
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 data class OjoPlayerState(
     val activePostId: String? = null,
     val variants: List<VideoQualityVariant> = emptyList(),
     val activeVariant: VideoQualityVariant? = null,
+    val refreshedMedia: PostMediaItem? = null,
     val isMuted: Boolean = true,
     val playbackSpeed: Float = 1.0f,
     val isFirstFrameRendered: Boolean = false,
     val isPlaying: Boolean = false,
     val isEnded: Boolean = false,
     val isBuffering: Boolean = false,
+    val isRefreshingStream: Boolean = false,
     val durationMs: Long = 0L,
     val videoWidth: Int = 0,
     val videoHeight: Int = 0,
@@ -40,7 +51,8 @@ data class OjoPlayerState(
 /**
  * Global single-instance ExoPlayer pool.
  * Guarantees at most 1 active ExoPlayer across the entire app, allowing zero-black-screen
- * Surface handoff between inline feed cards and the fullscreen player.
+ * Surface handoff between inline feed cards and the fullscreen player, plus single-shot
+ * silent stream refresh when legacy/expired Weibo video URLs return 403/410 or expire.
  */
 @OptIn(UnstableApi::class)
 object OjoPlayerPool {
@@ -50,16 +62,36 @@ object OjoPlayerPool {
     private var exoPlayer: ExoPlayer? = null
     private val failedUrls = mutableSetOf<String>()
 
+    // At most 1 silent auto-refresh per postId per app session to prevent retry loops
+    private val autoRefreshedPostIds = mutableSetOf<String>()
+    private val refreshInFlightPostIds = mutableSetOf<String>()
+    private var activeRefreshJob: Job? = null
+
+    private var refreshScope: CoroutineScope? = null
+    private var videoRefresher: (suspend (postId: String) -> PostMediaItem?)? = null
+    private var preferredVariantSelector: ((List<VideoQualityVariant>) -> VideoQualityVariant?)? = null
+
     private val _state = MutableStateFlow(OjoPlayerState())
     val state: StateFlow<OjoPlayerState> = _state.asStateFlow()
 
     val currentPlayer: ExoPlayer?
         get() = exoPlayer
 
+    fun configure(
+        scope: CoroutineScope,
+        refresher: suspend (postId: String) -> PostMediaItem?,
+        variantSelector: (List<VideoQualityVariant>) -> VideoQualityVariant?,
+    ) {
+        refreshScope = scope
+        videoRefresher = refresher
+        preferredVariantSelector = variantSelector
+    }
+
     private val playerListener = object : Player.Listener {
         override fun onRenderedFirstFrame() {
             _state.value = _state.value.copy(
                 isFirstFrameRendered = true,
+                isRefreshingStream = false,
                 errorMessage = null,
             )
         }
@@ -72,7 +104,7 @@ object OjoPlayerPool {
             val player = exoPlayer
             val duration = player?.duration?.takeIf { it > 0L } ?: _state.value.durationMs
             _state.value = _state.value.copy(
-                isBuffering = playbackState == Player.STATE_BUFFERING,
+                isBuffering = playbackState == Player.STATE_BUFFERING || _state.value.isRefreshingStream,
                 isEnded = playbackState == Player.STATE_ENDED,
                 durationMs = duration,
             )
@@ -93,13 +125,32 @@ object OjoPlayerPool {
             if (!failingUrl.isNullOrBlank()) {
                 failedUrls += failingUrl
             }
-            OjoAppLogger.w(TAG, "播放失败(${current.activeVariant?.label}): ${error.message}")
+            val httpCode = (error.cause as? HttpDataSource.InvalidResponseCodeException)?.responseCode
+            val isAuthOrGone = httpCode == 403 || httpCode == 410
+            val isExpired = failingUrl.isNullOrBlank() || WeiboFeedParser.isVideoUrlExpired(failingUrl)
+            OjoAppLogger.w(
+                TAG,
+                "播放失败(${current.activeVariant?.label}, http=$httpCode, expired=$isExpired): ${error.message}",
+            )
+
+            val postId = current.activePostId
+            val resumePos = exoPlayer?.currentPosition?.coerceAtLeast(0L) ?: 0L
+
+            // On HTTP 403/410 or expired URL, immediately try silent single-shot stream refresh
+            if ((isAuthOrGone || isExpired) && !postId.isNullOrBlank()) {
+                val triggered = tryAutoRefreshStream(
+                    postId = postId,
+                    reason = "http=${httpCode ?: error.errorCodeName}",
+                    preservePosition = true,
+                    resumePositionMs = resumePos,
+                )
+                if (triggered) return
+            }
 
             // Automatic fallback to next untried quality variant
             val fallback = current.variants.firstOrNull { it.url.isNotBlank() && it.url !in failedUrls }
             val player = exoPlayer
             if (fallback != null && player != null) {
-                val resumePos = player.currentPosition.coerceAtLeast(0L)
                 OjoAppLogger.i(TAG, "自动回退清晰度 -> ${fallback.label}")
                 _state.value = current.copy(
                     activeVariant = fallback,
@@ -109,14 +160,112 @@ object OjoPlayerPool {
                 player.prepare()
                 if (resumePos > 0L) player.seekTo(resumePos)
                 player.playWhenReady = true
-            } else {
-                _state.value = current.copy(
-                    isPlaying = false,
-                    isBuffering = false,
-                    errorMessage = "视频播放失败，请稍后重试",
+                return
+            }
+
+            // No untried variant remaining — try one silent refresh for any PlaybackException
+            if (!postId.isNullOrBlank()) {
+                val triggered = tryAutoRefreshStream(
+                    postId = postId,
+                    reason = "PlaybackException/${error.errorCodeName}",
+                    preservePosition = true,
+                    resumePositionMs = resumePos,
                 )
+                if (triggered) return
+            }
+
+            _state.value = current.copy(
+                isPlaying = false,
+                isBuffering = false,
+                isRefreshingStream = false,
+                errorMessage = "视频播放失败，请稍后重试",
+            )
+        }
+    }
+
+    private fun tryAutoRefreshStream(
+        postId: String,
+        reason: String,
+        preservePosition: Boolean,
+        resumePositionMs: Long = 0L,
+        fallbackVariantIfFailed: VideoQualityVariant? = null,
+    ): Boolean {
+        val refresher = videoRefresher ?: return false
+        if (postId.isBlank()) return false
+        if (postId in autoRefreshedPostIds || postId in refreshInFlightPostIds) return false
+
+        autoRefreshedPostIds += postId
+        refreshInFlightPostIds += postId
+        OjoAppLogger.i(TAG, "触发视频流静默刷新 postId=$postId, reason=$reason")
+
+        _state.value = _state.value.copy(
+            isBuffering = true,
+            isRefreshingStream = true,
+            errorMessage = null,
+        )
+
+        activeRefreshJob?.cancel()
+        val scope = refreshScope ?: CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        activeRefreshJob = scope.launch {
+            val freshMedia = runCatching { refresher(postId) }.getOrNull()
+            val freshVariants = freshMedia?.videoVariants
+                ?.let(WeiboFeedParser::dedupeVideoVariants)
+                .orEmpty()
+                .filter { it.url.isNotBlank() }
+
+            withContext(Dispatchers.Main) {
+                refreshInFlightPostIds -= postId
+                val current = _state.value
+                if (current.activePostId != postId) return@withContext
+                val player = exoPlayer ?: return@withContext
+
+                if (freshMedia != null && freshVariants.isNotEmpty()) {
+                    val nextPreferred = preferredVariantSelector?.invoke(freshVariants)
+                        ?: freshVariants.firstOrNull { !it.isHls }
+                        ?: freshVariants.first()
+                    val pos = if (preservePosition) {
+                        maxOf(resumePositionMs, player.currentPosition.coerceAtLeast(0L))
+                    } else {
+                        0L
+                    }
+                    failedUrls.clear()
+                    _state.value = current.copy(
+                        variants = freshVariants,
+                        activeVariant = nextPreferred,
+                        refreshedMedia = freshMedia.copy(videoVariants = freshVariants),
+                        isBuffering = true,
+                        isRefreshingStream = false,
+                        errorMessage = null,
+                        videoWidth = if (freshMedia.width > 0) freshMedia.width else current.videoWidth,
+                        videoHeight = if (freshMedia.height > 0) freshMedia.height else current.videoHeight,
+                        durationMs = (freshMedia.videoDurationSeconds * 1000L).takeIf { it > 0L } ?: current.durationMs,
+                    )
+                    player.setMediaItem(MediaItem.fromUri(nextPreferred.url))
+                    player.prepare()
+                    if (pos > 0L) player.seekTo(pos)
+                    player.playWhenReady = true
+                    OjoAppLogger.i(TAG, "视频流刷新成功并重载 -> ${nextPreferred.label} @ ${pos}ms")
+                } else if (fallbackVariantIfFailed != null && fallbackVariantIfFailed.url.isNotBlank() && fallbackVariantIfFailed.url !in failedUrls) {
+                    // Refresh failed; still try the provided URL once as last resort
+                    _state.value = current.copy(
+                        isRefreshingStream = false,
+                        isBuffering = true,
+                        errorMessage = null,
+                    )
+                    player.setMediaItem(MediaItem.fromUri(fallbackVariantIfFailed.url))
+                    player.prepare()
+                    player.playWhenReady = true
+                } else {
+                    _state.value = current.copy(
+                        isPlaying = false,
+                        isBuffering = false,
+                        isRefreshingStream = false,
+                        errorMessage = "视频播放失败，请稍后重试",
+                    )
+                }
             }
         }
+        return true
     }
 
     private fun ensurePlayer(context: Context): ExoPlayer {
@@ -140,6 +289,49 @@ object OjoPlayerPool {
     }
 
     /**
+     * Trigger stream refresh for a post that has no cached video URLs yet (e.g. clicking a legacy
+     * video card with empty `videoVariants`).
+     */
+    fun triggerRefreshForMissingStream(
+        context: Context,
+        postId: String,
+        muted: Boolean,
+        fallbackWidth: Int = 0,
+        fallbackHeight: Int = 0,
+    ): ExoPlayer {
+        val player = ensurePlayer(context)
+        val current = _state.value
+        if (current.activePostId == postId && current.isRefreshingStream) {
+            player.volume = if (muted) 0f else 1f
+            _state.value = current.copy(isMuted = muted)
+            return player
+        }
+        player.stop()
+        player.clearMediaItems()
+        player.volume = if (muted) 0f else 1f
+        _state.value = OjoPlayerState(
+            activePostId = postId,
+            isMuted = muted,
+            isBuffering = true,
+            videoWidth = fallbackWidth,
+            videoHeight = fallbackHeight,
+        )
+        val triggered = tryAutoRefreshStream(
+            postId = postId,
+            reason = "清晰度列表缺失",
+            preservePosition = false,
+        )
+        if (!triggered) {
+            _state.value = _state.value.copy(
+                isBuffering = false,
+                isRefreshingStream = false,
+                errorMessage = "暂未获取到可用视频地址",
+            )
+        }
+        return player
+    }
+
+    /**
      * Prepare a video for playback, or seamlessly reuse the active ExoPlayer if the same
      * [postId] is already loaded (used for inline -> fullscreen -> inline handoff).
      */
@@ -154,19 +346,59 @@ object OjoPlayerPool {
     ): ExoPlayer {
         val player = ensurePlayer(context)
         val current = _state.value
+        val cleanVariants = WeiboFeedParser.dedupeVideoVariants(variants)
+        val resolvedPreferred = cleanVariants.firstOrNull { it.label == preferredVariant.label }
+            ?: cleanVariants.firstOrNull { it.url == preferredVariant.url }
+            ?: preferredVariant
 
-        if (current.activePostId == postId && current.activeVariant != null) {
+        if (current.activePostId == postId && (current.activeVariant != null || current.isRefreshingStream)) {
             player.volume = if (muted) 0f else 1f
+            val mergedVariants = if (current.refreshedMedia != null && current.variants.isNotEmpty()) {
+                current.variants
+            } else if (cleanVariants.isNotEmpty()) {
+                cleanVariants
+            } else {
+                current.variants
+            }
             _state.value = current.copy(
                 isMuted = muted,
-                variants = if (variants.isNotEmpty()) variants else current.variants,
+                variants = mergedVariants,
                 videoWidth = if (current.videoWidth > 0) current.videoWidth else fallbackWidth,
                 videoHeight = if (current.videoHeight > 0) current.videoHeight else fallbackHeight,
             )
-            if (player.playbackState == Player.STATE_IDLE) {
+
+            // Check if incoming variants are fresh replacements while active one is expired
+            val activeUrl = current.activeVariant?.url.orEmpty()
+            val activeExpired = activeUrl.isBlank() || WeiboFeedParser.isVideoUrlExpired(activeUrl)
+            if (activeExpired && !current.isRefreshingStream) {
+                if (!WeiboFeedParser.isVideoUrlExpired(resolvedPreferred.url)) {
+                    val resumePos = player.currentPosition.coerceAtLeast(0L)
+                    failedUrls.clear()
+                    _state.value = _state.value.copy(
+                        activeVariant = resolvedPreferred,
+                        isBuffering = true,
+                        errorMessage = null,
+                    )
+                    player.setMediaItem(MediaItem.fromUri(resolvedPreferred.url))
+                    player.prepare()
+                    if (resumePos > 0L) player.seekTo(resumePos)
+                    player.playWhenReady = true
+                    return player
+                } else if (tryAutoRefreshStream(postId, "复播时链接已过期", preservePosition = true)) {
+                    return player
+                }
+            }
+
+            if (current.errorMessage != null && !current.isRefreshingStream) {
+                if (tryAutoRefreshStream(postId, "错误态自动刷新", preservePosition = true)) {
+                    return player
+                }
+            }
+
+            if (player.playbackState == Player.STATE_IDLE && !current.isRefreshingStream && activeUrl.isNotBlank()) {
                 player.prepare()
             }
-            if (!player.isPlaying && player.playbackState != Player.STATE_ENDED) {
+            if (!player.isPlaying && player.playbackState != Player.STATE_ENDED && !current.isRefreshingStream) {
                 player.playWhenReady = true
             }
             return player
@@ -181,21 +413,36 @@ object OjoPlayerPool {
 
         _state.value = OjoPlayerState(
             activePostId = postId,
-            variants = variants,
-            activeVariant = preferredVariant,
+            variants = cleanVariants,
+            activeVariant = resolvedPreferred,
+            refreshedMedia = null,
             isMuted = muted,
             playbackSpeed = 1.0f,
             isFirstFrameRendered = false,
             isPlaying = false,
             isEnded = false,
             isBuffering = true,
+            isRefreshingStream = false,
             durationMs = 0L,
             videoWidth = fallbackWidth,
             videoHeight = fallbackHeight,
             errorMessage = null,
         )
 
-        player.setMediaItem(MediaItem.fromUri(preferredVariant.url))
+        // If URL is expired or quality list missing, silently refresh before hitting dead CDN link
+        val isExpiredOrMissing = WeiboFeedParser.isVideoUrlExpired(resolvedPreferred.url) ||
+            WeiboFeedParser.isVideoQualitiesMissingOrExpired(cleanVariants)
+        if (isExpiredOrMissing && tryAutoRefreshStream(
+                postId = postId,
+                reason = "URL已过期(Expires)或缺失",
+                preservePosition = false,
+                fallbackVariantIfFailed = resolvedPreferred,
+            )
+        ) {
+            return player
+        }
+
+        player.setMediaItem(MediaItem.fromUri(resolvedPreferred.url))
         player.prepare()
         player.playWhenReady = true
         return player
@@ -285,6 +532,7 @@ object OjoPlayerPool {
 
     fun stopAndClear(onlyIfPostId: String? = null) {
         if (onlyIfPostId != null && _state.value.activePostId != onlyIfPostId) return
+        activeRefreshJob?.cancel()
         exoPlayer?.stop()
         exoPlayer?.clearMediaItems()
         failedUrls.clear()
@@ -292,6 +540,7 @@ object OjoPlayerPool {
     }
 
     fun release() {
+        activeRefreshJob?.cancel()
         exoPlayer?.let { player ->
             runCatching {
                 player.removeListener(playerListener)
@@ -301,6 +550,8 @@ object OjoPlayerPool {
         }
         exoPlayer = null
         failedUrls.clear()
+        autoRefreshedPostIds.clear()
+        refreshInFlightPostIds.clear()
         _state.value = OjoPlayerState()
     }
 }

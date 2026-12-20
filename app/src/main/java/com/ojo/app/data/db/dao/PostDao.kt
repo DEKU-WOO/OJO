@@ -92,6 +92,15 @@ interface PostDao {
     @Query("UPDATE posts SET repostsCount = :repostsCount WHERE id = :postId")
     suspend fun updateRepostsCount(postId: String, repostsCount: Int)
 
+    @Query("UPDATE posts SET mediaJson = :mediaJson WHERE id = :postId")
+    suspend fun updateMediaJson(postId: String, mediaJson: String)
+
+    @Query("UPDATE posts SET retweetedJson = :retweetedJson WHERE id = :postId")
+    suspend fun updateRetweetedJson(postId: String, retweetedJson: String)
+
+    @Query("SELECT * FROM posts WHERE retweetedJson LIKE '%' || :retweetedId || '%'")
+    suspend fun findPostsContainingRetweet(retweetedId: String): List<PostEntity>
+
     @Query("DELETE FROM posts WHERE groupId = :groupId AND id = :postId")
     suspend fun deleteByGroupAndId(groupId: String, postId: String)
 

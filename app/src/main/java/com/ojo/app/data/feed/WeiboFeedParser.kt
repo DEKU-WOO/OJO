@@ -958,6 +958,262 @@ object WeiboFeedParser {
         return items
     }
 
+    private val videoExpiresQueryRegex = Regex("""(?i)[?&]expires=(\d+)""")
+    private val videoTemplateSizeRegex = Regex("""(?i)[?&]template=(\d{2,5})x(\d{2,5})""")
+
+    /**
+     * Checks whether a Weibo video URL is blank or its `Expires` Unix timestamp query parameter
+     * has already elapsed.
+     */
+    fun isVideoUrlExpired(
+        url: String,
+        nowEpochSeconds: Long = System.currentTimeMillis() / 1000L,
+    ): Boolean {
+        val trimmed = url.trim()
+        if (trimmed.isBlank()) return true
+        val match = videoExpiresQueryRegex.find(trimmed) ?: return false
+        val rawValue = match.groupValues[1].toLongOrNull() ?: return false
+        val expiresSeconds = if (rawValue > 10_000_000_000L) rawValue / 1000L else rawValue
+        return expiresSeconds <= nowEpochSeconds
+    }
+
+    /**
+     * Returns true when [variants] is empty or contains no non-expired video URLs.
+     */
+    fun isVideoQualitiesMissingOrExpired(
+        variants: List<VideoQualityVariant>,
+        nowEpochSeconds: Long = System.currentTimeMillis() / 1000L,
+    ): Boolean {
+        if (variants.isEmpty()) return true
+        return variants.none { it.url.isNotBlank() && !isVideoUrlExpired(it.url, nowEpochSeconds) }
+    }
+
+    /**
+     * Produces a query-free normalized key representing the underlying video resource file
+     * so signed duplicates (e.g. `mp4_720p_mp4` vs `mp4_hd_url` pointing to the same file) collapse cleanly.
+     */
+    fun normalizeVideoDedupeKey(rawUrl: String): String {
+        val clean = rawUrl.trim().substringBefore('#').substringBefore('?').lowercase(Locale.US)
+        if (clean.isBlank()) return ""
+        val withoutScheme = clean.removePrefix("https://").removePrefix("http://")
+        val path = withoutScheme.substringAfter('/', missingDelimiterValue = "")
+        return if (path.isNotBlank() && (path.endsWith(".mp4") || path.endsWith(".m3u8"))) {
+            path.trimStart('/')
+        } else {
+            withoutScheme.trimEnd('/')
+        }
+    }
+
+    private data class CanonicalQualityInfo(
+        val label: String,
+        val rankHeight: Int,
+        val actualShortSide: Int,
+        val isExplicitPixelLabel: Boolean,
+    )
+
+    private fun extractTemplateShortSide(url: String): Int {
+        val m = videoTemplateSizeRegex.find(url) ?: return 0
+        val w = m.groupValues[1].toIntOrNull() ?: 0
+        val h = m.groupValues[2].toIntOrNull() ?: 0
+        return if (w > 0 && h > 0) minOf(w, h) else maxOf(w, h)
+    }
+
+    private fun resolveCanonicalQuality(
+        rawLabel: String,
+        url: String,
+        width: Int,
+        height: Int,
+        isHls: Boolean,
+    ): CanonicalQualityInfo {
+        val paramShortSide = when {
+            width > 0 && height > 0 -> minOf(width, height)
+            height > 0 -> height
+            width > 0 -> width
+            else -> 0
+        }
+        val templateShortSide = extractTemplateShortSide(url)
+        val actualShortSide = if (templateShortSide > 0) templateShortSide else paramShortSide
+
+        val trimmedRaw = rawLabel.trim()
+        val upperRaw = trimmedRaw.uppercase(Locale.US)
+
+        val explicitFromLabel: String? = when {
+            upperRaw.contains("4K") || upperRaw.contains("2160") -> "4K"
+            upperRaw.contains("2K") || upperRaw.contains("1440") -> "2K"
+            upperRaw.contains("1080") -> "1080P"
+            upperRaw.contains("720") -> "720P"
+            upperRaw.contains("540") -> "540P"
+            upperRaw.contains("480") -> "480P"
+            upperRaw.contains("360") -> "360P"
+            else -> null
+        }
+        val inferredFromSize: String? = when {
+            actualShortSide >= 2000 -> "4K"
+            actualShortSide >= 1300 -> "2K"
+            actualShortSide >= 960 -> "1080P"
+            actualShortSide >= 640 -> "720P"
+            actualShortSide >= 500 -> "540P"
+            actualShortSide >= 420 -> "480P"
+            actualShortSide >= 280 -> "360P"
+            else -> null
+        }
+
+        val label = explicitFromLabel ?: inferredFromSize ?: when {
+            trimmedRaw == "高清" || upperRaw == "HD" -> "高清"
+            trimmedRaw == "标清" || upperRaw == "SD" || upperRaw == "LD" || trimmedRaw == "流畅" -> "标清"
+            isHls || upperRaw == "HLS" -> "HLS"
+            trimmedRaw.isNotBlank() -> trimmedRaw
+            else -> "标清"
+        }
+
+        val isExplicitPixel = label in EXPLICIT_QUALITY_LABELS
+        val rankHeight = when (label) {
+            "4K" -> 2160
+            "2K" -> 1440
+            "1080P" -> 1080
+            "720P" -> 720
+            "540P" -> 540
+            "480P" -> 480
+            "360P" -> 360
+            "高清" -> actualShortSide.takeIf { it > 0 } ?: 540
+            "标清" -> actualShortSide.takeIf { it > 0 } ?: 400
+            "HLS" -> actualShortSide.takeIf { it > 0 } ?: 320
+            else -> actualShortSide.takeIf { it > 0 } ?: 300
+        }
+        return CanonicalQualityInfo(
+            label = label,
+            rankHeight = rankHeight,
+            actualShortSide = actualShortSide,
+            isExplicitPixelLabel = isExplicitPixel,
+        )
+    }
+
+    private fun qualityLabelPriority(label: String): Int = when (label) {
+        "4K" -> 100
+        "2K" -> 90
+        "1080P" -> 80
+        "720P" -> 70
+        "540P" -> 60
+        "480P" -> 50
+        "360P" -> 40
+        "高清" -> 30
+        "标清" -> 20
+        "HLS" -> 10
+        else -> 15
+    }
+
+    private data class VideoVariantCandidate(
+        val label: String,
+        val url: String,
+        val dedupeKey: String,
+        val rankHeight: Int,
+        val actualShortSide: Int,
+        val isHls: Boolean,
+        val isExplicitPixelLabel: Boolean,
+        val bitrate: Int,
+        val fromPlaybackList: Boolean,
+    )
+
+    private fun mergeVideoCandidates(candidates: List<VideoVariantCandidate>): List<VideoQualityVariant> {
+        if (candidates.isEmpty()) return emptyList()
+
+        // 1) Deduplicate strictly by normalized query-free path / file identity
+        val byPath = LinkedHashMap<String, VideoVariantCandidate>()
+        for (item in candidates) {
+            val existing = byPath[item.dedupeKey]
+            if (existing == null) {
+                byPath[item.dedupeKey] = item
+            } else {
+                val preferNew = when {
+                    existing.isHls && !item.isHls -> true
+                    !existing.isHls && item.isHls -> false
+                    !existing.isExplicitPixelLabel && item.isExplicitPixelLabel -> true
+                    existing.isExplicitPixelLabel && !item.isExplicitPixelLabel -> false
+                    !existing.fromPlaybackList && item.fromPlaybackList -> true
+                    existing.fromPlaybackList && !item.fromPlaybackList -> false
+                    item.rankHeight != existing.rankHeight -> item.rankHeight > existing.rankHeight
+                    else -> item.bitrate > existing.bitrate
+                }
+                byPath[item.dedupeKey] = if (preferNew) item else existing
+            }
+        }
+
+        val pathUnique = byPath.values.toList()
+        val explicitMp4Candidates = pathUnique.filter { it.isExplicitPixelLabel && !it.isHls }
+        val explicitResolutions = explicitMp4Candidates.mapNotNull {
+            it.actualShortSide.takeIf { s -> s > 0 }
+        }.toSet()
+        val explicitRankHeights = explicitMp4Candidates.map { it.rankHeight }.toSet()
+        val hasAnyMp4 = pathUnique.any { !it.isHls }
+
+        // 2) Drop generic "高清"/"标清"/"HLS" duplicates when explicit pixel labels represent the same resolution
+        val filtered = pathUnique.filter { item ->
+            if (!item.isExplicitPixelLabel) {
+                if (item.isHls && hasAnyMp4) return@filter false
+                if (item.actualShortSide > 0 && item.actualShortSide in explicitResolutions) return@filter false
+                if (item.label == "高清" && item.rankHeight in explicitRankHeights) return@filter false
+                if (item.label == "高清" && item.actualShortSide == 0 && 540 in explicitRankHeights) return@filter false
+                if (item.label == "标清" && item.actualShortSide == 0 && 480 in explicitRankHeights) return@filter false
+            }
+            true
+        }
+
+        val effective = if (filtered.isNotEmpty()) filtered else pathUnique
+
+        // 3) Group by canonical label, preferring progressive MP4, playback_list, higher bitrate
+        return effective
+            .sortedWith(
+                compareByDescending<VideoVariantCandidate> { qualityLabelPriority(it.label) }
+                    .thenByDescending { it.rankHeight }
+                    .thenBy { if (it.isHls) 1 else 0 }
+                    .thenByDescending { if (it.fromPlaybackList) 1 else 0 }
+                    .thenByDescending { it.bitrate },
+            )
+            .distinctBy { it.label }
+            .map {
+                VideoQualityVariant(
+                    label = it.label,
+                    url = it.url,
+                    height = it.rankHeight,
+                    isHls = it.isHls,
+                )
+            }
+    }
+
+    /**
+     * Deduplicates & canonically sorts an existing [VideoQualityVariant] list (useful for cached Room rows).
+     */
+    fun dedupeVideoVariants(variants: List<VideoQualityVariant>): List<VideoQualityVariant> {
+        if (variants.size <= 1) return variants
+        val candidates = variants.mapNotNull { v ->
+            val url = normalizeUrl(v.url)
+            val dedupeKey = normalizeVideoDedupeKey(url)
+            if (url.isBlank() || dedupeKey.isBlank()) return@mapNotNull null
+            val isHls = v.isHls || url.contains(".m3u8", ignoreCase = true)
+            val canonical = resolveCanonicalQuality(
+                rawLabel = v.label,
+                url = url,
+                width = 0,
+                height = v.height,
+                isHls = isHls,
+            )
+            VideoVariantCandidate(
+                label = canonical.label,
+                url = url,
+                dedupeKey = dedupeKey,
+                rankHeight = canonical.rankHeight,
+                actualShortSide = canonical.actualShortSide,
+                isHls = isHls,
+                isExplicitPixelLabel = canonical.isExplicitPixelLabel,
+                bitrate = 0,
+                fromPlaybackList = false,
+            )
+        }
+        return mergeVideoCandidates(candidates)
+    }
+
+    private val EXPLICIT_QUALITY_LABELS = setOf("4K", "2K", "1080P", "720P", "540P", "480P", "360P")
+
     private fun parseVideoFromPageInfo(pageInfo: JsonObject): PostMediaItem? {
         val objectType = pageInfo.str("object_type", "type").lowercase()
         val mediaInfo = pageInfo["media_info"] as? JsonObject
@@ -967,7 +1223,7 @@ object WeiboFeedParser {
             return null
         }
 
-        val variants = mutableListOf<VideoQualityVariant>()
+        val candidates = mutableListOf<VideoVariantCandidate>()
         var videoWidth = 0
         var videoHeight = 0
 
@@ -976,86 +1232,85 @@ object WeiboFeedParser {
             if (videoHeight <= 0 && h > 0) videoHeight = h
         }
 
-        fun addVariant(label: String, rawUrl: String?, height: Int) {
+        fun addCandidate(
+            rawLabel: String,
+            rawUrl: String?,
+            width: Int = 0,
+            height: Int = 0,
+            bitrate: Int = 0,
+            fromPlaybackList: Boolean = false,
+            forceHls: Boolean = false,
+        ) {
             val url = normalizeUrl(rawUrl.orEmpty())
-            if (url.isBlank()) return
-            val isHls = url.contains(".m3u8", ignoreCase = true)
-            if (variants.none { it.url == url }) {
-                val normalizedLabel = label.trim().ifBlank {
-                    when {
-                        isHls -> "HLS"
-                        height >= 1080 -> "1080P"
-                        height >= 720 -> "720P"
-                        height >= 540 -> "高清"
-                        else -> "标清"
-                    }
-                }
-                variants += VideoQualityVariant(
-                    label = normalizedLabel,
-                    url = url,
-                    height = height,
-                    isHls = isHls,
-                )
-            }
+            val dedupeKey = normalizeVideoDedupeKey(url)
+            if (url.isBlank() || dedupeKey.isBlank()) return
+            val isHls = forceHls || url.contains(".m3u8", ignoreCase = true)
+            val canonical = resolveCanonicalQuality(
+                rawLabel = rawLabel,
+                url = url,
+                width = width,
+                height = height,
+                isHls = isHls,
+            )
+            candidates += VideoVariantCandidate(
+                label = canonical.label,
+                url = url,
+                dedupeKey = dedupeKey,
+                rankHeight = canonical.rankHeight,
+                actualShortSide = canonical.actualShortSide,
+                isHls = isHls,
+                isExplicitPixelLabel = canonical.isExplicitPixelLabel,
+                bitrate = bitrate,
+                fromPlaybackList = fromPlaybackList,
+            )
         }
 
-        urlsObj?.let { u ->
-            addVariant("1080P", u.str("mp4_1080p_mp4"), 1080)
-            addVariant("720P", u.str("mp4_720p_mp4"), 720)
-            addVariant("高清", u.str("mp4_hd_mp4"), 540)
-            addVariant("标清", u.str("mp4_ld_mp4"), 480)
-        }
+        // 1) Prefer desktop/modern `playback_list` (contains accurate quality_label, bitrate & dimensions including 1080P/2K)
         mediaInfo?.let { m ->
             recordSize(m.intValue("width") ?: 0, m.intValue("height") ?: 0)
-
-            // Newer playback_list format with per-quality metadata & dimensions
             val playbackList = m["playback_list"] as? JsonArray
             playbackList?.forEach { elem ->
                 val playInfo = (elem as? JsonObject)?.get("play_info") as? JsonObject ?: return@forEach
                 val playUrl = playInfo.str("url")
                 val mime = playInfo.str("mime").lowercase()
+                if (playUrl.isBlank() || mime.contains("audio")) return@forEach
                 val h = playInfo.intValue("height") ?: 0
                 val w = playInfo.intValue("width") ?: 0
+                val bitrate = playInfo.intValue("bitrate") ?: 0
                 recordSize(w, h)
-                val qLabel = playInfo.str("quality_desc", "quality_label")
-                    .ifBlank {
-                        when {
-                            h >= 1080 -> "1080P"
-                            h >= 720 -> "720P"
-                            h >= 540 -> "540P"
-                            h > 0 -> "${h}P"
-                            else -> "标清"
-                        }
-                    }
-                if (playUrl.isNotBlank() && !mime.contains("audio")) {
-                    val isHls = playUrl.contains(".m3u8", ignoreCase = true) || mime.contains("mpegurl")
-                    val normalizedUrl = normalizeUrl(playUrl)
-                    if (variants.none { it.url == normalizedUrl }) {
-                        variants += VideoQualityVariant(
-                            label = qLabel,
-                            url = normalizedUrl,
-                            height = h.coerceAtLeast(if (isHls) 480 else 0),
-                            isHls = isHls,
-                        )
-                    }
-                }
+                val qLabel = playInfo.str("quality_label", "quality_desc")
+                val isHls = playUrl.contains(".m3u8", ignoreCase = true) || mime.contains("mpegurl")
+                addCandidate(
+                    rawLabel = qLabel,
+                    rawUrl = playUrl,
+                    width = w,
+                    height = h,
+                    bitrate = bitrate,
+                    fromPlaybackList = true,
+                    forceHls = isHls,
+                )
             }
-
-            addVariant("1080P", m.str("mp4_1080p_mp4"), 1080)
-            addVariant("720P", m.str("mp4_720p_mp4"), 720)
-            addVariant("高清", m.str("stream_url_hd", "mp4_hd_url"), 540)
-            addVariant("标清", m.str("stream_url", "mp4_sd_url"), 480)
-            addVariant("HLS", m.str("h5_url", "hls_url"), 480)
         }
 
-        if (variants.isEmpty()) return null
+        // 2) Legacy `urls` object
+        urlsObj?.let { u ->
+            addCandidate("1080P", u.str("mp4_1080p_mp4"), height = 1080)
+            addCandidate("720P", u.str("mp4_720p_mp4"), height = 720)
+            addCandidate("高清", u.str("mp4_hd_mp4"))
+            addCandidate("标清", u.str("mp4_ld_mp4"))
+        }
 
-        val sortedVariants = variants
-            .sortedWith(
-                compareByDescending<VideoQualityVariant> { it.height }
-                    .thenBy { if (it.isHls) 1 else 0 },
-            )
-            .distinctBy { "${it.label}_${it.isHls}" }
+        // 3) Legacy `media_info` direct fields
+        mediaInfo?.let { m ->
+            addCandidate("1080P", m.str("mp4_1080p_mp4"), height = 1080)
+            addCandidate("720P", m.str("mp4_720p_mp4"), height = 720)
+            addCandidate("高清", m.str("stream_url_hd", "mp4_hd_url"))
+            addCandidate("标清", m.str("stream_url", "mp4_sd_url"))
+            addCandidate("HLS", m.str("h5_url", "hls_url"))
+        }
+
+        val sortedVariants = mergeVideoCandidates(candidates)
+        if (sortedVariants.isEmpty()) return null
 
         val pagePicObj = pageInfo["page_pic"] as? JsonObject
         val picInfo = pageInfo["pic_info"] as? JsonObject

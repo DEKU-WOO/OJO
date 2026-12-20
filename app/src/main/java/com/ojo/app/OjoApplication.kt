@@ -12,7 +12,9 @@ import com.ojo.app.data.db.OjoDatabase
 import com.ojo.app.data.detail.PostDetailRepository
 import com.ojo.app.data.feed.FeedRepository
 import com.ojo.app.data.feed.LongTextPreloader
+import com.ojo.app.data.media.MediaQualityConfig
 import com.ojo.app.data.media.MediaQualityManager
+import com.ojo.app.data.media.OjoPlayerPool
 import com.ojo.app.data.network.CaptchaManager
 import com.ojo.app.data.network.PostChangeBus
 import com.ojo.app.data.network.WeiboHttpClient
@@ -29,6 +31,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicReference
 
 class OjoApplication : Application(), SingletonImageLoader.Factory {
     lateinit var themePreferences: ThemePreferencesRepository
@@ -119,6 +122,24 @@ class OjoApplication : Application(), SingletonImageLoader.Factory {
         userProfileRepository = UserProfileRepository(
             httpClient = weiboHttpClient,
             feedRepository = feedRepository,
+        )
+
+        val latestMediaQualityConfig = AtomicReference(MediaQualityConfig())
+        appScope.launch {
+            mediaQualityManager.config.collect { cfg ->
+                latestMediaQualityConfig.set(cfg)
+            }
+        }
+        OjoPlayerPool.configure(
+            scope = appScope,
+            refresher = { postId -> postDetailRepository.refreshVideoMediaForPost(postId) },
+            variantSelector = { variants ->
+                MediaQualityManager.selectPreferredVideoVariant(
+                    variants = variants,
+                    config = latestMediaQualityConfig.get(),
+                    networkType = mediaQualityManager.networkType.value,
+                )
+            },
         )
 
         OjoAppLogger.i(
