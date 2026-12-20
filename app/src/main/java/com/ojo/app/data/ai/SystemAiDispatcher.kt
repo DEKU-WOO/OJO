@@ -50,7 +50,7 @@ object SystemAiDispatcherRegistry {
  * Verified optimal channels on Xiaomi HyperOS (Android 17):
  * - Text: `ACTION_SEND (text/plain)` targeting `com.miui.voiceassist/com.xiaomi.voiceassistant.ShareReceiverActivity`
  *   (fallback: `ACTION_PROCESS_TEXT (text/plain)`).
- * - Image + Text: `ACTION_SEND (image/*)` with `FileProvider` `Uri` + `FLAG_GRANT_READ_URI_PERMISSION`
+ * - Image + Text: `ACTION_SEND (image/wildcard)` with `FileProvider` `Uri` + `FLAG_GRANT_READ_URI_PERMISSION`
  *   + `EXTRA_STREAM` + `EXTRA_TEXT` directly launching XiaoAI's image-understanding overlay;
  *   prompt text is silently copied to clipboard for instant follow-up pasting inside XiaoAI.
  */

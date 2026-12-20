@@ -597,7 +597,7 @@ fun FullscreenImageViewer(
                                     onAiAnalyzeSingleImage(
                                         images[pagerState.currentPage],
                                         request.sourcePost,
-                                        ::showToast,
+                                        { msg -> showToast(msg) },
                                     )
                                 },
                                 modifier = Modifier.align(Alignment.CenterStart),
@@ -704,7 +704,7 @@ fun FullscreenImageViewer(
                                     onAiAnalyzeSingleImage(
                                         images.first(),
                                         request.sourcePost,
-                                        ::showToast,
+                                        { msg -> showToast(msg) },
                                     )
                                 },
                                 modifier = Modifier.align(Alignment.CenterStart),
