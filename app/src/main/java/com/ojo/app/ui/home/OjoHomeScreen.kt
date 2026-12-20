@@ -179,6 +179,7 @@ import com.ojo.app.ui.components.rememberOjoParallaxDrawerState
 import com.ojo.app.ui.detail.PostDetailScreen
 import com.ojo.app.ui.detail.PostDetailViewModel
 import com.ojo.app.ui.discover.DiscoverScreen
+import com.ojo.app.ui.discover.DiscoverUiStateHolder
 import com.ojo.app.ui.interactions.MyInteractionsScreen
 import com.ojo.app.ui.media.FullscreenImageViewer
 import com.ojo.app.ui.media.FullscreenVideoPlayer
@@ -193,6 +194,7 @@ import com.ojo.app.ui.media.LocalOnOpenFullscreenVideo
 import com.ojo.app.ui.media.VideoPlayerRequest
 import com.ojo.app.ui.message.DirectMessageScreen
 import com.ojo.app.ui.message.MessageScreen
+import com.ojo.app.ui.message.MessageUiStateHolder
 import com.ojo.app.ui.message.UnreadCountBadge
 import com.ojo.app.ui.profile.RelationListScreen
 import com.ojo.app.ui.profile.UserProfileScreen
@@ -326,6 +328,10 @@ fun OjoHomeScreen(
     val messageUnreadSummary by messagePollingManager.unreadSummary.collectAsStateWithLifecycle()
     var activeMessageBanner by remember { mutableStateOf<MessageBannerEvent?>(null) }
     var requestedMessageTab by remember { mutableStateOf<MessageCategory?>(null) }
+
+    // Home-scoped persistent state holders (survive sub-route push/pop and bottom-bar tab switches)
+    val discoverStateHolder = remember { DiscoverUiStateHolder() }
+    val messageStateHolder = remember { MessageUiStateHolder() }
 
     // Bind foreground lightweight message polling strictly to authenticated Home lifecycle
     DisposableEffect(lifecycleOwner, messagePollingManager) {
@@ -1526,6 +1532,7 @@ fun OjoHomeScreen(
                                     repository = discoverRepository,
                                     topPadding = feedTopPadding,
                                     bottomPadding = feedBottomPadding,
+                                    stateHolder = discoverStateHolder,
                                     onOpenSearch = {
                                         pushRoute(HomeSubRoute.Search(SearchMode.FreeSearch), "discover_search")
                                     },
@@ -1542,6 +1549,7 @@ fun OjoHomeScreen(
                                     pollingManager = messagePollingManager,
                                     unreadSummary = messageUnreadSummary,
                                     requestedInitialTab = requestedMessageTab,
+                                    stateHolder = messageStateHolder,
                                     onInitialTabConsumed = { requestedMessageTab = null },
                                     onOpenPost = { postId, initialTab ->
                                         pushDetailRoute(

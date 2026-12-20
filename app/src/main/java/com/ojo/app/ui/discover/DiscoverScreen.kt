@@ -21,10 +21,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Search
@@ -42,6 +42,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.Stable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -69,12 +70,27 @@ import kotlinx.coroutines.launch
 import java.util.Locale
 import kotlin.math.exp
 
-private data class HotBoardBucket(
+data class HotBoardBucket(
     val items: List<HotSearchItem> = emptyList(),
     val loaded: Boolean = false,
     val isLoading: Boolean = false,
     val errorMessage: String? = null,
 )
+
+/**
+ * Home-scoped persistent state holder for [DiscoverScreen].
+ * Survives sub-route push/pop (`SearchScreen` / `PostDetailScreen`) and bottom-bar tab switches.
+ */
+@Stable
+class DiscoverUiStateHolder {
+    var activeCategory by mutableStateOf(HotSearchCategory.REALTIME)
+    val buckets = mutableStateMapOf<HotSearchCategory, HotBoardBucket>()
+    val categoryListState = LazyListState()
+    private val boardListStates = mutableMapOf<HotSearchCategory, LazyListState>()
+
+    fun listStateFor(category: HotSearchCategory): LazyListState =
+        boardListStates.getOrPut(category) { LazyListState() }
+}
 
 /**
  * Minimal high-density hot search discovery tab:
@@ -88,6 +104,7 @@ fun DiscoverScreen(
     repository: DiscoverRepository,
     topPadding: Dp,
     bottomPadding: Dp,
+    stateHolder: DiscoverUiStateHolder = remember { DiscoverUiStateHolder() },
     onOpenSearch: () -> Unit,
     onOpenTopic: (String) -> Unit,
     onMessage: (String) -> Unit,
@@ -95,12 +112,12 @@ fun DiscoverScreen(
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
     val haptic = LocalHapticFeedback.current
-    val listState = rememberLazyListState()
-    val categoryListState = rememberLazyListState()
+    val categoryListState = stateHolder.categoryListState
 
-    var activeCategory by remember { mutableStateOf(HotSearchCategory.REALTIME) }
-    val buckets = remember { mutableStateMapOf<HotSearchCategory, HotBoardBucket>() }
+    val activeCategory = stateHolder.activeCategory
+    val buckets = stateHolder.buckets
     val currentBucket = buckets[activeCategory] ?: HotBoardBucket()
+    val listState = stateHolder.listStateFor(activeCategory)
 
     var isPullRefreshing by remember { mutableStateOf(false) }
     val maxPullOffsetPx = remember(density) { with(density) { 88.dp.toPx() } }
@@ -312,7 +329,7 @@ fun DiscoverScreen(
                                 .clip(RoundedCornerShape(18.dp))
                                 .clickable {
                                     if (category != activeCategory) {
-                                        activeCategory = category
+                                        stateHolder.activeCategory = category
                                         scope.launch {
                                             categoryListState.animateScrollToItem(
                                                 index.coerceAtLeast(0),

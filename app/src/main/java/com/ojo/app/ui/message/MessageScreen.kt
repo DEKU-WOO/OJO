@@ -23,8 +23,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
@@ -36,6 +36,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -84,7 +85,7 @@ import kotlinx.coroutines.launch
 import kotlin.math.exp
 import kotlin.math.roundToInt
 
-private data class NotificationTabBucket(
+data class NotificationTabBucket(
     val items: List<MessageNotificationItem> = emptyList(),
     val page: Int = 0,
     val hasMore: Boolean = true,
@@ -95,13 +96,31 @@ private data class NotificationTabBucket(
     val errorMessage: String? = null,
 )
 
-private data class DmTabBucket(
+data class DmTabBucket(
     val items: List<DirectMessageConversation> = emptyList(),
     val loaded: Boolean = false,
     val isLoading: Boolean = false,
     val isPullRefreshing: Boolean = false,
     val errorMessage: String? = null,
 )
+
+/**
+ * Home-scoped persistent state holder for [MessageScreen].
+ * Keeps selected tab, all 4 category `LazyListState`s, fetched lists, and pagination cursors
+ * intact across sub-route push/pop (`DirectMessageScreen`, `PostDetailScreen`, `UserProfileScreen`)
+ * and bottom-bar tab switches.
+ */
+@Stable
+class MessageUiStateHolder {
+    var currentTabIndex by mutableIntStateOf(0)
+    val notifBuckets = mutableStateMapOf<MessageCategory, NotificationTabBucket>()
+    var dmBucket by mutableStateOf(DmTabBucket())
+    private val notifListStates = mutableMapOf<MessageCategory, LazyListState>()
+    val dmListState = LazyListState()
+
+    fun notifListStateFor(category: MessageCategory): LazyListState =
+        notifListStates.getOrPut(category) { LazyListState() }
+}
 
 /**
  * Personal Message Center with fixed 4-category priority ordering:
@@ -121,6 +140,7 @@ fun MessageScreen(
     pollingManager: MessagePollingManager,
     unreadSummary: MessageUnreadSummary,
     requestedInitialTab: MessageCategory?,
+    stateHolder: MessageUiStateHolder = remember { MessageUiStateHolder() },
     onInitialTabConsumed: () -> Unit,
     onOpenPost: (postId: String, initialTab: DetailTab) -> Unit,
     onOpenUserProfile: (uid: String) -> Unit,
@@ -130,10 +150,13 @@ fun MessageScreen(
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
     val categories = MessageCategory.entries // COMMENT, LIKE, DM, MENTION
-    val pagerState = rememberPagerState(initialPage = 0, pageCount = { categories.size })
+    val pagerState = rememberPagerState(
+        initialPage = stateHolder.currentTabIndex.coerceIn(0, categories.lastIndex),
+        pageCount = { categories.size },
+    )
 
-    val notifBuckets = remember { mutableStateMapOf<MessageCategory, NotificationTabBucket>() }
-    var dmBucket by remember { mutableStateOf(DmTabBucket()) }
+    val notifBuckets = stateHolder.notifBuckets
+    val dmBucket = stateHolder.dmBucket
 
     fun markNotificationReadIfLoaded(category: MessageCategory, items: List<MessageNotificationItem>) {
         val top = items.firstOrNull()
@@ -223,17 +246,18 @@ fun MessageScreen(
         fromPullRefresh: Boolean = false,
         markReadOnSuccess: Boolean = false,
     ) {
-        if (dmBucket.isLoading || dmBucket.isPullRefreshing) return
-        dmBucket = if (fromPullRefresh) {
-            dmBucket.copy(isPullRefreshing = true, errorMessage = null)
+        val currentDm = stateHolder.dmBucket
+        if (currentDm.isLoading || currentDm.isPullRefreshing) return
+        stateHolder.dmBucket = if (fromPullRefresh) {
+            currentDm.copy(isPullRefreshing = true, errorMessage = null)
         } else {
-            dmBucket.copy(isLoading = true, errorMessage = null)
+            currentDm.copy(isLoading = true, errorMessage = null)
         }
 
         scope.launch {
             repository.fetchConversations(page = 1)
                 .onSuccess { page ->
-                    dmBucket = DmTabBucket(
+                    stateHolder.dmBucket = DmTabBucket(
                         items = page.items,
                         loaded = true,
                         isLoading = false,
@@ -245,24 +269,26 @@ fun MessageScreen(
                     }
                 }
                 .onFailure { err ->
+                    val latestDm = stateHolder.dmBucket
                     val msg = err.message?.takeIf { it.isNotBlank() } ?: "私信列表加载失败，请稍后重试"
-                    dmBucket = dmBucket.copy(
+                    stateHolder.dmBucket = latestDm.copy(
                         loaded = true,
                         isLoading = false,
                         isPullRefreshing = false,
                         errorMessage = msg,
                     )
-                    if (dmBucket.items.isNotEmpty()) {
+                    if (latestDm.items.isNotEmpty()) {
                         onMessage(msg)
                     }
                 }
         }
     }
 
-    // Handle deep-link from top floating message banner
+    // Handle explicit deep-link from top floating message banner
     LaunchedEffect(requestedInitialTab) {
         val target = requestedInitialTab ?: return@LaunchedEffect
         val targetIndex = categories.indexOf(target).coerceAtLeast(0)
+        stateHolder.currentTabIndex = targetIndex
         if (pagerState.currentPage != targetIndex) {
             pagerState.animateScrollToPage(targetIndex)
         }
@@ -282,14 +308,16 @@ fun MessageScreen(
     }
 
     LaunchedEffect(pagerState.currentPage) {
+        stateHolder.currentTabIndex = pagerState.currentPage
         val activeCategory = categories[pagerState.currentPage]
         pollingManager.setViewingMessageScreen(active = true, activeTab = activeCategory)
         OjoAppLogger.setCurrentRoute("messages/${activeCategory.dbKey.lowercase()}")
 
         if (activeCategory == MessageCategory.DM) {
-            if (!dmBucket.loaded && !dmBucket.isLoading) {
+            val currentDm = stateHolder.dmBucket
+            if (!currentDm.loaded && !currentDm.isLoading) {
                 loadDmConversations(markReadOnSuccess = true)
-            } else if (dmBucket.loaded && unreadSummary.dmUnread > 0) {
+            } else if (currentDm.loaded && unreadSummary.dmUnread > 0) {
                 loadDmConversations(fromPullRefresh = false, markReadOnSuccess = true)
             }
         } else {
@@ -330,15 +358,16 @@ fun MessageScreen(
             if (category == MessageCategory.DM) {
                 DirectMessageListPage(
                     bucket = dmBucket,
+                    listState = stateHolder.dmListState,
                     bottomPadding = bottomPadding,
                     onRefresh = { loadDmConversations(fromPullRefresh = true, markReadOnSuccess = true) },
                     onRetry = { loadDmConversations(fromPullRefresh = false, markReadOnSuccess = true) },
                     onConversationClick = { conv ->
                         // Optimistically clear this conversation's unread count locally & sync anchor
-                        val updatedList = dmBucket.items.map {
+                        val updatedList = stateHolder.dmBucket.items.map {
                             if (it.peerUid == conv.peerUid) it.copy(unreadCount = 0) else it
                         }
-                        dmBucket = dmBucket.copy(items = updatedList)
+                        stateHolder.dmBucket = stateHolder.dmBucket.copy(items = updatedList)
                         markDmReadIfLoaded(updatedList)
                         onOpenDirectMessage(conv.peerUid, conv.peerName, conv.peerAvatarUrl)
                     },
@@ -351,6 +380,7 @@ fun MessageScreen(
                 NotificationCategoryPage(
                     category = category,
                     bucket = bucket,
+                    listState = stateHolder.notifListStateFor(category),
                     bottomPadding = bottomPadding,
                     onRefresh = {
                         loadNotificationCategory(
@@ -499,6 +529,7 @@ private fun MessageCategoryTabBar(
 private fun NotificationCategoryPage(
     category: MessageCategory,
     bucket: NotificationTabBucket,
+    listState: LazyListState,
     bottomPadding: Dp,
     onRefresh: () -> Unit,
     onRetry: () -> Unit,
@@ -510,7 +541,6 @@ private fun NotificationCategoryPage(
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
     val haptic = LocalHapticFeedback.current
-    val listState = rememberLazyListState()
 
     val maxPullOffsetPx = remember(density) { with(density) { 88.dp.toPx() } }
     val triggerThresholdPx = remember(density) { with(density) { 60.dp.toPx() } }
@@ -703,6 +733,7 @@ private fun NotificationCategoryPage(
 @Composable
 private fun DirectMessageListPage(
     bucket: DmTabBucket,
+    listState: LazyListState,
     bottomPadding: Dp,
     onRefresh: () -> Unit,
     onRetry: () -> Unit,
@@ -712,7 +743,6 @@ private fun DirectMessageListPage(
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
     val haptic = LocalHapticFeedback.current
-    val listState = rememberLazyListState()
 
     val maxPullOffsetPx = remember(density) { with(density) { 88.dp.toPx() } }
     val triggerThresholdPx = remember(density) { with(density) { 60.dp.toPx() } }
