@@ -21,14 +21,18 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -175,10 +179,13 @@ fun OjoSettingsScreen(
     Scaffold(
         modifier = Modifier.fillMaxSize(),
         containerColor = MaterialTheme.colorScheme.background,
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
         snackbarHost = {
             SnackbarHost(
                 hostState = snackbarHostState,
-                modifier = Modifier.navigationBarsPadding(),
+                modifier = Modifier.windowInsetsPadding(
+                    WindowInsets.ime.union(WindowInsets.navigationBars),
+                ),
             )
         },
     ) { innerPadding ->
@@ -313,8 +320,8 @@ private fun SettingsMainPage(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .navigationBarsPadding(),
+            .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))
+            .verticalScroll(rememberScrollState()),
     ) {
         ReadYouSettingsHeader(title = "设置", onBack = onBack)
 
@@ -412,8 +419,8 @@ private fun SettingsAppearancePage(
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))
             .verticalScroll(rememberScrollState())
-            .navigationBarsPadding()
             .padding(bottom = 24.dp),
     ) {
         ReadYouSettingsHeader(title = "外观与主题", onBack = onBack)
@@ -497,8 +504,8 @@ private fun SettingsMediaQualityPage(
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))
             .verticalScroll(rememberScrollState())
-            .navigationBarsPadding()
             .padding(bottom = 24.dp),
     ) {
         ReadYouSettingsHeader(title = "媒体与清晰度", onBack = onBack)
@@ -783,8 +790,8 @@ private fun SettingsDeveloperPage(
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))
             .verticalScroll(rememberScrollState())
-            .navigationBarsPadding()
             .padding(bottom = 28.dp),
     ) {
         ReadYouSettingsHeader(title = "开发者选项", onBack = onBack)

@@ -9,14 +9,20 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -54,6 +60,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -68,6 +75,8 @@ import com.ojo.app.data.backup.ParsedBackupEnvelope
 import com.ojo.app.data.backup.RestoreMode
 import com.ojo.app.data.backup.WebDavConfig
 import com.ojo.app.ui.components.OjoDangoWaveLoadingIndicator
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 private data class PendingRestoreRequest(
@@ -88,25 +97,35 @@ fun BackupRestoreScreen(
     onBack: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
-    val settings by backupRepository.settingsState.collectAsStateWithLifecycle(
-        initialValue = BackupSettingsState(),
+    // Keep nullable initial state so we NEVER hydrate form fields with empty defaults before DataStore emits
+    val persistedSettings by backupRepository.settingsState.collectAsStateWithLifecycle(
+        initialValue = null,
     )
+    val settings = persistedSettings ?: BackupSettingsState()
 
-    // WebDAV draft form state (hydrated from persisted Keystore-backed DataStore)
+    // WebDAV draft form state (hydrated exactly once after persisted DataStore payload arrives)
     var serverUrl by remember { mutableStateOf("") }
     var username by remember { mutableStateOf("") }
     var appPassword by remember { mutableStateOf("") }
     var remoteDir by remember { mutableStateOf(WebDavConfig.DEFAULT_REMOTE_DIR) }
-    var formHydrated by remember { mutableStateOf(false) }
+    var hasHydratedForm by remember { mutableStateOf(false) }
     var showWebDavPassword by remember { mutableStateOf(false) }
 
-    LaunchedEffect(settings.webDavConfig) {
-        if (!formHydrated) {
-            serverUrl = settings.webDavConfig.serverUrl
-            username = settings.webDavConfig.username
-            appPassword = settings.webDavConfig.appPassword
-            remoteDir = settings.webDavConfig.remoteDir
-            formHydrated = true
+    val isConfigReady = persistedSettings != null && hasHydratedForm
+
+    val serverUrlRequester = remember { BringIntoViewRequester() }
+    val usernameRequester = remember { BringIntoViewRequester() }
+    val appPasswordRequester = remember { BringIntoViewRequester() }
+    val remoteDirRequester = remember { BringIntoViewRequester() }
+
+    LaunchedEffect(persistedSettings) {
+        val loaded = persistedSettings ?: return@LaunchedEffect
+        if (!hasHydratedForm) {
+            serverUrl = loaded.webDavConfig.serverUrl
+            username = loaded.webDavConfig.username
+            appPassword = loaded.webDavConfig.appPassword
+            remoteDir = loaded.webDavConfig.remoteDir
+            hasHydratedForm = true
         }
     }
 
@@ -173,8 +192,8 @@ fun BackupRestoreScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))
             .verticalScroll(rememberScrollState())
-            .navigationBarsPadding()
             .padding(bottom = 32.dp),
     ) {
         // Read You large header
@@ -273,8 +292,9 @@ fun BackupRestoreScreen(
                     Spacer(modifier = Modifier.width(8.dp))
                     Switch(
                         checked = settings.encryptionEnabled,
-                        enabled = !isBusy,
+                        enabled = isConfigReady && !isBusy,
                         onCheckedChange = { checked ->
+                            if (!isConfigReady) return@Switch
                             if (checked && !settings.hasEncryptionPassword) {
                                 enableAfterPasswordSave = true
                                 showSetPasswordDialog = true
@@ -478,10 +498,12 @@ fun BackupRestoreScreen(
                     label = { Text("服务器地址 URL") },
                     placeholder = { Text("https://dav.jianguoyun.com/dav/") },
                     singleLine = true,
-                    enabled = !isBusy,
+                    enabled = isConfigReady && !isBusy,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
                     shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .bringIntoViewOnFocus(scope, serverUrlRequester),
                 )
 
                 Spacer(modifier = Modifier.height(10.dp))
@@ -492,9 +514,11 @@ fun BackupRestoreScreen(
                     label = { Text("账号") },
                     placeholder = { Text("邮箱或用户名") },
                     singleLine = true,
-                    enabled = !isBusy,
+                    enabled = isConfigReady && !isBusy,
                     shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .bringIntoViewOnFocus(scope, usernameRequester),
                 )
 
                 Spacer(modifier = Modifier.height(10.dp))
@@ -505,7 +529,7 @@ fun BackupRestoreScreen(
                     label = { Text("应用密码") },
                     placeholder = { Text("坚果云需使用独立应用密码") },
                     singleLine = true,
-                    enabled = !isBusy,
+                    enabled = isConfigReady && !isBusy,
                     visualTransformation = if (showWebDavPassword) {
                         VisualTransformation.None
                     } else {
@@ -525,7 +549,9 @@ fun BackupRestoreScreen(
                         }
                     },
                     shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .bringIntoViewOnFocus(scope, appPasswordRequester),
                 )
 
                 Spacer(modifier = Modifier.height(10.dp))
@@ -536,9 +562,11 @@ fun BackupRestoreScreen(
                     label = { Text("远端目录") },
                     placeholder = { Text("/OJO/") },
                     singleLine = true,
-                    enabled = !isBusy,
+                    enabled = isConfigReady && !isBusy,
                     shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .bringIntoViewOnFocus(scope, remoteDirRequester),
                 )
 
                 Spacer(modifier = Modifier.height(6.dp))
@@ -557,13 +585,14 @@ fun BackupRestoreScreen(
                 ) {
                     OutlinedButton(
                         onClick = {
+                            if (!isConfigReady) return@OutlinedButton
                             scope.launch {
                                 val cfg = currentFormWebDavConfig()
                                 backupRepository.saveWebDavConfig(cfg)
                                 onShowHint("已保存 WebDAV 配置")
                             }
                         },
-                        enabled = !isBusy,
+                        enabled = isConfigReady && !isBusy,
                         shape = RoundedCornerShape(999.dp),
                         modifier = Modifier.weight(1f),
                     ) {
@@ -572,6 +601,7 @@ fun BackupRestoreScreen(
 
                     FilledTonalButton(
                         onClick = {
+                            if (!isConfigReady) return@FilledTonalButton
                             scope.launch {
                                 isBusy = true
                                 busyLabel = "正在测试 WebDAV 连接…"
@@ -592,7 +622,7 @@ fun BackupRestoreScreen(
                                 busyLabel = ""
                             }
                         },
-                        enabled = !isBusy,
+                        enabled = isConfigReady && !isBusy,
                         shape = RoundedCornerShape(999.dp),
                         modifier = Modifier.weight(1f),
                     ) {
@@ -636,6 +666,7 @@ fun BackupRestoreScreen(
                 ) {
                     Button(
                         onClick = {
+                            if (!isConfigReady) return@Button
                             if (settings.encryptionEnabled && !settings.hasEncryptionPassword) {
                                 enableAfterPasswordSave = true
                                 showSetPasswordDialog = true
@@ -661,7 +692,7 @@ fun BackupRestoreScreen(
                                 busyLabel = ""
                             }
                         },
-                        enabled = !isBusy,
+                        enabled = isConfigReady && !isBusy,
                         shape = RoundedCornerShape(999.dp),
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                         modifier = Modifier.weight(1f),
@@ -682,6 +713,7 @@ fun BackupRestoreScreen(
 
                     FilledTonalButton(
                         onClick = {
+                            if (!isConfigReady) return@FilledTonalButton
                             scope.launch {
                                 isBusy = true
                                 busyLabel = "正在从 WebDAV 拉取备份…"
@@ -705,7 +737,7 @@ fun BackupRestoreScreen(
                                 busyLabel = ""
                             }
                         },
-                        enabled = !isBusy,
+                        enabled = isConfigReady && !isBusy,
                         shape = RoundedCornerShape(999.dp),
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                         modifier = Modifier.weight(1f),
@@ -797,6 +829,20 @@ fun BackupRestoreScreen(
     }
 }
 
+private fun Modifier.bringIntoViewOnFocus(
+    scope: CoroutineScope,
+    requester: BringIntoViewRequester,
+): Modifier = this
+    .bringIntoViewRequester(requester)
+    .onFocusChanged { focusState ->
+        if (focusState.isFocused) {
+            scope.launch {
+                delay(220)
+                requester.bringIntoView()
+            }
+        }
+    }
+
 @Composable
 private fun BackupSectionLabel(text: String) {
     Text(
@@ -824,7 +870,10 @@ private fun SetEncryptionPasswordDialog(
             Text(if (hasExisting) "修改备份加密密码" else "设置备份加密密码")
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
                 Text(
                     text = "采用 PBKDF2-SHA256 (10 万次) + AES-256-GCM 加密。请妥善牢记此密码，遗忘后无法找回已加密备份。",
                     style = MaterialTheme.typography.bodySmall,
@@ -914,7 +963,10 @@ private fun RestoreConfirmDialog(
             Text("恢复${request.sourceLabel}")
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
                 Text(
                     text = "格式 v${envelope.schemaVersion} · ${envelope.appVersion} · $exportedText\n" +
                         "不会触碰微博登录 Cookie 与当前阅读锚点。",

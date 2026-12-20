@@ -163,7 +163,7 @@ class WebDavClient(
         if (segments.isEmpty()) return
 
         var pathBuilder = rootUrl.newBuilder()
-        segments.forEachIndexed { index, segment ->
+        segments.forEach { segment ->
             pathBuilder = pathBuilder.addPathSegment(segment)
             // Keep trailing slash on a derived builder so subsequent segments never get double slashes
             val dirUrl = pathBuilder.build().newBuilder().addPathSegment("").build()
@@ -176,20 +176,60 @@ class WebDavClient(
 
             okHttpClient.newCall(request).execute().use { response ->
                 val code = response.code
-                // 201 Created / 200 OK / 204 No Content / 405 Already exists / 301 Redirect
-                val accepted = code in 200..299 || code == 405 || code == 301 || code == 302
-                if (!accepted) {
-                    // For nested folders, allow parent 409 only if not the final segment; otherwise fail clearly
-                    if (index == segments.lastIndex || code != 409) {
+                when {
+                    code in 200..299 -> {
+                        OjoAppLogger.d(TAG, "WebDAV MKCOL 目录已创建/就绪 ${safeEndpointLabel(dirUrl)} -> HTTP $code")
+                    }
+
+                    code == 405 || code == 301 || code == 302 -> {
+                        // Never treat 405/301/302 as "already exists" blindly: fnOS and read-only roots
+                        // return 405 on MKCOL for nonexistent paths. Verify via PROPFIND Depth: 0.
+                        verifyDirectoryExists(
+                            dirUrl = dirUrl,
+                            authHeader = authHeader,
+                            mkcolCode = code,
+                        )
+                    }
+
+                    else -> {
                         val diag = diagnoseHttpError(code, isDownload = false)
                         OjoAppLogger.w(TAG, "WebDAV MKCOL 失败 ${safeEndpointLabel(dirUrl)} -> HTTP $code")
                         throw IOException(diag)
                     }
-                } else {
-                    OjoAppLogger.d(TAG, "WebDAV MKCOL 就绪 ${safeEndpointLabel(dirUrl)} -> HTTP $code")
                 }
             }
         }
+    }
+
+    private fun verifyDirectoryExists(
+        dirUrl: HttpUrl,
+        authHeader: String,
+        mkcolCode: Int,
+    ) {
+        val verifyReq = Request.Builder()
+            .url(dirUrl)
+            .method("PROPFIND", PROPFIND_MINIMAL_XML.toRequestBody(XML_MEDIA_TYPE))
+            .header("Authorization", authHeader)
+            .header("Depth", "0")
+            .header("User-Agent", WEBDAV_USER_AGENT)
+            .build()
+
+        val verifyCode = okHttpClient.newCall(verifyReq).execute().use { it.code }
+        if (verifyCode == 207 || verifyCode == 200) {
+            OjoAppLogger.d(
+                TAG,
+                "WebDAV PROPFIND 确认目录真实存在 ${safeEndpointLabel(dirUrl)} -> HTTP $verifyCode (MKCOL=$mkcolCode)",
+            )
+            return
+        }
+
+        OjoAppLogger.w(
+            TAG,
+            "WebDAV 目录校验失败 ${safeEndpointLabel(dirUrl)} -> MKCOL=$mkcolCode, PROPFIND=$verifyCode",
+        )
+        throw IOException(
+            "远端目录不存在且当前路径无权自动创建（HTTP $mkcolCode/$verifyCode），请确认共享目录路径是否正确",
+        )
     }
 
     private fun validateConfig(config: WebDavConfig): WebDavConfig {

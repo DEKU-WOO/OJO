@@ -26,6 +26,7 @@ import com.ojo.app.diagnostics.OjoAppLogger
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
@@ -108,7 +109,9 @@ class BackupRepository(
             lastLocalExportAtMillis = prefs[Keys.LAST_LOCAL_EXPORT_AT] ?: 0L,
             lastWebDavSyncAtMillis = prefs[Keys.LAST_WEBDAV_SYNC_AT] ?: 0L,
         )
-    }
+    }.flowOn(Dispatchers.IO)
+
+    suspend fun loadWebDavConfig(): WebDavConfig = settingsState.first().webDavConfig
 
     suspend fun setEncryptionEnabled(enabled: Boolean) {
         appContext.ojoDataStore.edit { prefs ->
@@ -350,7 +353,9 @@ class BackupRepository(
             // Reserved for Phase 4 custom AI nodes
             aiNodes = emptyList(),
         )
-    }
+    }.flowOn(Dispatchers.IO)
+
+    suspend fun loadWebDavConfig(): WebDavConfig = settingsState.first().webDavConfig
 
     private suspend fun applyPayload(
         payload: OjoBackupPayload,
@@ -453,7 +458,9 @@ class BackupRepository(
             appliedSearchHistory = cleanHistory.size,
             aiNodeCount = payload.aiNodes.size,
         )
-    }
+    }.flowOn(Dispatchers.IO)
+
+    suspend fun loadWebDavConfig(): WebDavConfig = settingsState.first().webDavConfig
 
     companion object {
         private const val TAG = "Backup"
