@@ -906,10 +906,18 @@ fun OjoHomeScreen(
                 capsuleSlideAnimatable.snapTo(capsuleHiddenOffsetPx)
                 capsuleAlphaAnimatable.snapTo(0f)
 
+                val refreshGroup = selectedGroupId
                 val outcome = runCatching {
-                    feedRepository.refreshGroupFeed(selectedGroupId)
+                    feedRepository.refreshGroupFeed(refreshGroup)
                 }
                 isRefreshing = false
+
+                // Lightweight member-set reconciliation ONLY on manual pull-to-refresh (5-min per-group cooldown)
+                if (refreshGroup != PostEntity.GROUP_ALL_FOLLOWING) {
+                    scope.launch {
+                        feedRepository.reconcileGroupMembersAsync(refreshGroup)
+                    }
+                }
 
                 var bannerMessage: String? = null
                 outcome.onSuccess { result ->

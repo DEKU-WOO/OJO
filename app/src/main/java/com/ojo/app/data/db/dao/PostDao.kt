@@ -62,8 +62,58 @@ interface PostDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertAll(posts: List<PostEntity>)
 
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertAllIgnore(posts: List<PostEntity>)
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(post: PostEntity)
+
+    @Query(
+        """
+        SELECT * FROM posts
+        WHERE authorId = :authorUid AND isGapMarker = 0
+        GROUP BY id
+        ORDER BY createdAtMillis DESC, id DESC
+        """,
+    )
+    suspend fun getDistinctPostsByAuthor(authorUid: String): List<PostEntity>
+
+    @Query("DELETE FROM posts WHERE groupId = :groupId AND authorId = :authorUid AND isGapMarker = 0")
+    suspend fun deleteAuthorPostsInGroup(groupId: String, authorUid: String): Int
+
+    @Query(
+        """
+        DELETE FROM posts
+        WHERE authorId = :authorUid
+          AND isGapMarker = 0
+          AND liked = 0
+          AND favorited = 0
+        """,
+    )
+    suspend fun deleteUnprotectedAuthorPostsEverywhere(authorUid: String): Int
+
+    @Query(
+        """
+        DELETE FROM posts
+        WHERE groupId = :groupId
+          AND isGapMarker = 0
+          AND liked = 0
+          AND favorited = 0
+          AND authorId NOT IN (:memberUids)
+        """,
+    )
+    suspend fun deleteGroupPostsNotInMembers(groupId: String, memberUids: List<String>): Int
+
+    @Query(
+        """
+        DELETE FROM posts
+        WHERE groupId = :groupId
+          AND isGapMarker = 0
+          AND liked = 0
+          AND favorited = 0
+        """,
+    )
+    suspend fun deleteAllUnprotectedPostsInGroup(groupId: String): Int
 
     @Query(
         """

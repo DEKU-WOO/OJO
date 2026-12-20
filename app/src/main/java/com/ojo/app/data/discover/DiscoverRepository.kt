@@ -474,6 +474,7 @@ class DiscoverRepository(
     suspend fun unfollowUser(uid: String): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
             httpClient.unfollowUser(uid)
+            runCatching { feedRepository.removeAuthorFromFollowingGroups(uid) }
             OjoAppLogger.i("Relation", "取消关注成功 uid=$uid")
             Unit
         }.onFailure { t ->
@@ -539,9 +540,37 @@ class DiscoverRepository(
                         }.getOrDefault(false)
                     }
 
+                    val specialCountDeferred = async {
+                        runCatching {
+                            val spGid = feedRepository.getSpecialGroupId() ?: return@runCatching 0
+                            val cached = feedRepository.getCachedGroupMemberCount(spGid)
+                            if (cached > 0) return@runCatching cached
+                            val selfUid = runCatching { httpClient.resolveCurrentUid() }
+                                .getOrDefault(httpClient.getCachedUid())
+                            if (selfUid.isBlank()) return@runCatching 0
+                            val url = "https://weibo.com/ajax/friendships/friends".toHttpUrl().newBuilder()
+                                .addQueryParameter("uid", selfUid)
+                                .addQueryParameter("list_id", spGid)
+                                .addQueryParameter("page", "1")
+                                .addQueryParameter("count", "1")
+                                .build()
+                                .toString()
+                            val countRoot = httpClient.getDesktopJson(url, referer = "https://weibo.com/")
+                            val dataObj = (countRoot as? JsonObject)?.get("data") as? JsonObject
+                            val total = (dataObj?.get("total_number") as? JsonPrimitive)?.intOrNull
+                                ?: ((countRoot as? JsonObject)?.get("total_number") as? JsonPrimitive)?.intOrNull
+                                ?: 0
+                            if (total > 0) {
+                                feedRepository.setCachedGroupMemberCount(spGid, total)
+                            }
+                            total
+                        }.getOrDefault(0)
+                    }
+
                     val groupsRoot = groupsDeferred.await()
                     val groupListRoot = groupListDeferred.await()
                     val isSpecialFollowed = specialInfoDeferred.await()
+                    val probedSpecialCount = specialCountDeferred.await()
 
                     val ok = groupsRoot.okField()
                     if (ok != null && ok != 1) {
@@ -587,6 +616,9 @@ class DiscoverRepository(
                             exist = exist,
                             isSpecial = isSpecial,
                         )
+                        if (memberCount > 0) {
+                            feedRepository.setCachedGroupMemberCount(idstr, memberCount)
+                        }
                         if (isSpecial) {
                             specialGroup = parsedItem.copy(exist = exist || isSpecialFollowed)
                         } else {
@@ -634,25 +666,33 @@ class DiscoverRepository(
                             isSpecialFollowed ||
                             (sp.idstr in groupListIds),
                     )
+                    val specialMemberCount = when {
+                        (specialEffective?.memberCount ?: 0) > 0 -> specialEffective?.memberCount ?: 0
+                        probedSpecialCount > 0 -> probedSpecialCount
+                        specialEffective != null -> feedRepository.getCachedGroupMemberCount(specialEffective.idstr)
+                        else -> 0
+                    }
 
                     OjoAppLogger.i(
                         "Relation",
-                        "getGroups 成功 uid=$safeUid 自定义分组=${customGroups.size} 初始已选=${originListIds.size} special=${specialEffective?.exist ?: isSpecialFollowed}",
+                        "getGroups 成功 uid=$safeUid 自定义分组=${customGroups.size} 初始已选=${originListIds.size} special=${specialEffective?.exist ?: isSpecialFollowed} specialCount=$specialMemberCount",
                     )
                     AssignableGroupsSnapshot(
                         customGroups = customGroups.distinctBy { it.idstr },
                         originListIds = originListIds,
                         specialGroup = specialEffective,
                         isSpecialFollowed = specialEffective?.exist ?: isSpecialFollowed,
+                        specialMemberCount = specialMemberCount,
                     )
                 }
             }
         }
 
     /**
-     * Saves custom group membership strictly matching Weibo V7 packet capture:
-     * `POST https://weibo.com/ajax/profile/setGroup` (`application/x-www-form-urlencoded`)
-     * Fields: `uids` (lowercase!), `list_ids`, `origin_list_ids` (`"0,0"` when previously ungrouped).
+     * Saves custom group membership (`POST /ajax/profile/setGroup`) and/or special follow state
+     * (`POST /ajax/friendships/specialAdd` / `specialDestory` with `touid`).
+     * Never swallows errors: any failure propagates directly to `RelationGroupSheet`.
+     * Immediately migrates cached Room posts for [targetUid] on success.
      */
     suspend fun updateUserGroups(
         targetUid: String,
@@ -663,109 +703,120 @@ class DiscoverRepository(
         runCatching {
             val safeUid = targetUid.trim()
             require(safeUid.isNotBlank()) { "目标用户 UID 不能为空" }
-            val nextClean = selectedListIds.map { it.trim() }.filter { it.isNotBlank() && it != "0" }
-            val originClean = originListIds.map { it.trim() }.filter { it.isNotBlank() && it != "0" }
+            val nextSet = selectedListIds.map { it.trim() }.filter { it.isNotBlank() && it != "0" }.toSet()
+            val originSet = originListIds.map { it.trim() }.filter { it.isNotBlank() && it != "0" }.toSet()
 
-            val nextJoined = nextClean.joinToString(",")
-            val originJoined = if (originClean.isEmpty()) "0,0" else originClean.joinToString(",")
+            val customGroupsChanged = nextSet != originSet
+            val addedGroupIds = (nextSet - originSet).toMutableSet()
+            val removedGroupIds = (originSet - nextSet).toMutableSet()
 
-            val root = httpClient.postDesktopForm(
-                pathOrUrl = "https://weibo.com/ajax/profile/setGroup",
-                params = mapOf(
-                    "uids" to safeUid,
-                    "list_ids" to nextJoined,
-                    "origin_list_ids" to originJoined,
-                ),
-                referer = "https://weibo.com/u/$safeUid",
-                requireXsrf = true,
-                allowCaptchaRetry = true,
-            )
+            // 1) Save custom group membership if modified
+            if (customGroupsChanged) {
+                val nextJoined = nextSet.joinToString(",")
+                val originJoined = if (originSet.isEmpty()) "0,0" else originSet.joinToString(",")
 
-            val ok = root.okField()
-            val msg = root.msgField()
-            val dataResult = root.dataResultField()
-            if (ok != 1 || dataResult == false) {
-                OjoAppLogger.w(
-                    "Relation",
-                    "setGroup 失败 uids=$safeUid list_ids=$nextJoined origin_list_ids=$originJoined ok=$ok result=$dataResult msg=$msg raw=${root.truncatedHead(260)}",
+                val root = httpClient.postDesktopForm(
+                    pathOrUrl = "https://weibo.com/ajax/profile/setGroup",
+                    params = mapOf(
+                        "uids" to safeUid,
+                        "list_ids" to nextJoined,
+                        "origin_list_ids" to originJoined,
+                    ),
+                    referer = "https://weibo.com/u/$safeUid",
+                    requireXsrf = true,
+                    allowCaptchaRetry = true,
                 )
-                error(msg.ifBlank { if (dataResult == false) "微博未接受本次分组修改，请重试" else "保存分组失败，请稍后重试" })
+
+                val ok = root.okField()
+                val msg = root.msgField()
+                val dataResult = root.dataResultField()
+                if (ok != 1 || dataResult == false) {
+                    OjoAppLogger.w(
+                        "Relation",
+                        "setGroup 失败 uids=$safeUid list_ids=$nextJoined origin_list_ids=$originJoined ok=$ok result=$dataResult msg=$msg raw=${root.truncatedHead(260)}",
+                    )
+                    error(msg.ifBlank { if (dataResult == false) "微博未接受本次分组修改，请重试" else "保存分组失败，请稍后重试" })
+                }
+
+                OjoAppLogger.i(
+                    "Relation",
+                    "setGroup 成功 uids=$safeUid list_ids=$nextJoined origin_list_ids=$originJoined ok=$ok result=$dataResult",
+                )
             }
 
+            // 2) Save special follow state via captured endpoints (strictly propagate failures!)
             if (specialFollowChanged != null) {
-                syncSpecialFollow(safeUid, specialFollowChanged)
+                val returnedGroupId = syncSpecialFollow(safeUid, specialFollowChanged).getOrThrow()
+                val specialGid = returnedGroupId?.takeIf { it.isNotBlank() && it != "0" }
+                    ?: feedRepository.getSpecialGroupId()
+                if (!specialGid.isNullOrBlank()) {
+                    if (specialFollowChanged) {
+                        addedGroupIds += specialGid
+                        val cur = feedRepository.getCachedGroupMemberCount(specialGid)
+                        if (cur > 0) feedRepository.setCachedGroupMemberCount(specialGid, cur + 1)
+                    } else {
+                        removedGroupIds += specialGid
+                        val cur = feedRepository.getCachedGroupMemberCount(specialGid)
+                        if (cur > 0) feedRepository.setCachedGroupMemberCount(specialGid, (cur - 1).coerceAtLeast(0))
+                    }
+                }
             }
 
-            OjoAppLogger.i(
-                "Relation",
-                "setGroup 成功 uids=$safeUid list_ids=$nextJoined origin_list_ids=$originJoined ok=$ok result=$dataResult",
-            )
+            // 3) Instant Room history migration in single transaction
+            if (addedGroupIds.isNotEmpty() || removedGroupIds.isNotEmpty()) {
+                runCatching {
+                    feedRepository.migrateAuthorPostsAcrossGroups(
+                        authorUid = safeUid,
+                        addedGroupIds = addedGroupIds,
+                        removedGroupIds = removedGroupIds,
+                    )
+                }.onFailure { err ->
+                    OjoAppLogger.w("FeedSync", "本地历史微博迁移异常 uid=$safeUid: ${err.message}")
+                }
+            }
             Unit
         }
     }
 
-    private suspend fun syncSpecialFollow(uid: String, enable: Boolean) {
-        val flag = if (enable) "1" else "0"
-        val desktopAttempt = runCatching {
+    /**
+     * Exact packet-captured Weibo special follow endpoints:
+     * - Enable: `POST https://weibo.com/ajax/friendships/specialAdd` (`touid`)
+     * - Disable: `POST https://weibo.com/ajax/friendships/specialDestory` (`touid`)
+     * Requires `ok == 1 && result == true`.
+     */
+    private suspend fun syncSpecialFollow(uid: String, enable: Boolean): Result<String?> {
+        val endpoint = if (enable) {
+            "https://weibo.com/ajax/friendships/specialAdd"
+        } else {
+            "https://weibo.com/ajax/friendships/specialDestory"
+        }
+        val actionLabel = if (enable) "设为特别关注" else "取消特别关注"
+        return runCatching {
             val root = httpClient.postDesktopForm(
-                pathOrUrl = "https://weibo.com/ajax/friendships/specialFollow",
-                params = mapOf(
-                    "uid" to uid,
-                    "friend_uid" to uid,
-                    "is_special" to flag,
-                    "type" to flag,
-                ),
+                pathOrUrl = endpoint,
+                params = mapOf("touid" to uid),
                 referer = "https://weibo.com/u/$uid",
                 requireXsrf = true,
                 allowCaptchaRetry = true,
             )
             val ok = root.okField()
+            val resultFlag = root.resultOrDataResultField()
             val msg = root.msgField()
-            if (ok == 1) {
-                OjoAppLogger.i(
-                    "Relation",
-                    "specialFollow 桌面端成功 uid=$uid enable=$enable ok=$ok raw=${root.truncatedHead(200)}",
-                )
-                true
-            } else {
+            if (ok != 1 || resultFlag != true) {
                 OjoAppLogger.w(
                     "Relation",
-                    "specialFollow 桌面端未成功 uid=$uid enable=$enable ok=$ok msg=$msg raw=${root.truncatedHead(260)}",
+                    "$actionLabel 失败 endpoint=$endpoint touid=$uid ok=$ok result=$resultFlag msg=$msg raw=${root.truncatedHead(260)}",
                 )
-                false
+                error(msg.ifBlank { "${actionLabel}失败，请稍后重试" })
             }
-        }.onFailure { err ->
-            OjoAppLogger.w("Relation", "specialFollow 桌面端异常 uid=$uid enable=$enable: ${err.message}")
-        }
-        if (desktopAttempt.getOrDefault(false)) return
-
-        runCatching {
-            val mobileRoot = httpClient.postMobileForm(
-                pathOrUrl = "https://m.weibo.cn/api/friendships/specialFollow",
-                params = mapOf(
-                    "uid" to uid,
-                    "is_special" to flag,
-                    "type" to flag,
-                ),
-                referer = "https://m.weibo.cn/u/$uid",
-                requireWriteToken = true,
-                allowCaptchaRetry = true,
+            val groupIdstr = root.extractSpecialGroupIdstr()
+            OjoAppLogger.i(
+                "Relation",
+                "$actionLabel 成功 touid=$uid ok=$ok result=$resultFlag group_idstr=$groupIdstr",
             )
-            val ok = mobileRoot.okField()
-            val msg = mobileRoot.msgField()
-            if (ok == 1) {
-                OjoAppLogger.i(
-                    "Relation",
-                    "specialFollow 移动端成功 uid=$uid enable=$enable ok=$ok raw=${mobileRoot.truncatedHead(200)}",
-                )
-            } else {
-                OjoAppLogger.w(
-                    "Relation",
-                    "specialFollow 移动端未成功 uid=$uid enable=$enable ok=$ok msg=$msg raw=${mobileRoot.truncatedHead(260)}",
-                )
-            }
+            groupIdstr
         }.onFailure { err ->
-            OjoAppLogger.w("Relation", "specialFollow 移动端异常 uid=$uid enable=$enable: ${err.message}")
+            OjoAppLogger.w("Relation", "$actionLabel 异常 endpoint=$endpoint touid=$uid: ${err.message}")
         }
     }
 
@@ -865,6 +916,31 @@ class DiscoverRepository(
             "false", "0" -> false
             else -> null
         }
+    }
+
+    private fun JsonElement.resultOrDataResultField(): Boolean? {
+        val obj = this as? JsonObject ?: return null
+        val direct = obj["result"] as? JsonPrimitive
+        if (direct != null) {
+            direct.booleanOrNull?.let { return it }
+            when (direct.content.trim().lowercase()) {
+                "true", "1" -> return true
+                "false", "0" -> return false
+            }
+        }
+        return dataResultField()
+    }
+
+    private fun JsonElement.extractSpecialGroupIdstr(): String? {
+        val obj = this as? JsonObject ?: return null
+        val dataObj = obj["data"] as? JsonObject
+        val candidates = listOf(obj, dataObj)
+        for (c in candidates) {
+            if (c == null) continue
+            val v = c.strField("group_idstr", "group_id", "list_id_str", "list_id")
+            if (v.isNotBlank() && v != "0") return v
+        }
+        return null
     }
 
     private fun JsonElement.msgField(): String {

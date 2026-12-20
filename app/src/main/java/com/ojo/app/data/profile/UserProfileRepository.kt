@@ -125,6 +125,7 @@ class UserProfileRepository(
                 httpClient.followUser(uid)
             } else {
                 httpClient.unfollowUser(uid)
+                runCatching { feedRepository.removeAuthorFromFollowingGroups(uid) }
             }
             Unit
         }

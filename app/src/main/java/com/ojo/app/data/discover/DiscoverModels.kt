@@ -97,4 +97,5 @@ data class AssignableGroupsSnapshot(
     val originListIds: Set<String>,
     val specialGroup: AssignableGroupItem? = null,
     val isSpecialFollowed: Boolean = false,
+    val specialMemberCount: Int = 0,
 )

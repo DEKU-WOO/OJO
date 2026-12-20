@@ -79,6 +79,7 @@ fun RelationGroupSheet(
 
     var customGroups by remember(targetUid) { mutableStateOf<List<AssignableGroupItem>>(emptyList()) }
     var specialGroup by remember(targetUid) { mutableStateOf<AssignableGroupItem?>(null) }
+    var specialMemberCount by remember(targetUid) { mutableStateOf(0) }
     var originListIds by remember(targetUid) { mutableStateOf<Set<String>>(emptySet()) }
     var selectedListIds by remember(targetUid) { mutableStateOf<Set<String>>(emptySet()) }
     var initialSpecialFollowed by remember(targetUid) { mutableStateOf(false) }
@@ -101,6 +102,7 @@ fun RelationGroupSheet(
                 .onSuccess { snapshot ->
                     customGroups = snapshot.customGroups
                     specialGroup = snapshot.specialGroup
+                    specialMemberCount = snapshot.specialMemberCount
                     originListIds = snapshot.originListIds
                     selectedListIds = snapshot.originListIds
                     initialSpecialFollowed = snapshot.isSpecialFollowed
@@ -238,11 +240,11 @@ fun RelationGroupSheet(
                             .heightIn(max = 360.dp),
                         verticalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
-                        // Always render standalone "特别关注" switch at top (independent from custom groups & system filters)
+                        // Always render standalone "特别关注" row at top (aligned member count, blank if unknown)
                         item(key = "fixed_special_follow") {
                             GroupCheckboxRow(
                                 title = specialGroup?.name?.ifBlank { "特别关注" } ?: "特别关注",
-                                trailingHint = "独立开关",
+                                trailingHint = if (specialMemberCount > 0) "${specialMemberCount}人" else "",
                                 checked = draftSpecialFollowed,
                                 enabled = !isSaving,
                                 highlight = true,

@@ -1,6 +1,7 @@
 package com.ojo.app.data.feed
 
 import android.os.SystemClock
+import androidx.room.withTransaction
 import com.ojo.app.data.cache.CacheConfig
 import com.ojo.app.data.db.BlockFilter
 import com.ojo.app.data.db.OjoDatabase
@@ -19,12 +20,14 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.intOrNull
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
 data class FeedRefreshResult(
@@ -55,6 +58,8 @@ class FeedRepository(
     private val groupDao = database.feedGroupDao()
     private val anchorDao = database.readingAnchorDao()
     private val blockRuleDao = database.blockRuleDao()
+    private val groupMemberCountCache = ConcurrentHashMap<String, Int>()
+    private val lastMemberSyncAtMs = ConcurrentHashMap<String, Long>()
 
     init {
         observeGlobalPostChanges()
@@ -1039,7 +1044,231 @@ class FeedRepository(
         }
     }
 
+    fun getCachedGroupMemberCount(groupId: String): Int =
+        groupMemberCountCache[groupId] ?: 0
+
+    fun setCachedGroupMemberCount(groupId: String, count: Int) {
+        if (groupId.isNotBlank() && count >= 0) {
+            groupMemberCountCache[groupId] = count
+        }
+    }
+
+    suspend fun getSpecialGroupId(): String? = withContext(Dispatchers.IO) {
+        groupDao.getGroups()
+            .firstOrNull { WeiboFeedParser.isSpecialFollowingGroup(it.title, it.gid) }
+            ?.gid
+    }
+
+    /**
+     * Instantly migrates already-cached posts of [authorUid] in a single Room transaction:
+     * - For each [addedGroupIds]: clones distinct cached posts (`INSERT OR IGNORE`, preserving text/media/like/favorite)
+     * - For each [removedGroupIds]: removes records ONLY from those specific groups (NEVER touches "all")
+     */
+    suspend fun migrateAuthorPostsAcrossGroups(
+        authorUid: String,
+        addedGroupIds: Set<String>,
+        removedGroupIds: Set<String>,
+    ) = withContext(Dispatchers.IO) {
+        val safeUid = authorUid.trim()
+        val addClean = addedGroupIds.map { it.trim() }
+            .filter { it.isNotBlank() && it != "0" && it != PostEntity.GROUP_ALL_FOLLOWING }
+            .distinct()
+        val removeClean = removedGroupIds.map { it.trim() }
+            .filter { it.isNotBlank() && it != "0" && it != PostEntity.GROUP_ALL_FOLLOWING }
+            .distinct()
+        if (safeUid.isBlank() || (addClean.isEmpty() && removeClean.isEmpty())) return@withContext
+
+        var clonedCount = 0
+        var removedCount = 0
+        database.withTransaction {
+            val cachedDistinct = postDao.getDistinctPostsByAuthor(safeUid)
+            if (addClean.isNotEmpty() && cachedDistinct.isNotEmpty()) {
+                val clones = addClean.flatMap { targetGid ->
+                    cachedDistinct.map { post -> post.copy(groupId = targetGid) }
+                }
+                postDao.insertAllIgnore(clones)
+                clonedCount = cachedDistinct.size
+            }
+            removeClean.forEach { oldGid ->
+                removedCount += postDao.deleteAuthorPostsInGroup(oldGid, safeUid)
+            }
+        }
+        OjoAppLogger.i(
+            "FeedSync",
+            "已迁移 authorUid=$safeUid 历史微博 $clonedCount 条：新增分组 $addClean，移出分组 $removeClean (清理=$removedCount 条)",
+        )
+    }
+
+    /**
+     * Removes unprotected cached timeline posts of [authorUid] across all following groups after unfollowing.
+     * Liked / favorited posts are preserved since there is no separate archive table.
+     */
+    suspend fun removeAuthorFromFollowingGroups(authorUid: String) = withContext(Dispatchers.IO) {
+        val safeUid = authorUid.trim()
+        if (safeUid.isBlank()) return@withContext
+        val deleted = postDao.deleteUnprotectedAuthorPostsEverywhere(safeUid)
+        OjoAppLogger.i(
+            "FeedSync",
+            "已取关清理 authorUid=$safeUid 未收藏/未点赞缓存 $deleted 条",
+        )
+    }
+
+    /**
+     * Lightweight member-set reconciliation triggered ONLY on manual pull-to-refresh for a custom
+     * or special-follow group, protected by a 5-minute per-group cooldown.
+     * Hard safety rule: NEVER deletes cached posts unless all pages finished cleanly with zero errors.
+     */
+    suspend fun reconcileGroupMembersAsync(groupId: String) = withContext(Dispatchers.IO) {
+        val safeGroupId = groupId.trim()
+        if (safeGroupId.isBlank() || safeGroupId == PostEntity.GROUP_ALL_FOLLOWING) return@withContext
+
+        val nowMs = SystemClock.elapsedRealtime()
+        val lastAt = lastMemberSyncAtMs[safeGroupId] ?: 0L
+        if (lastAt > 0L && nowMs - lastAt < MEMBER_SYNC_COOLDOWN_MS) {
+            return@withContext
+        }
+        lastMemberSyncAtMs[safeGroupId] = nowMs
+
+        val selfUid = runCatching { httpClient.resolveCurrentUid() }.getOrDefault(httpClient.getCachedUid())
+        val fetchedMembers = linkedSetOf<String>()
+        var reportedTotal: Int? = null
+        var reachedEnd = false
+        var failedReason: String? = null
+
+        val useFollowContentFirst = true
+        for (page in 1..MAX_MEMBER_SYNC_PAGES) {
+            var pageResult: MemberPageResult? = null
+            if (useFollowContentFirst) {
+                pageResult = runCatching {
+                    val url = "https://weibo.com/ajax/profile/followContent".toHttpUrl().newBuilder()
+                        .addQueryParameter("page", page.toString())
+                        .addQueryParameter("list_id", safeGroupId)
+                        .build()
+                        .toString()
+                    val root = httpClient.getDesktopJson(url, referer = "https://weibo.com/")
+                    parseMemberPage(root)
+                }.getOrNull()
+            }
+            if (pageResult == null && selfUid.isNotBlank()) {
+                val fallbackAttempt = runCatching {
+                    val url = "https://weibo.com/ajax/friendships/friends".toHttpUrl().newBuilder()
+                        .addQueryParameter("uid", selfUid)
+                        .addQueryParameter("list_id", safeGroupId)
+                        .addQueryParameter("page", page.toString())
+                        .addQueryParameter("count", "20")
+                        .build()
+                        .toString()
+                    val root = httpClient.getDesktopJson(url, referer = "https://weibo.com/")
+                    parseMemberPage(root)
+                }
+                pageResult = fallbackAttempt.getOrNull()
+                if (pageResult == null) {
+                    failedReason = fallbackAttempt.exceptionOrNull()?.message ?: "接口受限"
+                    break
+                }
+            }
+            if (pageResult == null) {
+                failedReason = "无法读取分组成员列表"
+                break
+            }
+
+            if (pageResult.totalNumber != null && pageResult.totalNumber >= 0) {
+                reportedTotal = pageResult.totalNumber
+                setCachedGroupMemberCount(safeGroupId, pageResult.totalNumber)
+            }
+
+            val prevSize = fetchedMembers.size
+            fetchedMembers += pageResult.memberUids
+            val addedCount = fetchedMembers.size - prevSize
+
+            val reachedByTotal = reportedTotal != null && fetchedMembers.size >= reportedTotal
+            val reachedByCursor = !pageResult.hasMore
+            if (reachedByTotal || reachedByCursor || pageResult.memberUids.isEmpty() || addedCount == 0) {
+                reachedEnd = true
+                break
+            }
+        }
+
+        if (failedReason != null || !reachedEnd) {
+            OjoAppLogger.d(
+                "FeedSync",
+                "跳过分组成员清理 groupId=$safeGroupId reachedEnd=$reachedEnd count=${fetchedMembers.size} reason=${failedReason ?: "超过保护页数上限"}",
+            )
+            return@withContext
+        }
+
+        val safeToReconcile = fetchedMembers.isNotEmpty() || reportedTotal == 0
+        if (!safeToReconcile) {
+            OjoAppLogger.d(
+                "FeedSync",
+                "跳过分组成员清理 groupId=$safeGroupId 成员为空且未明确 total=0",
+            )
+            return@withContext
+        }
+
+        if (reportedTotal == null && fetchedMembers.isNotEmpty()) {
+            setCachedGroupMemberCount(safeGroupId, fetchedMembers.size)
+        }
+
+        val removed = if (fetchedMembers.isEmpty() && reportedTotal == 0) {
+            postDao.deleteAllUnprotectedPostsInGroup(safeGroupId)
+        } else {
+            postDao.deleteGroupPostsNotInMembers(safeGroupId, fetchedMembers.toList())
+        }
+        OjoAppLogger.i(
+            "FeedSync",
+            "分组成员校对完成 groupId=$safeGroupId 成员=${fetchedMembers.size} total=${reportedTotal ?: -1} 清理残留微博=$removed 条",
+        )
+    }
+
+    private data class MemberPageResult(
+        val memberUids: List<String>,
+        val totalNumber: Int?,
+        val hasMore: Boolean,
+    )
+
+    private fun parseMemberPage(root: JsonElement): MemberPageResult? {
+        val obj = root as? JsonObject ?: return null
+        val ok = (obj["ok"] as? JsonPrimitive)?.intOrNull
+        if (ok != null && ok != 1) return null
+
+        val dataObj = obj["data"] as? JsonObject
+        val followsObj = dataObj?.get("follows") as? JsonObject
+        val usersArray = (followsObj?.get("users") as? JsonArray)
+            ?: (dataObj?.get("users") as? JsonArray)
+            ?: (obj["users"] as? JsonArray)
+            ?: (dataObj?.get("list") as? JsonArray)
+            ?: return null
+
+        val uids = usersArray.mapNotNull { el ->
+            val u = el as? JsonObject ?: return@mapNotNull null
+            val idstr = (u["idstr"] as? JsonPrimitive)?.content?.trim()
+                ?.takeIf { it.isNotBlank() && it != "null" }
+            idstr ?: (u["id"] as? JsonPrimitive)?.content?.trim()
+                ?.takeIf { it.isNotBlank() && it != "null" }
+        }
+        val total = listOf(followsObj, dataObj, obj).firstNotNullOfOrNull { container ->
+            (container?.get("total_number") as? JsonPrimitive)?.intOrNull
+                ?: (container?.get("total") as? JsonPrimitive)?.intOrNull
+        }
+        val nextCursor = listOf(followsObj, dataObj, obj).firstNotNullOfOrNull { container ->
+            (container?.get("next_cursor") as? JsonPrimitive)?.content?.trim()
+                ?.takeIf { it.isNotBlank() && it != "null" }
+        }
+        val hasMore = when {
+            nextCursor != null -> nextCursor != "0" && nextCursor != "-1"
+            else -> usersArray.size >= 15
+        }
+        return MemberPageResult(
+            memberUids = uids,
+            totalNumber = total,
+            hasMore = hasMore,
+        )
+    }
+
     companion object {
         private const val ANCHOR_PROTECT_BUFFER = 20
+        private const val MAX_MEMBER_SYNC_PAGES = 10
+        private const val MEMBER_SYNC_COOLDOWN_MS = 5 * 60 * 1_000L
     }
 }
