@@ -124,6 +124,11 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil3.compose.AsyncImage
+import com.ojo.app.data.ai.AiEngineMode
+import com.ojo.app.data.ai.AiMediaPreprocessor
+import com.ojo.app.data.ai.AiPostContextBuilder
+import com.ojo.app.data.ai.AiPreferencesState
+import com.ojo.app.data.ai.SystemAiDispatcherRegistry
 import com.ojo.app.data.backup.BackupRepository
 import com.ojo.app.data.cache.AutoCleanDays
 import com.ojo.app.data.cache.CacheConfig
@@ -136,8 +141,10 @@ import com.ojo.app.data.db.entity.PostEntity
 import com.ojo.app.data.db.model.MediaType
 import com.ojo.app.data.db.model.PostMediaItem
 import com.ojo.app.data.db.model.RetweetedPostPayload
+import com.ojo.app.data.detail.CommentSortMode
 import com.ojo.app.data.detail.DetailTab
 import com.ojo.app.data.detail.PostDetailRepository
+import com.ojo.app.data.detail.WeiboCommentItem
 import com.ojo.app.data.discover.DiscoverRepository
 import com.ojo.app.data.discover.RelationType
 import com.ojo.app.data.feed.FeedRepository
@@ -168,6 +175,8 @@ import com.ojo.app.data.update.UpdateMirrorOption
 import com.ojo.app.diagnostics.OjoAppLogger
 import com.ojo.app.ui.components.AppUpdateDialog
 import com.ojo.app.ui.components.FeedGapItem
+import com.ojo.app.ui.ai.LocalAiEnabled
+import com.ojo.app.ui.ai.LocalAiPostTrigger
 import com.ojo.app.ui.components.FeedPostItem
 import com.ojo.app.ui.components.LocalOnTopicClick
 import com.ojo.app.ui.components.LongImageShareSheet
@@ -211,6 +220,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.exp
 
 private val HomeMediaJson = Json {
@@ -305,6 +315,7 @@ fun OjoHomeScreen(
     currentNetworkType: OjoNetworkType,
     cacheConfig: CacheConfig,
     updateConfig: UpdateConfig,
+    aiPreferencesState: AiPreferencesState,
     updateManager: AppUpdateManager,
     onSelectThemeMode: (ThemeMode) -> Unit,
     onSelectFeedImageQuality: (FeedImageQualityPolicy) -> Unit,
@@ -318,6 +329,9 @@ fun OjoHomeScreen(
     onSetUseMirror: (Boolean) -> Unit,
     onSetSelectedMirror: (UpdateMirrorOption) -> Unit,
     onSetCustomMirrorPrefix: (String) -> Unit,
+    onSetAiEnabled: (Boolean) -> Unit,
+    onSetAiEngineMode: (AiEngineMode) -> Unit,
+    onSetAiIncludeTopComments: (Boolean) -> Unit,
     onSignOutSafely: () -> Unit,
 ) {
     val drawerState = rememberOjoParallaxDrawerState()
@@ -832,6 +846,132 @@ fun OjoHomeScreen(
             }
         }
     }
+    val latestAiState by rememberUpdatedState(aiPreferencesState)
+    val triggerAiForPost: (PostEntity, List<WeiboCommentItem>?) -> Unit = remember(scope, hostContext, postDetailRepository) {
+        { post, preloadedComments ->
+            scope.launch {
+                val aiState = latestAiState
+                if (!aiState.aiEnabled) return@launch
+                if (aiState.aiEngineMode == AiEngineMode.CUSTOM_API) {
+                    showHint("自定义 API 悬浮窗将在 Phase 4B/4C 接入，可前往设置切换系统 AI 体验")
+                    return@launch
+                }
+
+                val dispatcher = SystemAiDispatcherRegistry.resolve(hostContext)
+                if (dispatcher == null) {
+                    showHint("未检测到超级小爱通道，可在设置切换「自定义 API」")
+                    return@launch
+                }
+
+                val mediaItems = AiPostContextBuilder.decodePostMedia(post)
+                val nonVideoCount = mediaItems.count { it.type != MediaType.VIDEO }
+                val hasVideo = mediaItems.any { it.type == MediaType.VIDEO }
+                if (nonVideoCount >= 2) {
+                    showHint("正在为小爱拼合 $nonVideoCount 张配图…")
+                } else if (hasVideo || nonVideoCount == 1) {
+                    showHint("正在为小爱准备内容…")
+                }
+
+                val topComments = if (aiState.includeTopComments) {
+                    if (!preloadedComments.isNullOrEmpty()) {
+                        preloadedComments
+                    } else if (post.commentsCount > 0) {
+                        withTimeoutOrNull(2_000L) {
+                            postDetailRepository.fetchComments(
+                                postId = post.id,
+                                mid = post.mid,
+                                sortMode = CommentSortMode.HOT,
+                            ).getOrNull()?.items.orEmpty()
+                        }.orEmpty()
+                    } else {
+                        emptyList()
+                    }
+                } else {
+                    emptyList()
+                }
+
+                val preparedMedia = AiMediaPreprocessor.prepare(
+                    context = hostContext,
+                    mediaItems = mediaItems,
+                    forceSingleMedia = false,
+                )
+                val promptText = AiPostContextBuilder.buildPostPrompt(
+                    post = post,
+                    preparedMedia = preparedMedia,
+                    includeTopComments = aiState.includeTopComments,
+                    topComments = topComments,
+                )
+
+                val launched = if (preparedMedia != null) {
+                    dispatcher.launchImageWithText(
+                        context = hostContext,
+                        imageUri = preparedMedia.contentUri,
+                        text = promptText,
+                    )
+                } else {
+                    dispatcher.launchText(
+                        context = hostContext,
+                        text = promptText,
+                    )
+                }
+
+                if (launched) {
+                    if (preparedMedia != null) {
+                        showHint("已复制微博正文，可在小爱内直接粘贴追问")
+                    }
+                } else {
+                    showHint("拉起系统 AI 失败，请确认超级小爱已启用")
+                }
+            }
+        }
+    }
+
+    val triggerAiForSingleImage: (PostMediaItem, PostEntity?, (String) -> Unit) -> Unit =
+        remember(scope, hostContext) {
+            { media, sourcePost, viewerToast ->
+                scope.launch {
+                    val aiState = latestAiState
+                    if (!aiState.aiEnabled) return@launch
+                    if (aiState.aiEngineMode == AiEngineMode.CUSTOM_API) {
+                        viewerToast("自定义 API 悬浮窗将在 Phase 4B/4C 接入，可前往设置切换系统 AI 体验")
+                        return@launch
+                    }
+
+                    val dispatcher = SystemAiDispatcherRegistry.resolve(hostContext)
+                    if (dispatcher == null) {
+                        viewerToast("未检测到超级小爱通道，可在设置切换「自定义 API」")
+                        return@launch
+                    }
+
+                    viewerToast("正在准备当前图片发送给小爱…")
+                    val preparedMedia = AiMediaPreprocessor.prepare(
+                        context = hostContext,
+                        mediaItems = listOf(media),
+                        forceSingleMedia = true,
+                    )
+                    if (preparedMedia == null) {
+                        viewerToast("当前图片预处理失败，请稍后重试")
+                        return@launch
+                    }
+
+                    val promptText = AiPostContextBuilder.buildSingleImagePrompt(
+                        sourcePost = sourcePost,
+                        preparedMedia = preparedMedia,
+                    )
+                    val launched = dispatcher.launchImageWithText(
+                        context = hostContext,
+                        imageUri = preparedMedia.contentUri,
+                        text = promptText,
+                    )
+                    if (launched) {
+                        viewerToast("已复制微博正文，可在小爱内直接粘贴追问")
+                    } else {
+                        viewerToast("拉起系统 AI 失败，请确认超级小爱已启用")
+                    }
+                }
+            }
+        }
+
     val openImageViewer: (List<PostMediaItem>, Int) -> Unit = { images, initialIndex ->
         val filtered = images.filter { it.type != MediaType.VIDEO }
         if (filtered.isNotEmpty()) {
@@ -1187,6 +1327,8 @@ fun OjoHomeScreen(
     }
 
     CompositionLocalProvider(
+        LocalAiEnabled provides aiPreferencesState.aiEnabled,
+        LocalAiPostTrigger provides triggerAiForPost,
         LocalPreferBmiddleFeedImages provides preferBmiddleFeedImages,
         LocalMediaQualityConfig provides mediaQualityConfig,
         LocalDefaultPlaybackSpeed provides mediaQualityConfig.defaultPlaybackSpeed,
@@ -1950,6 +2092,7 @@ fun OjoHomeScreen(
                 currentNetworkType = currentNetworkType,
                 cacheConfig = cacheConfig,
                 updateConfig = updateConfig,
+                aiPreferencesState = aiPreferencesState,
                 updateManager = updateManager,
                 onSelectThemeMode = onSelectThemeMode,
                 onSelectFeedImageQuality = onSelectFeedImageQuality,
@@ -1963,6 +2106,9 @@ fun OjoHomeScreen(
                 onSetUseMirror = onSetUseMirror,
                 onSetSelectedMirror = onSetSelectedMirror,
                 onSetCustomMirrorPrefix = onSetCustomMirrorPrefix,
+                onSetAiEnabled = onSetAiEnabled,
+                onSetAiEngineMode = onSetAiEngineMode,
+                onSetAiIncludeTopComments = onSetAiIncludeTopComments,
                 onBack = { showSettings = false },
             )
         }
@@ -2211,6 +2357,8 @@ fun OjoHomeScreen(
                 request = viewerRequest,
                 okHttpClient = okHttpClient,
                 onDismiss = { activeImageViewer = null },
+                aiEnabled = aiPreferencesState.aiEnabled,
+                onAiAnalyzeSingleImage = triggerAiForSingleImage,
             )
         }
     }

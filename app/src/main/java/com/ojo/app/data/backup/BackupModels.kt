@@ -80,6 +80,9 @@ data class AppPreferencesBackup(
     val selectedMirrorId: String = "ghfast",
     val customMirrorPrefix: String = "",
     val searchHistory: List<String> = emptyList(),
+    val aiEnabled: Boolean = true,
+    val aiEngineMode: String = "",
+    val aiIncludeTopComments: Boolean = true,
 )
 
 /**

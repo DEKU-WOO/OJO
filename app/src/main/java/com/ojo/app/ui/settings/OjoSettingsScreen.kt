@@ -40,6 +40,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.CloudSync
 import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.ExpandLess
@@ -87,6 +88,8 @@ import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.ojo.app.data.ai.AiEngineMode
+import com.ojo.app.data.ai.AiPreferencesState
 import com.ojo.app.data.backup.BackupRepository
 import com.ojo.app.data.cache.AutoCleanDays
 import com.ojo.app.data.cache.CacheConfig
@@ -118,6 +121,7 @@ private enum class SettingsPage(
     MAIN("设置", "settings/main"),
     APPEARANCE("外观与主题", "settings/appearance"),
     MEDIA_QUALITY("媒体与清晰度", "settings/media_quality"),
+    AI_ASSISTANT("AI 助手设置", "settings/ai_assistant"),
     FEED_GROUPS("关注分组管理", "settings/feed_groups"),
     BACKUP("备份与恢复", "settings/backup"),
     DEVELOPER("开发者选项", "settings/developer"),
@@ -136,6 +140,7 @@ fun OjoSettingsScreen(
     currentNetworkType: OjoNetworkType,
     cacheConfig: CacheConfig,
     updateConfig: UpdateConfig,
+    aiPreferencesState: AiPreferencesState,
     updateManager: AppUpdateManager,
     onSelectThemeMode: (ThemeMode) -> Unit,
     onSelectFeedImageQuality: (FeedImageQualityPolicy) -> Unit,
@@ -149,6 +154,9 @@ fun OjoSettingsScreen(
     onSetUseMirror: (Boolean) -> Unit,
     onSetSelectedMirror: (UpdateMirrorOption) -> Unit,
     onSetCustomMirrorPrefix: (String) -> Unit,
+    onSetAiEnabled: (Boolean) -> Unit,
+    onSetAiEngineMode: (AiEngineMode) -> Unit,
+    onSetAiIncludeTopComments: (Boolean) -> Unit,
     onBack: () -> Unit,
 ) {
     var currentPage by rememberSaveable { mutableStateOf(SettingsPage.MAIN) }
@@ -230,6 +238,16 @@ fun OjoSettingsScreen(
                         onSelectVideoQuality = onSelectVideoQuality,
                         onSelectVideoAutoPlay = onSelectVideoAutoPlay,
                         onSelectDefaultPlaybackSpeed = onSelectDefaultPlaybackSpeed,
+                        onBack = handleBack,
+                    )
+                }
+
+                SettingsPage.AI_ASSISTANT -> {
+                    AiSettingsScreen(
+                        state = aiPreferencesState,
+                        onToggleAiEnabled = onSetAiEnabled,
+                        onSelectEngineMode = onSetAiEngineMode,
+                        onToggleIncludeTopComments = onSetAiIncludeTopComments,
                         onBack = handleBack,
                     )
                 }
@@ -337,6 +355,13 @@ private fun SettingsMainPage(
             title = "媒体与清晰度",
             subtitle = "WiFi / 流量画质分流与信息流视频自动播放",
             onClick = { onOpenPage(SettingsPage.MEDIA_QUALITY) },
+        )
+
+        SettingsCategoryRow(
+            icon = Icons.Outlined.AutoAwesome,
+            title = "AI 助手设置",
+            subtitle = "系统 AI / 自定义 API 切换与解析偏好",
+            onClick = { onOpenPage(SettingsPage.AI_ASSISTANT) },
         )
 
         SettingsCategoryRow(

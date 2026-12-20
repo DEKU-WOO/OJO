@@ -152,6 +152,8 @@ import com.ojo.app.data.detail.WeiboRepostItem
 import com.ojo.app.data.feed.WeiboFeedParser
 import com.ojo.app.ui.components.FallbackMediaAsyncImage
 import com.ojo.app.ui.components.InlineVideoCard
+import com.ojo.app.ui.ai.LocalAiEnabled
+import com.ojo.app.ui.ai.LocalAiPostTrigger
 import com.ojo.app.ui.components.OjoDangoAiIcon
 import com.ojo.app.ui.components.OjoDangoWaveLoadingIndicator
 import com.ojo.app.ui.components.OjoStatusBarScrim
@@ -525,6 +527,7 @@ fun PostDetailScreen(
                         item(key = "detail_post_body_${post.id}") {
                             DetailPostHeaderBody(
                                 post = post,
+                                preloadedHotComments = uiState.hotCommentsBucket.items,
                                 onFetchRetweetLongText = { rtId -> viewModel.fetchRetweetLongText(rtId) },
                                 onOpenRetweetPost = { rtId -> onOpenNestedPost(rtId) },
                                 onOpenUserProfile = onOpenUserProfile,
@@ -966,6 +969,7 @@ private fun DetailMinHeightSection(content: @Composable () -> Unit) {
 @Composable
 private fun DetailPostHeaderBody(
     post: PostEntity,
+    preloadedHotComments: List<WeiboCommentItem>,
     onFetchRetweetLongText: suspend (String) -> Result<String>,
     onOpenRetweetPost: (String) -> Unit,
     onOpenUserProfile: (String) -> Unit,
@@ -1066,12 +1070,22 @@ private fun DetailPostHeaderBody(
                             OjoVerifiedBadge(size = 14.dp)
                         }
                     }
-                    OjoDangoAiIcon(
-                        onClick = { onHint("团子 AI 摘要 · Phase 4 接入") },
-                        iconSize = 19.dp,
-                        touchTargetSize = 26.dp,
-                        modifier = Modifier.align(Alignment.Bottom),
-                    )
+                    val aiEnabled = LocalAiEnabled.current
+                    val aiPostTrigger = LocalAiPostTrigger.current
+                    if (aiEnabled) {
+                        OjoDangoAiIcon(
+                            onClick = {
+                                if (aiPostTrigger != null) {
+                                    aiPostTrigger(post, preloadedHotComments)
+                                } else {
+                                    onHint("AI 助手暂不可用")
+                                }
+                            },
+                            iconSize = 19.dp,
+                            touchTargetSize = 26.dp,
+                            modifier = Modifier.align(Alignment.Bottom),
+                        )
+                    }
                 }
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(

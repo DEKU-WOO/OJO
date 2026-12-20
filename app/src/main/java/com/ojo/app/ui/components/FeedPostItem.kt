@@ -99,6 +99,8 @@ import com.ojo.app.data.db.model.MediaType
 import com.ojo.app.data.db.model.PostMediaItem
 import com.ojo.app.data.db.model.RetweetedPostPayload
 import com.ojo.app.data.feed.WeiboFeedParser
+import com.ojo.app.ui.ai.LocalAiEnabled
+import com.ojo.app.ui.ai.LocalAiPostTrigger
 import com.ojo.app.data.media.LocalPreferBmiddleFeedImages
 import com.ojo.app.data.media.MediaQualityManager
 import com.ojo.app.data.media.OjoPlayerPool
@@ -276,14 +278,24 @@ fun FeedPostItem(
                         }
                     }
 
-                    Spacer(modifier = Modifier.width(6.dp))
+                    val aiEnabled = LocalAiEnabled.current
+                    val aiPostTrigger = LocalAiPostTrigger.current
+                    if (aiEnabled) {
+                        Spacer(modifier = Modifier.width(6.dp))
 
-                    OjoDangoAiIcon(
-                        onClick = { onActionClick("AI 助手功能将在后续版本正式上线") },
-                        iconSize = 19.dp,
-                        touchTargetSize = 22.dp,
-                        modifier = Modifier.align(Alignment.Bottom),
-                    )
+                        OjoDangoAiIcon(
+                            onClick = {
+                                if (aiPostTrigger != null) {
+                                    aiPostTrigger(post, null)
+                                } else {
+                                    onActionClick("AI 助手暂不可用")
+                                }
+                            },
+                            iconSize = 19.dp,
+                            touchTargetSize = 22.dp,
+                            modifier = Modifier.align(Alignment.Bottom),
+                        )
+                    }
                 }
 
                 Spacer(modifier = Modifier.height(2.dp))

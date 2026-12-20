@@ -17,6 +17,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.toArgb
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.ojo.app.data.ai.AiPreferencesState
 import com.ojo.app.data.cache.CacheConfig
 import com.ojo.app.data.media.MediaQualityConfig
 import com.ojo.app.data.media.OjoNetworkType
@@ -45,6 +46,7 @@ class MainActivity : ComponentActivity() {
         val cachePreferences = app.cachePreferences
         val feedPreferences = app.feedPreferences
         val updatePreferences = app.updatePreferences
+        val aiPreferences = app.aiPreferences
         val mediaQualityManager = app.mediaQualityManager
         val appUpdateManager = app.appUpdateManager
         val sessionStorage = app.sessionStorage
@@ -68,6 +70,9 @@ class MainActivity : ComponentActivity() {
             )
             val updateConfig by updatePreferences.updateConfig.collectAsStateWithLifecycle(
                 initialValue = UpdateConfig(),
+            )
+            val aiPreferencesState by aiPreferences.state.collectAsStateWithLifecycle(
+                initialValue = AiPreferencesState(),
             )
             val mediaQualityConfig by mediaQualityManager.config.collectAsStateWithLifecycle(
                 initialValue = MediaQualityConfig(),
@@ -125,6 +130,7 @@ class MainActivity : ComponentActivity() {
                                 currentNetworkType = currentNetworkType,
                                 cacheConfig = cacheConfig,
                                 updateConfig = updateConfig,
+                                aiPreferencesState = aiPreferencesState,
                                 updateManager = appUpdateManager,
                                 onSelectThemeMode = { mode ->
                                     OjoAppLogger.i("Theme", "切换外观主题 -> ${mode.label}")
@@ -164,6 +170,15 @@ class MainActivity : ComponentActivity() {
                                 },
                                 onSetCustomMirrorPrefix = { prefix ->
                                     scope.launch { updatePreferences.setCustomMirrorPrefix(prefix) }
+                                },
+                                onSetAiEnabled = { enabled ->
+                                    scope.launch { aiPreferences.setAiEnabled(enabled) }
+                                },
+                                onSetAiEngineMode = { mode ->
+                                    scope.launch { aiPreferences.setAiEngineMode(mode) }
+                                },
+                                onSetAiIncludeTopComments = { enabled ->
+                                    scope.launch { aiPreferences.setIncludeTopComments(enabled) }
                                 },
                                 onSignOutSafely = {
                                     messagePollingManager.resetForSignOut()

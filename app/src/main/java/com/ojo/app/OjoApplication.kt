@@ -5,6 +5,7 @@ import android.os.Build
 import coil3.ImageLoader
 import coil3.PlatformContext
 import coil3.SingletonImageLoader
+import com.ojo.app.data.ai.AiPreferencesRepository
 import com.ojo.app.data.backup.BackupRepository
 import com.ojo.app.data.cache.CachePreferencesRepository
 import com.ojo.app.data.cache.MediaDiskCacheLimit
@@ -50,6 +51,9 @@ class OjoApplication : Application(), SingletonImageLoader.Factory {
         private set
 
     lateinit var updatePreferences: UpdatePreferencesRepository
+        private set
+
+    lateinit var aiPreferences: AiPreferencesRepository
         private set
 
     lateinit var mediaQualityManager: MediaQualityManager
@@ -108,6 +112,7 @@ class OjoApplication : Application(), SingletonImageLoader.Factory {
         cachePreferences = CachePreferencesRepository(this)
         feedPreferences = FeedPreferencesRepository(this)
         updatePreferences = UpdatePreferencesRepository(this)
+        aiPreferences = AiPreferencesRepository(this)
         mediaQualityManager = MediaQualityManager(this)
         appUpdateManager = AppUpdateManager()
 
@@ -161,6 +166,7 @@ class OjoApplication : Application(), SingletonImageLoader.Factory {
             cachePreferences = cachePreferences,
             feedPreferences = feedPreferences,
             updatePreferences = updatePreferences,
+            aiPreferences = aiPreferences,
             okHttpClient = weiboHttpClient.okHttpClient,
         )
 
@@ -194,10 +200,11 @@ class OjoApplication : Application(), SingletonImageLoader.Factory {
             "OJO 启动完成 (${BuildConfig.VERSION_NAME}, ${Build.MANUFACTURER} ${Build.MODEL}, Android ${Build.VERSION.RELEASE})",
         )
 
-        // Immediate lightweight startup setup: clean legacy dir, ensure default group & sync saved disk cache limit
+        // Immediate lightweight startup setup: clean legacy dir, ensure default group, init AI engine mode & sync saved disk cache limit
         appScope.launch {
             runCatching { OjoCacheManager.cleanupLegacyMediaCacheDir(this@OjoApplication) }
             runCatching { feedRepository.ensureDefaultGroup() }
+            runCatching { aiPreferences.ensureDefaultEngineModeInitialized() }
             val savedConfig = runCatching { cachePreferences.cacheConfig.first() }.getOrNull()
             if (savedConfig != null && savedConfig.mediaDiskCacheLimit != MediaDiskCacheLimit.LIMIT_500M) {
                 OjoCacheManager.applyDiskCacheLimit(this@OjoApplication, savedConfig.mediaDiskCacheLimit)

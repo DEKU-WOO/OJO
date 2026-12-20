@@ -87,12 +87,14 @@ object OjoCacheManager {
     const val LEGACY_MEDIA_CACHE_DIR = "media_cache"
     private const val SHARE_CACHE_DIR = "share"
     private const val LONG_SHARE_TMP_DIR = "long_share_tmp"
+    private const val AI_SHARE_DIR = "ai_share"
     private const val UPDATES_CACHE_DIR = "updates"
     private const val STALE_APK_TTL_MILLIS = 24L * 60L * 60L * 1000L
     private const val SHARE_GRACE_PERIOD_MILLIS = 60L * 1000L
     private val TEMP_SUBDIRS = listOf(
         SHARE_CACHE_DIR,
         LONG_SHARE_TMP_DIR,
+        AI_SHARE_DIR,
         UPDATES_CACHE_DIR,
         "temp_share",
         "ai_collage",
@@ -196,6 +198,11 @@ object OjoCacheManager {
         )
         deletedCount += deleteFilesRecursively(
             dir = File(cacheDir, LONG_SHARE_TMP_DIR),
+            minAgeMillis = SHARE_GRACE_PERIOD_MILLIS,
+            nowMillis = now,
+        )
+        deletedCount += deleteFilesRecursively(
+            dir = File(cacheDir, AI_SHARE_DIR),
             minAgeMillis = SHARE_GRACE_PERIOD_MILLIS,
             nowMillis = now,
         )

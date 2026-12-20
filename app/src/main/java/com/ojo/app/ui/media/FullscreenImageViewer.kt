@@ -99,6 +99,7 @@ import coil3.SingletonImageLoader
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import coil3.request.allowRgb565
+import com.ojo.app.data.db.entity.PostEntity
 import com.ojo.app.data.db.model.MediaType
 import com.ojo.app.data.db.model.PostMediaItem
 import com.ojo.app.data.db.model.nonVideoImageUrl
@@ -107,6 +108,7 @@ import com.ojo.app.data.db.model.upgradeSinaImageToMw1024
 import com.ojo.app.data.media.MediaSaveResult
 import com.ojo.app.data.media.OjoMediaSaveManager
 import com.ojo.app.data.network.WeiboHttpClient
+import com.ojo.app.ui.components.OjoDangoAiIcon
 import com.ojo.app.ui.components.OjoDangoWaveLoadingIndicator
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -120,6 +122,7 @@ import kotlin.math.abs
 data class ImageViewerRequest(
     val images: List<PostMediaItem>,
     val initialIndex: Int = 0,
+    val sourcePost: PostEntity? = null,
 )
 
 private val ViewerBgBlack = Color(0xFF000000)
@@ -134,6 +137,8 @@ fun FullscreenImageViewer(
     okHttpClient: OkHttpClient,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
+    aiEnabled: Boolean = true,
+    onAiAnalyzeSingleImage: ((media: PostMediaItem, sourcePost: PostEntity?, showToast: (String) -> Unit) -> Unit)? = null,
 ) {
     val images = remember(request.images) {
         request.images.filter { it.type != MediaType.VIDEO }
@@ -580,12 +585,25 @@ fun FullscreenImageViewer(
                         }
                     }
 
-                    // Bottom row in multi-image mode: centered "下载全部" pill + bottom-right single download button
+                    // Bottom row in multi-image mode: [AI]  [下载全部]  [下载当前]
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 18.dp),
                     ) {
+                        if (aiEnabled && onAiAnalyzeSingleImage != null) {
+                            ViewerAiIconButton(
+                                onClick = {
+                                    onAiAnalyzeSingleImage(
+                                        images[pagerState.currentPage],
+                                        request.sourcePost,
+                                        ::showToast,
+                                    )
+                                },
+                                modifier = Modifier.align(Alignment.CenterStart),
+                            )
+                        }
+
                         Surface(
                             shape = RoundedCornerShape(22.dp),
                             color = ViewerSurfaceDark,
@@ -674,12 +692,25 @@ fun FullscreenImageViewer(
                         )
                     }
                 } else {
-                    // Single-image mode: minimal single download button at bottom-right only
+                    // Single-image mode: minimal AI button (left) + single download button (right)
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 18.dp, vertical = 4.dp),
                     ) {
+                        if (aiEnabled && onAiAnalyzeSingleImage != null) {
+                            ViewerAiIconButton(
+                                onClick = {
+                                    onAiAnalyzeSingleImage(
+                                        images.first(),
+                                        request.sourcePost,
+                                        ::showToast,
+                                    )
+                                },
+                                modifier = Modifier.align(Alignment.CenterStart),
+                            )
+                        }
+
                         SingleDownloadIconButton(
                             isSaving = isSavingSingle,
                             enabled = !isSavingSingle,
@@ -1005,6 +1036,27 @@ private fun LivePhotoBadge(
                 fontWeight = FontWeight.SemiBold,
                 letterSpacing = 0.6.sp,
                 color = Color.White,
+            )
+        }
+    }
+}
+
+@Composable
+private fun ViewerAiIconButton(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        shape = CircleShape,
+        color = ViewerSurfaceDark,
+        border = BorderStroke(0.75.dp, ViewerSurfaceBorder),
+        modifier = modifier.size(40.dp),
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            OjoDangoAiIcon(
+                onClick = onClick,
+                iconSize = 20.dp,
+                touchTargetSize = 40.dp,
             )
         }
     }

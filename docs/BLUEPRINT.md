@@ -159,19 +159,21 @@
 
 ### 模块六：AI 悬浮助手与多媒体预处理
 
-* **双引擎二选一架构：**
-  * **默认模式 — 系统 AI（优先小米超级小爱）：** 首次启动读取厂商标识自动匹配（底层预留 `SystemAiDispatcher` 适配器扩展华为/OPPO/vivo，未适配机型回退自定义 API）；选中时**自动隐藏**所有自定义 API 配置，实现零成本开箱即用。
-  * **扩展模式 — 自定义 API：** 统一采用 OpenAI 兼容三要素（Base URL / Key / Model Name），支持主流服务商预设模板；不写内置代理，交由 V2RayNG 自动分流（国内直连 + 境外代理）。
-* **自动体检与智能路由（仅自定义模式激活）：**
+* **双引擎二选一架构与独立设置页（Phase 4A 已落地基础骨架）：**
+  * **偏好持久化（`data/ai/AiPreferencesRepository.kt`）：** DataStore 持久化 `aiEnabled`（总开关，默认 `true`）、`aiEngineMode`（`SYSTEM_AI` / `CUSTOM_API`，首次启动通过 `SystemAiDispatcherRegistry.resolve(context)` 自动探测，命中可用系统 AI 默认 `SYSTEM_AI`，否则回退 `CUSTOM_API`）、`includeTopComments`（默认 `true`），并与 Phase 3C `BackupRepository` 接通基础 AI 偏好备份/恢复（严禁导出微博登录 Cookie）；独立二级设置页 `ui/settings/AiSettingsScreen.kt` 选中「系统 AI」时展示无白底原色系统 AI 图标与说明卡片并自动隐藏自定义 API 配置，选中「自定义 API」时预留 Phase 4B 接入占位。
+  * **默认模式 — 系统 AI（小米澎湃 OS 超级小爱优先）：** 仅定义极简 `SystemAiDispatcher` 扩展接口与 `SystemAiDispatcherRegistry`，现阶段唯一注册 `XiaoAiDispatcher`（严禁编写未验证的其他品牌猜测适配）；`XiaoAiIconLoader` 仅渲染 `AdaptiveIconDrawable.foreground` 并按 `alpha > 16` 裁剪透明留白保持原色，失败回退 `OjoDangoAiIcon`。
+  * **扩展模式 — 自定义 API（Phase 4B/4C 接入）：** 统一采用 OpenAI 兼容三要素（Base URL / Key / Model Name），支持主流服务商预设模板；不写内置代理，交由 V2RayNG 自动分流（国内直连 + 境外代理）。
+* **自动体检与智能路由（仅自定义模式激活，Phase 4B 接入）：**
   * **三色状态点：** 🟢 畅通（<2500ms）/ 🟡 高延迟（≥2500ms）/ 🔴 异常熔断。
   * **多模态自动探测：** 1×1 像素 Base64 PNG 探针自动识别多模态（🖼️）与纯文字（📝），支持手动点按图标修正。
   * **静默复测与路由：** 每日首次冷启动进入主界面 2～3 秒后后台串行复测；支持「手动锁定」与「自动轮换（故障降级 / 负载均衡）」，纯文字优先路由国内高速节点，含图微博自动路由多模态节点并支持故障降级。
   * **防呆闭环：** 首次切至自定义模式且无节点时弹出新手引导（关闭按钮带 3～4 秒倒计时防误关，设置页留 `?` 复看）；退出设置页时若启用自定义但全为纯文字模型，弹出无法解析图文提醒。
-* **双入口触发与交互：** 卡片/详情页右上角整博分析（自定义模式弹 `ModalBottomSheet` 流式输出、支持顶部临时切模型、快捷指令胶囊、一键填入评论框与停止生成；默认开启“附带前 5 条高赞评论”开关）；正文与评论区长按选中文本支持划词 **「问小爱 / 问 AI」**。
-* **双模式共用多媒体预处理管线：**
-  * **2～9 张配图后台拼图：** 复用 Coil 本地 `bmiddle` 缓存，后台线程（`Dispatchers.Default`）用原生 Canvas 在 30～80ms 内拼合为单张网格图（2 张 1×2/2×1，3～4 张 2×2，5～9 张 3×3），带 4～6px 浅色分隔线与左上角序号角标。
-  * **传输机制：** 系统 AI 模式下通过 `FileProvider` 定向 `ACTION_SEND` 跳过系统分享面板**直达小爱「解读图片」浮窗**，同时静默将正文与指令写入剪贴板方便一按即贴；自定义 API 模式下将单图/拼图转 Base64 单载荷发送（严禁直传新浪防盗链外链）。
-  * **特殊形态：** 全屏看图器触发时跳过拼图仅发当前单张；超长图按需拉取 `large` 原图限长边 1536px 轻压缩；视频统一提取封面图（自定义模式可选截 2～3 张低清关键帧）；GIF 提取首帧静图。
+* **全应用 `OjoDangoAiIcon` 入口点亮（Phase 4A 已落地系统 AI 闭环）：** 信息流卡片、微博详情页与全屏看图器统一受 `aiEnabled` 总开关控制，通过顶层持久 `CoroutineScope` 触发预处理与直达逻辑；系统 AI 模式下开启附带高赞评论且未持有评论时轻量快速拉取（超时 `2000ms` 不阻塞）；后续 Phase 4B/4C 接入自定义 API `ModalBottomSheet` 流式输出、快捷指令胶囊、一键填入评论框与划词 **「问小爱 / 问 AI」**。
+* **双模式共用多媒体预处理与文本打包管线（Phase 4A 已落地 `AiMediaPreprocessor.kt` & `AiPostContextBuilder.kt`）：**
+  * **2～9 张配图后台拼图：** 复用 Coil 3 `ImageLoader`（`allowHardware(false)`、`allowRgb565(false)`、保留微博 `Referer`），在 `Dispatchers.Default` 上绘制 `Bitmap.Config.ARGB_8888` 网格图（2 张按宽高比 1×2/2×1，3～4 张 2×2，5～9 张 3×3），格子间 `5px` 浅色分隔线与左上角高对比度圆角序号角标（`1`～`9`），长边限 `<= 1536px` 以 JPEG 82% 写入 `cacheDir/ai_share/`（纳入 `OjoCacheManager` 自动清理与待清理临时文件统计）。
+  * **传输机制：** 系统 AI 模式下通过 `FileProvider` 定向 `ACTION_SEND (image/*)` + `EXTRA_STREAM` + `EXTRA_TEXT` + `FLAG_GRANT_READ_URI_PERMISSION` 显式启动小爱组件（无图片接收组件时降级纯文字/系统分享面板），跳转瞬间静默将正文与指令写入剪贴板并弹轻提示；纯文字走 `ACTION_SEND (text/plain)` 主通道与 `ACTION_PROCESS_TEXT` 兜底；自定义 API 模式下复用同一预处理文件转 Base64 单载荷发送（严禁直传新浪防盗链外链）。
+  * **特殊形态：** 全屏看图器触发时跳过拼图仅处理当前单张；超长图（高宽比 > 3）或全屏单图限长边 `1536px`（JPEG 80%）轻压缩；视频微博严禁上传原视频/外链，统一提取视频封面图 + 标题文案；GIF 提取静态缩略图或首帧静图。
+  * **上下文打包（`AiPostContextBuilder`）：** 统一组装预设吃瓜总结与评论生成指令 + 博主昵称 + 微博正文 + 转发原博（若有）+（可选）前 5 条高赞评论，超长转发链约 `2000` 字截断防爆。
 
 ### 模块七：独立数据备份与存储清理
 

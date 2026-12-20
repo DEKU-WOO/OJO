@@ -8,6 +8,7 @@ import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.room.withTransaction
 import com.ojo.app.BuildConfig
+import com.ojo.app.data.ai.AiPreferencesRepository
 import com.ojo.app.data.cache.AutoCleanDays
 import com.ojo.app.data.cache.CachePreferencesRepository
 import com.ojo.app.data.cache.MediaDiskCacheLimit
@@ -51,6 +52,7 @@ class BackupRepository(
     private val cachePreferences: CachePreferencesRepository,
     private val feedPreferences: FeedPreferencesRepository,
     private val updatePreferences: UpdatePreferencesRepository,
+    private val aiPreferences: AiPreferencesRepository,
     okHttpClient: OkHttpClient,
 ) {
     private val appContext = context.applicationContext
@@ -333,6 +335,7 @@ class BackupRepository(
         val cacheConfig = cachePreferences.cacheConfig.first()
         val updateConfig = updatePreferences.updateConfig.first()
         val searchHistory = feedPreferences.searchHistory.first()
+        val aiPrefs = aiPreferences.state.first()
 
         val appPrefs = AppPreferencesBackup(
             themeMode = themeMode.storageValue,
@@ -344,14 +347,16 @@ class BackupRepository(
             selectedMirrorId = updateConfig.selectedMirror.id,
             customMirrorPrefix = updateConfig.customMirrorPrefix,
             searchHistory = searchHistory,
+            aiEnabled = aiPrefs.aiEnabled,
+            aiEngineMode = if (aiPrefs.hasExplicitEngineMode) aiPrefs.aiEngineMode.storageValue else "",
+            aiIncludeTopComments = aiPrefs.includeTopComments,
         )
 
         return OjoBackupPayload(
             blockRules = blockRules,
             groupPreferences = groupPrefs,
             appPreferences = appPrefs,
-            // Reserved for Phase 4 custom AI nodes
-            aiNodes = emptyList(),
+            aiNodes = aiPrefs.customApiNodes,
         )
     }
 
@@ -445,6 +450,14 @@ class BackupRepository(
             .distinct()
             .take(FeedPreferencesRepository.MAX_SEARCH_HISTORY)
         feedPreferences.replaceSearchHistory(cleanHistory)
+
+        // Restore AI preferences & reserved custom API nodes (strictly excludes Weibo cookies)
+        aiPreferences.restoreFromBackup(
+            aiEnabled = appPrefs.aiEnabled,
+            aiEngineModeStorage = appPrefs.aiEngineMode,
+            includeTopComments = appPrefs.aiIncludeTopComments,
+            aiNodes = payload.aiNodes,
+        )
 
         return BackupRestoreSummary(
             mode = mode,
