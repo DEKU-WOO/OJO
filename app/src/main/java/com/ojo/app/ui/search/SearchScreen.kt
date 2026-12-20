@@ -381,11 +381,11 @@ fun SearchScreen(
     }
 
     fun handleToggleLike(post: PostEntity) {
-        val nextLiked = !post.isLiked
+        val nextLiked = !post.liked
         val delta = if (nextLiked) 1 else -1
         updatePostAcrossBuckets(post.id) {
             it.copy(
-                isLiked = nextLiked,
+                liked = nextLiked,
                 attitudesCount = (it.attitudesCount + delta).coerceAtLeast(0),
             )
         }
@@ -398,8 +398,8 @@ fun SearchScreen(
     }
 
     fun handleToggleFavorite(post: PostEntity) {
-        val nextFav = !post.isFavorited
-        updatePostAcrossBuckets(post.id) { it.copy(isFavorited = nextFav) }
+        val nextFav = !post.favorited
+        updatePostAcrossBuckets(post.id) { it.copy(favorited = nextFav) }
         scope.launch {
             repository.toggleFavorite(post).onFailure { err ->
                 updatePostAcrossBuckets(post.id) { post }
