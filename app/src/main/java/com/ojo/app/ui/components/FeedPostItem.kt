@@ -9,6 +9,7 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -67,13 +68,16 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextLinkStyles
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -172,9 +176,6 @@ fun FeedPostItem(
             WeiboFeedParser.stripTrailingFullTextSuffix(post.textPlain, post.isLongText)
         }
         if (videoItem != null) WeiboFeedParser.stripTrailingVideoLinkSuffix(base) else base
-    }
-    val annotatedBody = remember(displayBody, accentColor, onTopicClick) {
-        highlightWeiboText(displayBody, accentColor, onTopicClick)
     }
     val retweeted = remember(post.retweetedJson) {
         post.retweetedJson?.takeIf { it.isNotBlank() }?.let { raw ->
@@ -308,10 +309,13 @@ fun FeedPostItem(
             ) {
                 if (displayBody.isNotBlank()) {
                     Spacer(modifier = Modifier.height(10.dp))
-                    Text(
-                        text = annotatedBody,
+                    WeiboBodyText(
+                        text = displayBody,
+                        accentColor = accentColor,
                         style = MaterialTheme.typography.bodyLarge,
                         color = MaterialTheme.colorScheme.onSurface,
+                        onTopicClick = onTopicClick,
+                        onBodyClick = onPostClick,
                     )
                 }
 
@@ -595,9 +599,6 @@ internal fun RepostBlock(
         if (repostVideo != null) WeiboFeedParser.stripTrailingVideoLinkSuffix(raw) else raw
     }
     val onTopicClick = LocalOnTopicClick.current
-    val annotatedBody = remember(effectiveBody, accentColor, onTopicClick) {
-        highlightWeiboText(effectiveBody, accentColor, onTopicClick)
-    }
     val context = LocalContext.current
 
     Surface(
@@ -648,10 +649,13 @@ internal fun RepostBlock(
 
             Spacer(modifier = Modifier.height(4.dp))
 
-            Text(
-                text = annotatedBody,
+            WeiboBodyText(
+                text = effectiveBody,
+                accentColor = accentColor,
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurface,
+                onTopicClick = onTopicClick,
+                onBodyClick = onClick,
             )
 
             if (repost.isLongText) {
@@ -1356,6 +1360,87 @@ internal fun formatRelativeTime(createdAtMillis: Long, rawFallback: String): Str
         diffSec < 86_400L -> "${diffSec / 3_600L}小时前"
         else -> ShortDateTimeFormatter.format(Instant.ofEpochMilli(createdAtMillis))
     }
+}
+
+private data class TopicSpan(
+    val topic: String,
+    val start: Int,
+    val end: Int,
+)
+
+/**
+ * Body text composable for feed & repost cards that strictly isolates `#topic#` taps
+ * from parent card `Modifier.clickable` handlers (zero event bubbling / double trigger).
+ * Also checks horizontal line bounds so tapping trailing empty whitespace never triggers a topic.
+ */
+@Composable
+private fun WeiboBodyText(
+    text: String,
+    accentColor: Color,
+    style: TextStyle,
+    color: Color,
+    onTopicClick: ((String) -> Unit)?,
+    onBodyClick: (() -> Unit)?,
+) {
+    val (annotatedText, topicSpans) = remember(text, accentColor) {
+        val spans = mutableListOf<TopicSpan>()
+        val annotated = buildAnnotatedString {
+            append(text)
+            HighlightTokenRegex.findAll(text).forEach { match ->
+                val token = match.value
+                val start = match.range.first
+                val end = match.range.last + 1
+                addStyle(
+                    style = SpanStyle(color = accentColor, fontWeight = FontWeight.Medium),
+                    start = start,
+                    end = end,
+                )
+                if (token.startsWith("#") && token.endsWith("#") && token.length > 2) {
+                    spans += TopicSpan(
+                        topic = token.trim('#'),
+                        start = start,
+                        end = end,
+                    )
+                }
+            }
+        }
+        annotated to spans
+    }
+    var layoutResult by remember(annotatedText) { mutableStateOf<TextLayoutResult?>(null) }
+
+    Text(
+        text = annotatedText,
+        style = style,
+        color = color,
+        onTextLayout = { layoutResult = it },
+        modifier = if ((onTopicClick != null && topicSpans.isNotEmpty()) || onBodyClick != null) {
+            Modifier.pointerInput(annotatedText, topicSpans, onTopicClick, onBodyClick) {
+                detectTapGestures { tapOffset ->
+                    val layout = layoutResult
+                    val topicHit = if (layout != null && onTopicClick != null && topicSpans.isNotEmpty()) {
+                        val line = layout.getLineForVertical(tapOffset.y)
+                        val withinLineBounds = tapOffset.x >= layout.getLineLeft(line) &&
+                            tapOffset.x <= layout.getLineRight(line)
+                        if (withinLineBounds) {
+                            val charIdx = layout.getOffsetForPosition(tapOffset)
+                            topicSpans.firstOrNull { charIdx >= it.start && charIdx < it.end }?.topic
+                        } else {
+                            null
+                        }
+                    } else {
+                        null
+                    }
+                    if (!topicHit.isNullOrBlank() && onTopicClick != null) {
+                        onTopicClick(topicHit)
+                    } else {
+                        onBodyClick?.invoke()
+                    }
+                }
+            }
+        } else {
+            Modifier
+        },
+    )
 }
 
 internal fun highlightWeiboText(

@@ -617,9 +617,9 @@ class DiscoverRepository(
 
                     val validCustomIdSet = customGroups.mapTo(HashSet()) { it.idstr }
                     val originListIds = linkedSetOf<String>().apply {
-                        addAll(existIds)
+                        addAll(existIds.filter { it.isNotBlank() && it != "0" })
                         groupListIds.forEach { gid ->
-                            if (gid in validCustomIdSet) add(gid)
+                            if (gid.isNotBlank() && gid != "0" && gid in validCustomIdSet) add(gid)
                         }
                     }
 
@@ -647,7 +647,7 @@ class DiscoverRepository(
     /**
      * Saves custom group membership strictly matching Weibo V7 packet capture:
      * `POST https://weibo.com/ajax/profile/setGroup` (`application/x-www-form-urlencoded`)
-     * Fields: `Uids` (capital U), `list_ids`, `origin_list_ids`.
+     * Fields: `uids` (lowercase!), `list_ids`, `origin_list_ids` (`"0,0"` when previously ungrouped).
      */
     suspend fun updateUserGroups(
         targetUid: String,
@@ -658,13 +658,16 @@ class DiscoverRepository(
         runCatching {
             val safeUid = targetUid.trim()
             require(safeUid.isNotBlank()) { "目标用户 UID 不能为空" }
-            val nextJoined = selectedListIds.map { it.trim() }.filter { it.isNotBlank() && it != "0" }.joinToString(",")
-            val originJoined = originListIds.map { it.trim() }.filter { it.isNotBlank() && it != "0" }.joinToString(",")
+            val nextClean = selectedListIds.map { it.trim() }.filter { it.isNotBlank() && it != "0" }
+            val originClean = originListIds.map { it.trim() }.filter { it.isNotBlank() && it != "0" }
+
+            val nextJoined = nextClean.joinToString(",")
+            val originJoined = if (originClean.isEmpty()) "0,0" else originClean.joinToString(",")
 
             val root = httpClient.postDesktopForm(
                 pathOrUrl = "https://weibo.com/ajax/profile/setGroup",
                 params = mapOf(
-                    "Uids" to safeUid,
+                    "uids" to safeUid,
                     "list_ids" to nextJoined,
                     "origin_list_ids" to originJoined,
                 ),
@@ -675,12 +678,13 @@ class DiscoverRepository(
 
             val ok = root.okField()
             val msg = root.msgField()
-            if (ok != 1) {
+            val dataResult = root.dataResultField()
+            if (ok != 1 || dataResult == false) {
                 OjoAppLogger.w(
                     "Relation",
-                    "setGroup 失败 uid=$safeUid ok=$ok msg=$msg raw=${root.truncatedHead(260)}",
+                    "setGroup 失败 uids=$safeUid list_ids=$nextJoined origin_list_ids=$originJoined ok=$ok result=$dataResult msg=$msg raw=${root.truncatedHead(260)}",
                 )
-                error(msg.ifBlank { "保存分组失败，请稍后重试" })
+                error(msg.ifBlank { if (dataResult == false) "微博未接受本次分组修改，请重试" else "保存分组失败，请稍后重试" })
             }
 
             if (specialFollowChanged != null) {
@@ -689,7 +693,7 @@ class DiscoverRepository(
 
             OjoAppLogger.i(
                 "Relation",
-                "setGroup 成功 uid=$safeUid list_ids=$nextJoined origin_list_ids=$originJoined",
+                "setGroup 成功 uids=$safeUid list_ids=$nextJoined origin_list_ids=$originJoined ok=$ok result=$dataResult",
             )
             Unit
         }
@@ -806,6 +810,17 @@ class DiscoverRepository(
         ((this as? JsonObject)?.get("ok") as? JsonPrimitive)?.let { p ->
             p.intOrNull ?: p.content.trim().toIntOrNull()
         }
+
+    private fun JsonElement.dataResultField(): Boolean? {
+        val dataObj = (this as? JsonObject)?.get("data") as? JsonObject ?: return null
+        val p = dataObj["result"] as? JsonPrimitive ?: return null
+        p.booleanOrNull?.let { return it }
+        return when (p.content.trim().lowercase()) {
+            "true", "1" -> true
+            "false", "0" -> false
+            else -> null
+        }
+    }
 
     private fun JsonElement.msgField(): String {
         val obj = this as? JsonObject ?: return ""

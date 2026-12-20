@@ -407,8 +407,8 @@ fun OjoHomeScreen(
             }
     }
 
-    LaunchedEffect(showSettings, activeInteractionsTab, selectedTabIndex) {
-        if (!showSettings && activeInteractionsTab == null) {
+    LaunchedEffect(showSettings, activeInteractionsTab, selectedTabIndex, navStack.isEmpty()) {
+        if (!showSettings && activeInteractionsTab == null && navStack.isEmpty()) {
             val tabRoute = when (HomeNavTab.entries[selectedTabIndex]) {
                 HomeNavTab.FEED -> "home/feed"
                 HomeNavTab.DISCOVER -> "home/discover"
@@ -1020,11 +1020,33 @@ fun OjoHomeScreen(
         networkType = currentNetworkType,
     )
 
+    val latestNavStack by rememberUpdatedState(navStack)
+    var lastTopicPushAtMs by remember { mutableLongStateOf(0L) }
+
     val openTopic: (String) -> Unit = remember {
         { rawTopic: String ->
             val clean = rawTopic.trim().trim('#')
             if (clean.isNotBlank()) {
-                navStack = navStack + HomeSubRoute.Search(SearchMode.Topic(clean))
+                val now = SystemClock.elapsedRealtime()
+                val current = latestNavStack
+                val top = current.lastOrNull()
+                val isSameTopTopic = top is HomeSubRoute.Search &&
+                    top.mode is SearchMode.Topic &&
+                    top.mode.cleanTopic == clean
+                if (!isSameTopTopic) {
+                    lastTopicPushAtMs = now
+                    navStack = current + HomeSubRoute.Search(SearchMode.Topic(clean))
+                }
+            }
+        }
+    }
+
+    val pushDetailRoute: (HomeSubRoute.Detail) -> Unit = remember {
+        { route ->
+            val elapsedSinceTopic = SystemClock.elapsedRealtime() - lastTopicPushAtMs
+            // Guard against any bubbled detail click within the same tap gesture as a #topic# click
+            if (elapsedSinceTopic >= 320L) {
+                navStack = latestNavStack + route
             }
         }
     }
@@ -1062,6 +1084,15 @@ fun OjoHomeScreen(
         ) {
             AnimatedContent(
                 targetState = navStack.lastOrNull(),
+                contentKey = { route ->
+                    when (route) {
+                        null -> "home_root"
+                        is HomeSubRoute.Detail -> "detail_${route.postId}_${navStack.size}"
+                        is HomeSubRoute.Profile -> "profile_${route.uid}_${navStack.size}"
+                        is HomeSubRoute.Search -> "search_${route.mode.hashCode()}_${navStack.size}"
+                        is HomeSubRoute.Relations -> "relations_${route.uid}_${route.initialType.name}_${navStack.size}"
+                    }
+                },
                 transitionSpec = {
                     if (targetState != null) {
                         fadeIn(tween(durationMillis = 320, easing = FastOutSlowInEasing)) togetherWith
@@ -1196,32 +1227,40 @@ fun OjoHomeScreen(
                                                             boundsTransform = detailBoundsTransform,
                                                         ),
                                                         onPostClick = {
-                                                            navStack = navStack + HomeSubRoute.Detail(
-                                                                postId = post.id,
-                                                                initialTab = DetailTab.COMMENTS,
-                                                                sharedBoundsKey = "post_${post.id}",
+                                                            pushDetailRoute(
+                                                                HomeSubRoute.Detail(
+                                                                    postId = post.id,
+                                                                    initialTab = DetailTab.COMMENTS,
+                                                                    sharedBoundsKey = "post_${post.id}",
+                                                                ),
                                                             )
                                                         },
                                                         onCommentClick = {
-                                                            navStack = navStack + HomeSubRoute.Detail(
-                                                                postId = post.id,
-                                                                initialTab = DetailTab.COMMENTS,
-                                                                sharedBoundsKey = "post_${post.id}",
+                                                            pushDetailRoute(
+                                                                HomeSubRoute.Detail(
+                                                                    postId = post.id,
+                                                                    initialTab = DetailTab.COMMENTS,
+                                                                    sharedBoundsKey = "post_${post.id}",
+                                                                ),
                                                             )
                                                         },
                                                         onRepostClick = {
-                                                            navStack = navStack + HomeSubRoute.Detail(
-                                                                postId = post.id,
-                                                                initialTab = DetailTab.REPOSTS,
-                                                                sharedBoundsKey = "post_${post.id}",
+                                                            pushDetailRoute(
+                                                                HomeSubRoute.Detail(
+                                                                    postId = post.id,
+                                                                    initialTab = DetailTab.REPOSTS,
+                                                                    sharedBoundsKey = "post_${post.id}",
+                                                                ),
                                                             )
                                                         },
                                                         onRetweetClick = { rt ->
                                                             if (rt.id.isNotBlank()) {
-                                                                navStack = navStack + HomeSubRoute.Detail(
-                                                                    postId = rt.id,
-                                                                    initialTab = DetailTab.COMMENTS,
-                                                                    sharedBoundsKey = null,
+                                                                pushDetailRoute(
+                                                                    HomeSubRoute.Detail(
+                                                                        postId = rt.id,
+                                                                        initialTab = DetailTab.COMMENTS,
+                                                                        sharedBoundsKey = null,
+                                                                    ),
                                                                 )
                                                             }
                                                         },
