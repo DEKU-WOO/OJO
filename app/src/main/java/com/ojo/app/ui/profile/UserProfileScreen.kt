@@ -123,6 +123,7 @@ fun UserProfileScreen(
     onGenerateLongImage: (PostEntity) -> Unit,
     onSearchUserPostsClick: (uid: String, screenName: String) -> Unit = { _, _ -> },
     onOpenRelations: (uid: String, screenName: String, initialType: RelationType) -> Unit = { _, _, _ -> },
+    onOpenDirectMessage: (uid: String, screenName: String, avatarUrl: String) -> Unit = { _, _, _ -> },
     onOpenImageViewer: (images: List<PostMediaItem>, initialIndex: Int) -> Unit = { _, _ -> },
     onDownloadImage: (media: PostMediaItem) -> Unit = {},
 ) {
@@ -301,7 +302,19 @@ fun UserProfileScreen(
                                 showGroupSheet = true
                             }
                         },
-                        onMessageClick = { showMessage("私信功能 · Phase 3 消息中心接入") },
+                        onMessageClick = {
+                            val current = uiState.profile
+                            val targetUid = current?.uid?.ifBlank { uiState.uid } ?: uiState.uid
+                            if (targetUid.isNotBlank()) {
+                                onOpenDirectMessage(
+                                    targetUid,
+                                    current?.screenName.orEmpty(),
+                                    current?.avatarUrl.orEmpty(),
+                                )
+                            } else {
+                                showMessage("无法获取对方 UID")
+                            }
+                        },
                         onMyInteractionsClick = onOpenMyInteractions,
                         onOpenRelations = { type ->
                             val targetUid = uiState.profile?.uid?.ifBlank { uiState.uid } ?: uiState.uid

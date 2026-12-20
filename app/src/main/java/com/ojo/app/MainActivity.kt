@@ -54,6 +54,8 @@ class MainActivity : ComponentActivity() {
         val postDetailRepository = app.postDetailRepository
         val userProfileRepository = app.userProfileRepository
         val discoverRepository = app.discoverRepository
+        val messageRepository = app.messageRepository
+        val messagePollingManager = app.messagePollingManager
         val postChangeBus = app.postChangeBus
 
         setContent {
@@ -111,6 +113,8 @@ class MainActivity : ComponentActivity() {
                                 postDetailRepository = postDetailRepository,
                                 userProfileRepository = userProfileRepository,
                                 discoverRepository = discoverRepository,
+                                messageRepository = messageRepository,
+                                messagePollingManager = messagePollingManager,
                                 okHttpClient = weiboHttpClient.okHttpClient,
                                 postChangeBus = postChangeBus,
                                 feedPreferences = feedPreferences,
@@ -160,7 +164,9 @@ class MainActivity : ComponentActivity() {
                                     scope.launch { updatePreferences.setCustomMirrorPrefix(prefix) }
                                 },
                                 onSignOutSafely = {
+                                    messagePollingManager.resetForSignOut()
                                     scope.launch {
+                                        runCatching { messageRepository.clearAllReadStates() }
                                         sessionStorage.clearSessionSafely("侧边栏主动退出登录")
                                     }
                                 },
@@ -218,6 +224,7 @@ class MainActivity : ComponentActivity() {
     override fun onDestroy() {
         if (isFinishing) {
             OjoPlayerPool.release()
+            (application as? OjoApplication)?.messagePollingManager?.release()
         }
         super.onDestroy()
     }

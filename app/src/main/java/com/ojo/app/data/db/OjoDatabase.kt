@@ -8,10 +8,12 @@ import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 import com.ojo.app.data.db.dao.BlockRuleDao
 import com.ojo.app.data.db.dao.FeedGroupDao
+import com.ojo.app.data.db.dao.MessageReadStateDao
 import com.ojo.app.data.db.dao.PostDao
 import com.ojo.app.data.db.dao.ReadingAnchorDao
 import com.ojo.app.data.db.entity.BlockRuleEntity
 import com.ojo.app.data.db.entity.FeedGroupEntity
+import com.ojo.app.data.db.entity.MessageReadStateEntity
 import com.ojo.app.data.db.entity.PostEntity
 import com.ojo.app.data.db.entity.ReadingAnchorEntity
 
@@ -21,8 +23,9 @@ import com.ojo.app.data.db.entity.ReadingAnchorEntity
         FeedGroupEntity::class,
         ReadingAnchorEntity::class,
         BlockRuleEntity::class,
+        MessageReadStateEntity::class,
     ],
-    version = 2,
+    version = 3,
     exportSchema = false,
 )
 abstract class OjoDatabase : RoomDatabase() {
@@ -30,6 +33,7 @@ abstract class OjoDatabase : RoomDatabase() {
     abstract fun feedGroupDao(): FeedGroupDao
     abstract fun readingAnchorDao(): ReadingAnchorDao
     abstract fun blockRuleDao(): BlockRuleDao
+    abstract fun messageReadStateDao(): MessageReadStateDao
 
     companion object {
         const val DATABASE_NAME = "ojo_timeline.db"
@@ -39,6 +43,22 @@ abstract class OjoDatabase : RoomDatabase() {
                 db.execSQL("ALTER TABLE feed_groups ADD COLUMN isCustom INTEGER NOT NULL DEFAULT 0")
                 db.execSQL("ALTER TABLE feed_groups ADD COLUMN isVisible INTEGER NOT NULL DEFAULT 1")
                 db.execSQL("ALTER TABLE feed_groups ADD COLUMN userCustomized INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
+        private val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `message_read_state` (
+                        `category` TEXT NOT NULL,
+                        `lastReadItemId` TEXT NOT NULL,
+                        `lastReadTimestamp` INTEGER NOT NULL,
+                        `unreadCount` INTEGER NOT NULL,
+                        PRIMARY KEY(`category`)
+                    )
+                    """.trimIndent(),
+                )
             }
         }
 
@@ -52,7 +72,7 @@ abstract class OjoDatabase : RoomDatabase() {
                     OjoDatabase::class.java,
                     DATABASE_NAME,
                 )
-                    .addMigrations(MIGRATION_1_2)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                     .fallbackToDestructiveMigration()
                     .build()
                     .also { instance = it }

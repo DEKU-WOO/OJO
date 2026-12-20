@@ -16,6 +16,8 @@ import com.ojo.app.data.feed.LongTextPreloader
 import com.ojo.app.data.media.MediaQualityConfig
 import com.ojo.app.data.media.MediaQualityManager
 import com.ojo.app.data.media.OjoPlayerPool
+import com.ojo.app.data.message.MessagePollingManager
+import com.ojo.app.data.message.MessageRepository
 import com.ojo.app.data.network.CaptchaManager
 import com.ojo.app.data.network.PostChangeBus
 import com.ojo.app.data.network.WeiboHttpClient
@@ -84,6 +86,12 @@ class OjoApplication : Application(), SingletonImageLoader.Factory {
     lateinit var discoverRepository: DiscoverRepository
         private set
 
+    lateinit var messageRepository: MessageRepository
+        private set
+
+    lateinit var messagePollingManager: MessagePollingManager
+        private set
+
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     override fun onCreate() {
@@ -132,6 +140,14 @@ class OjoApplication : Application(), SingletonImageLoader.Factory {
             httpClient = weiboHttpClient,
             feedRepository = feedRepository,
             blockRuleDao = database.blockRuleDao(),
+        )
+        messageRepository = MessageRepository(
+            httpClient = weiboHttpClient,
+            readStateDao = database.messageReadStateDao(),
+        )
+        messagePollingManager = MessagePollingManager(
+            repository = messageRepository,
+            scope = appScope,
         )
 
         val latestMediaQualityConfig = AtomicReference(MediaQualityConfig())

@@ -821,6 +821,105 @@ class WeiboHttpClient(
         return obj
     }
 
+    // --------------------------------------------------------- Personal Message Center & DM
+
+    suspend fun fetchMessageComments(page: Int): JsonElement = getMobileJson(
+        pathOrUrl = "https://m.weibo.cn/message/cmt?page=${page.coerceAtLeast(1)}",
+        referer = "https://m.weibo.cn/message/cmt",
+    )
+
+    suspend fun fetchMessageLikes(page: Int): JsonElement = getMobileJson(
+        pathOrUrl = "https://m.weibo.cn/message/attitude?page=${page.coerceAtLeast(1)}",
+        referer = "https://m.weibo.cn/message/attitude",
+    )
+
+    suspend fun fetchMessageConversations(page: Int): JsonElement = getMobileJson(
+        pathOrUrl = "https://m.weibo.cn/message/msglist?page=${page.coerceAtLeast(1)}",
+        referer = "https://m.weibo.cn/message/msglist",
+    )
+
+    suspend fun fetchMessageMentions(page: Int): JsonElement = getMobileJson(
+        pathOrUrl = "https://m.weibo.cn/message/mentionsAt?page=${page.coerceAtLeast(1)}",
+        referer = "https://m.weibo.cn/message/mentionsAt",
+    )
+
+    suspend fun fetchChatHistory(
+        targetUid: String,
+        count: Int = 20,
+        sinceId: String? = null,
+    ): JsonElement {
+        val safeUid = targetUid.trim()
+        require(safeUid.isNotBlank()) { "私信对象 UID 不能为空" }
+        val url = buildString {
+            append("https://m.weibo.cn/api/chat/list?uid=").append(safeUid)
+            append("&count=").append(count.coerceIn(1, 50))
+            append("&unfollowing=0")
+            val cleanSince = sinceId?.trim().orEmpty()
+            if (cleanSince.isNotBlank() && cleanSince != "0") {
+                append("&since_id=").append(cleanSince)
+            }
+        }
+        return getMobileJson(
+            pathOrUrl = url,
+            referer = "https://m.weibo.cn/message/chat?uid=$safeUid",
+        )
+    }
+
+    suspend fun sendDirectMessage(
+        targetUid: String,
+        content: String,
+    ): JsonObject {
+        val safeUid = targetUid.trim()
+        val cleanContent = content.trim()
+        require(safeUid.isNotBlank()) { "私信对象 UID 不能为空" }
+        require(cleanContent.isNotEmpty()) { "私信内容不能为空" }
+
+        val referer = "https://m.weibo.cn/message/chat?uid=$safeUid"
+        val firstRoot = postMobileForm(
+            pathOrUrl = "https://m.weibo.cn/api/chat/send",
+            params = mapOf(
+                "uid" to safeUid,
+                "content" to cleanContent,
+            ),
+            referer = referer,
+            requireWriteToken = true,
+            allowCaptchaRetry = true,
+        )
+
+        val firstObj = firstRoot as? JsonObject
+        val firstErrno = firstObj?.strField("errno").orEmpty()
+        val finalRoot = if (firstErrno == "100006") {
+            OjoAppLogger.w("Message", "私信发送返回 errno=100006，自动刷新 /api/config st 后重试")
+            val freshSt = ensureWriteToken(forceRefresh = true)
+            postMobileForm(
+                pathOrUrl = "https://m.weibo.cn/api/chat/send",
+                params = mapOf(
+                    "uid" to safeUid,
+                    "content" to cleanContent,
+                    "st" to freshSt,
+                ),
+                referer = referer,
+                requireWriteToken = true,
+                allowCaptchaRetry = true,
+            )
+        } else {
+            firstRoot
+        }
+
+        val obj = finalRoot as? JsonObject ?: error("私信发送失败，返回数据异常")
+        val errno = obj.strField("errno")
+        if (errno.isNotBlank() && errno != "0") {
+            val msg = obj.strField("msg", "message", "extra")
+            error(msg.ifBlank { "私信发送失败 ($errno)" })
+        }
+        val ok = obj.intField("ok")
+        if (ok != 1) {
+            val msg = obj.strField("msg", "message", "extra")
+            error(msg.ifBlank { "私信发送失败" })
+        }
+        return obj
+    }
+
     private fun requireSuccessWriteResponse(
         root: JsonElement,
         fallbackError: String,

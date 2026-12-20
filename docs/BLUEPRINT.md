@@ -145,10 +145,12 @@
 
 ### 模块五：发现、搜索与个人消息中心
 
-* **个人消息中心（优先级严格为：评论 > 点赞 > 私信 > @我）：**
-  * 顶部 4 个 Tab 与后台单通道串行轮询队列（间隔 300～500ms）均严格按 **「评论 → 赞 → 私信 → @我」** 排序，进入消息页默认直达「评论」。
-  * **运行期轻轮询闭环：** 放弃耗电后台常驻推送；冷启动与从后台切回前台（`ON_RESUME`）1 秒内静默检测，前台停留每 45～60 秒轻轮询一轮；退后台默认随澎湃OS 省电暂停，多任务界面划掉卡片（`onTaskRemoved`）进程与任务彻底销毁。
-  * **分级提醒：** 评论、私信、@我有新增时亮**具体未读数字角标**并弹出顶部半透明暗紫悬浮胶囊提示条（停留 3 秒，点击直达）；收到的赞仅亮**低调红点**不弹窗。
+* **个人消息中心（优先级严格为：评论 > 点赞 > 私信 > @我，Phase 3B 已落地）：**
+  * **数据库与本地已读状态：** `OjoDatabase` 升至 v3（提供 `MIGRATION_2_3`），新增 `MessageReadStateEntity` & `MessageReadStateDao`（主键 `category`：`COMMENT` / `LIKE` / `DM` / `MENTION`，持久化 `lastReadItemId`、`lastReadTimestamp`、`unreadCount`），点进对应分类 Tab 或查看会话即刻落库清角标/红点；退出登录同步清空已读状态防跨账号污染。
+  * **接口封装与多态空响应防御（`data/message/MessageModels.kt`、`WeiboMessageParser.kt`、`MessageRepository.kt`）：** 全链路通过 `JsonElement` 先行判定数组与 `data.list` / `data.data` / `data.msgs`，遇到微博 `{"ok":0,"data":false}` / `null` 平滑返回空列表不抛异常；接入 `m.weibo.cn/message/cmt`（收到评论含回复上下文与原博摘要）、`m.weibo.cn/message/attitude`（兼容单条与聚合赞）、`m.weibo.cn/message/msglist`（私信会话列表）、`m.weibo.cn/message/mentionsAt`（兼容 @微博 与 @评论），以及点对点私信 `m.weibo.cn/api/chat/list`（`since_id` 向上翻历史）与 `POST m.weibo.cn/api/chat/send`（`st` 令牌自动刷新重试，兼容 `errno=100006` 重试并严格校验 `ok == 1`）。
+  * **运行期按优先级串行轻轮询（`data/message/MessagePollingManager.kt`）：** 单一协程队列严格按 **① 评论 → ② 赞 → ③ 私信 → ④ @我** 顺序串行检测，相邻请求强制 `350~500ms` 随机抖动；冷启动无本地基准时静默写入基准不误报历史未读；绑定 `MainActivity` 认证态生命周期（冷启动 `1000ms` 首检、切回前台且距上次超 `15 秒` 时 `850ms` 补跑、前台停留每 `45~60s` 循环、`ON_STOP` 立即取消、`onDestroy(isFinishing)` 彻底释放，零后台常驻耗电）。
+  * **分级提醒与悬浮胶囊：** 评论 / 私信 / @我有新增时驱动底部「消息」Tab 总数字角标与页内子 Tab 数字角标，单轮按 `评论 > 私信 > @我` 仅合并发出**一条**顶部半透明 MD3 悬浮胶囊（`statusBarsPadding()`、3 秒自动收起、支持上滑手势关闭、点击直达对应 Tab 或私信会话）；收到的赞仅亮低调小红点，不计入底部数字角标也不弹窗。
+  * **四分类消息页与点对点私信页（`ui/message/MessageScreen.kt`、`ui/message/DirectMessageScreen.kt`）：** 替换主页底部「消息」占位，顶部固定「评论 / 赞 / 私信 / @我」`HorizontalPager` + 连续滑移指示条（默认落点「评论」），全页延续 Read You 宽留白无多余分割线美学与无底托 4 团子波浪指示器；私信页支持自然气泡排版、时间分组、触顶 `since_id` 加载更早历史并锚定阅读位置、`imePadding()` + `navigationBarsPadding()` 输入栏及图片消息预览；已彻底接通 `UserProfileScreen`「私信」按钮直达对话。
 * **热搜发现页 & 话题页（极简统一风，Phase 3A 已落地）：**
   * **热搜发现页（`ui/discover/DiscoverScreen.kt`）：** 顶部固定 MD3 圆角搜索栏（点击进入原生搜索页）+ 横向 7 大分榜切换（`热搜总榜 / 文娱 / 科技 / 社会 / 体育 / 生活 / 游戏`，总榜双通道 `weibo.com/ajax/side/hotSearch` ↔ 移动端 `106003type=25&filter_type=realtimehot`，分榜对接 `entertainment`/`hot_band` 与移动端 `filter_type` 回退）+ 纯文字高密度排行（等宽序号 + 词条 + 极淡热度与字标，严格剔除 `is_ad`/`promotion`/`ad_info`/`荐`/`商`/无真实排名置顶推广）+ 无底托 4 团子互斥下拉刷新。
   * **原生多维度搜索页 & `#话题#` 聚合页 & 搜 TA 的微博（`ui/search/SearchScreen.kt`）：** 三态复用统一组件；自由搜索态提供可编辑框（IME + `400ms` 防抖）+ DataStore 最近 20 条去重搜索历史（单删/清空）+ `综合 / 实时 / 找人` 三 Tab（`HorizontalPager` + 连续滑移指示条）+ `全部 / 仅关注 / 仅看图 / 仅看视频` 过滤胶囊（解析后二次校验确保媒体筛选 100% 准确，所有帖子强制经过本地 `BlockRuleEntity` 屏蔽词库与黑名单拦截）；点击热搜或全应用正文 `#话题#` 直达干净聚合态（无导语卡片与主持人栏）；主页右上角放大镜直达「搜 TA 的微博」态（`searchProfile` + 移动端兜底）。

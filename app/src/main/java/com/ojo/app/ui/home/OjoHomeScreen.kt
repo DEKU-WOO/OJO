@@ -19,10 +19,13 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -35,6 +38,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
@@ -73,6 +77,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -98,12 +103,14 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
@@ -111,6 +118,9 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.zIndex
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil3.compose.AsyncImage
@@ -140,6 +150,11 @@ import com.ojo.app.data.media.OjoNetworkType
 import com.ojo.app.data.media.OjoPlayerPool
 import com.ojo.app.data.media.VideoAutoPlayPolicy
 import com.ojo.app.data.media.VideoQualityPolicy
+import com.ojo.app.data.message.MessageBannerEvent
+import com.ojo.app.data.message.MessageCategory
+import com.ojo.app.data.message.MessagePollingManager
+import com.ojo.app.data.message.MessageRepository
+import com.ojo.app.data.message.MessageUnreadSummary
 import com.ojo.app.data.network.PostChangeBus
 import com.ojo.app.data.preferences.FeedPreferencesRepository
 import com.ojo.app.data.preferences.ThemeMode
@@ -176,6 +191,9 @@ import com.ojo.app.ui.media.LocalOjoNetworkType
 import com.ojo.app.ui.media.LocalOnDownloadVideo
 import com.ojo.app.ui.media.LocalOnOpenFullscreenVideo
 import com.ojo.app.ui.media.VideoPlayerRequest
+import com.ojo.app.ui.message.DirectMessageScreen
+import com.ojo.app.ui.message.MessageScreen
+import com.ojo.app.ui.message.UnreadCountBadge
 import com.ojo.app.ui.profile.RelationListScreen
 import com.ojo.app.ui.profile.UserProfileScreen
 import com.ojo.app.ui.profile.UserProfileViewModel
@@ -240,6 +258,12 @@ private sealed interface HomeSubRoute {
         val screenName: String,
         val initialType: RelationType,
     ) : HomeSubRoute
+
+    data class DirectMessage(
+        val peerUid: String,
+        val peerName: String,
+        val peerAvatarUrl: String = "",
+    ) : HomeSubRoute
 }
 
 private data class NavStackEntry(
@@ -256,6 +280,7 @@ private fun HomeSubRoute.logLabel(): String = when (this) {
         is SearchMode.UserPosts -> "searchUser(${m.uid})"
     }
     is HomeSubRoute.Relations -> "relations(${uid},${initialType.name})"
+    is HomeSubRoute.DirectMessage -> "dm(${peerUid})"
 }
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalSharedTransitionApi::class)
@@ -266,6 +291,8 @@ fun OjoHomeScreen(
     postDetailRepository: PostDetailRepository,
     userProfileRepository: UserProfileRepository,
     discoverRepository: DiscoverRepository,
+    messageRepository: MessageRepository,
+    messagePollingManager: MessagePollingManager,
     okHttpClient: OkHttpClient,
     postChangeBus: PostChangeBus,
     feedPreferences: FeedPreferencesRepository,
@@ -294,6 +321,46 @@ fun OjoHomeScreen(
     val snackbarHostState = remember { SnackbarHostState() }
     val density = LocalDensity.current
     val haptic = LocalHapticFeedback.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    val messageUnreadSummary by messagePollingManager.unreadSummary.collectAsStateWithLifecycle()
+    var activeMessageBanner by remember { mutableStateOf<MessageBannerEvent?>(null) }
+    var requestedMessageTab by remember { mutableStateOf<MessageCategory?>(null) }
+
+    // Bind foreground lightweight message polling strictly to authenticated Home lifecycle
+    DisposableEffect(lifecycleOwner, messagePollingManager) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> messagePollingManager.onForegroundResume()
+                Lifecycle.Event.ON_STOP -> messagePollingManager.onBackgroundStop()
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+            messagePollingManager.onForegroundResume()
+        }
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            messagePollingManager.onBackgroundStop()
+        }
+    }
+
+    // Listen to single merged highest-priority floating message banner events
+    LaunchedEffect(messagePollingManager) {
+        messagePollingManager.bannerEvents.collect { event ->
+            activeMessageBanner = event
+        }
+    }
+
+    // Auto-dismiss floating message banner after 3 seconds
+    LaunchedEffect(activeMessageBanner?.id) {
+        val currentBanner = activeMessageBanner ?: return@LaunchedEffect
+        delay(3_000L)
+        if (activeMessageBanner?.id == currentBanner.id) {
+            activeMessageBanner = null
+        }
+    }
 
     var showSettings by rememberSaveable { mutableStateOf(false) }
     var activeInteractionsTab by rememberSaveable { mutableStateOf<Int?>(null) }
@@ -364,6 +431,7 @@ fun OjoHomeScreen(
         popRoute("system_back")
     }
     var selectedTabIndex by rememberSaveable { mutableIntStateOf(0) }
+    val latestSelectedTabIndex by rememberUpdatedState(selectedTabIndex)
     var selectedGroupId by rememberSaveable { mutableStateOf(PostEntity.GROUP_ALL_FOLLOWING) }
     var initialGroupLoaded by remember { mutableStateOf(false) }
     var initialGroupBarScrolled by remember { mutableStateOf(false) }
@@ -666,7 +734,7 @@ fun OjoHomeScreen(
             ): Offset {
                 val dy = consumed.y
                 if (dy != 0f) {
-                    if (headerHeightPx > 0f) {
+                    if (headerHeightPx > 0f && latestSelectedTabIndex != HomeNavTab.MESSAGES.ordinal) {
                         headerOffsetPx = (headerOffsetPx + dy).coerceIn(-headerHeightPx, 0f)
                     }
 
@@ -1467,11 +1535,37 @@ fun OjoHomeScreen(
                             }
 
                             HomeNavTab.MESSAGES -> {
-                                PlaceholderTabContent(
-                                    title = "个人消息中心",
-                                    subtitle = "Phase 3 按「评论 → 赞 → 私信 → @我」优先级接入运行期轻轮询。",
+                                MessageScreen(
                                     topPadding = feedTopPadding,
                                     bottomPadding = feedBottomPadding,
+                                    repository = messageRepository,
+                                    pollingManager = messagePollingManager,
+                                    unreadSummary = messageUnreadSummary,
+                                    requestedInitialTab = requestedMessageTab,
+                                    onInitialTabConsumed = { requestedMessageTab = null },
+                                    onOpenPost = { postId, initialTab ->
+                                        pushDetailRoute(
+                                            HomeSubRoute.Detail(
+                                                postId = postId,
+                                                initialTab = initialTab,
+                                                sharedBoundsKey = null,
+                                            ),
+                                        )
+                                    },
+                                    onOpenUserProfile = { uid ->
+                                        pushRoute(HomeSubRoute.Profile(uid), "message_profile")
+                                    },
+                                    onOpenDirectMessage = { peerUid, peerName, peerAvatar ->
+                                        pushRoute(
+                                            HomeSubRoute.DirectMessage(
+                                                peerUid = peerUid,
+                                                peerName = peerName,
+                                                peerAvatarUrl = peerAvatar,
+                                            ),
+                                            "message_dm",
+                                        )
+                                    },
+                                    onMessage = showHint,
                                 )
                             }
                         }
@@ -1614,6 +1708,7 @@ fun OjoHomeScreen(
                     val fallbackBottomBarHeightPx = with(density) { 80.dp.toPx() }
                     OjoBottomNavigationBar(
                         selectedTabIndex = selectedTabIndex,
+                        messageUnreadSummary = messageUnreadSummary,
                         onSelectTab = { index ->
                             selectedTabIndex = index
                             headerOffsetPx = 0f
@@ -1735,6 +1830,16 @@ fun OjoHomeScreen(
                                         "profile_relations",
                                     )
                                 },
+                                onOpenDirectMessage = { targetUid, targetName, targetAvatar ->
+                                    pushRoute(
+                                        HomeSubRoute.DirectMessage(
+                                            peerUid = targetUid,
+                                            peerName = targetName,
+                                            peerAvatarUrl = targetAvatar,
+                                        ),
+                                        "profile_dm",
+                                    )
+                                },
                                 onOpenImageViewer = openImageViewer,
                                 onDownloadImage = saveSingleImage,
                             )
@@ -1782,6 +1887,23 @@ fun OjoHomeScreen(
                                         pushRoute(HomeSubRoute.Profile(targetUid), "relations_profile")
                                     }
                                 },
+                            )
+                        }
+
+                        is HomeSubRoute.DirectMessage -> {
+                            DirectMessageScreen(
+                                peerUid = activeRoute.peerUid,
+                                peerName = activeRoute.peerName,
+                                peerAvatarUrl = activeRoute.peerAvatarUrl,
+                                repository = messageRepository,
+                                pollingManager = messagePollingManager,
+                                onBack = { popRoute("dm_back") },
+                                onOpenUserProfile = { targetUid ->
+                                    if (targetUid.isNotBlank()) {
+                                        pushRoute(HomeSubRoute.Profile(targetUid), "dm_profile")
+                                    }
+                                },
+                                onOpenImageViewer = openImageViewer,
                             )
                         }
                     }
@@ -1832,6 +1954,89 @@ fun OjoHomeScreen(
                 onSetCustomMirrorPrefix = onSetCustomMirrorPrefix,
                 onBack = { showSettings = false },
             )
+        }
+
+        // Top floating translucent MD3 message capsule (3s auto-hide, swipe-up dismiss, tap deep-link)
+        AnimatedVisibility(
+            visible = activeMessageBanner != null,
+            enter = slideInVertically(
+                initialOffsetY = { -it },
+                animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
+            ) + fadeIn(tween(durationMillis = 180)),
+            exit = slideOutVertically(
+                targetOffsetY = { -it },
+                animationSpec = tween(durationMillis = 190, easing = FastOutSlowInEasing),
+            ) + fadeOut(tween(durationMillis = 160)),
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .zIndex(12f)
+                .statusBarsPadding()
+                .padding(top = 10.dp, start = 18.dp, end = 18.dp),
+        ) {
+            val banner = activeMessageBanner
+            if (banner != null) {
+                var draggedUpPx by remember(banner.id) { mutableFloatStateOf(0f) }
+                Surface(
+                    shape = RoundedCornerShape(24.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.96f),
+                    tonalElevation = 4.dp,
+                    shadowElevation = 6.dp,
+                    modifier = Modifier
+                        .graphicsLayer {
+                            translationY = draggedUpPx.coerceAtMost(0f)
+                        }
+                        .pointerInput(banner.id) {
+                            detectVerticalDragGestures(
+                                onVerticalDrag = { _, dragAmount ->
+                                    if (dragAmount < 0f || draggedUpPx < 0f) {
+                                        draggedUpPx = (draggedUpPx + dragAmount).coerceAtMost(0f)
+                                    }
+                                },
+                                onDragEnd = {
+                                    if (draggedUpPx <= -36f) {
+                                        activeMessageBanner = null
+                                    } else {
+                                        draggedUpPx = 0f
+                                    }
+                                },
+                                onDragCancel = { draggedUpPx = 0f },
+                            )
+                        }
+                        .clip(RoundedCornerShape(24.dp))
+                        .clickable {
+                            val target = banner
+                            activeMessageBanner = null
+                            showSettings = false
+                            activeInteractionsTab = null
+                            if (target.category == MessageCategory.DM && target.targetPeerUid.isNotBlank()) {
+                                pushRoute(
+                                    HomeSubRoute.DirectMessage(
+                                        peerUid = target.targetPeerUid,
+                                        peerName = target.targetPeerName,
+                                        peerAvatarUrl = target.targetPeerAvatar,
+                                    ),
+                                    "banner_dm",
+                                )
+                            } else {
+                                navStack = emptyList()
+                                selectedTabIndex = HomeNavTab.MESSAGES.ordinal
+                                requestedMessageTab = target.category
+                                headerOffsetPx = 0f
+                                bottomBarVisible = true
+                            }
+                        },
+                ) {
+                    Text(
+                        text = banner.text,
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp),
+                    )
+                }
+            }
         }
     }
     }
@@ -2157,6 +2362,7 @@ private fun FeedGroupBar(
 @Composable
 private fun OjoBottomNavigationBar(
     selectedTabIndex: Int,
+    messageUnreadSummary: MessageUnreadSummary,
     onSelectTab: (Int) -> Unit,
     containerColor: Color,
     modifier: Modifier = Modifier,
@@ -2191,12 +2397,34 @@ private fun OjoBottomNavigationBar(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center,
                 ) {
-                    Icon(
-                        imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
-                        contentDescription = tab.label,
-                        tint = tint,
-                        modifier = Modifier.size(22.dp),
-                    )
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
+                            contentDescription = tab.label,
+                            tint = tint,
+                            modifier = Modifier.size(22.dp),
+                        )
+                        if (tab == HomeNavTab.MESSAGES) {
+                            val totalNumeric = messageUnreadSummary.totalNumericUnread
+                            if (totalNumeric > 0) {
+                                UnreadCountBadge(
+                                    count = totalNumeric,
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .offset(x = 12.dp, y = (-5).dp),
+                                )
+                            } else if (messageUnreadSummary.hasNewLike) {
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .offset(x = 4.dp, y = (-2).dp)
+                                        .size(7.dp)
+                                        .clip(CircleShape)
+                                        .background(MaterialTheme.colorScheme.error),
+                                )
+                            }
+                        }
+                    }
                     Spacer(modifier = Modifier.height(2.dp))
                     Text(
                         text = tab.label,
