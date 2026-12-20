@@ -83,3 +83,18 @@ data class UserListPage(
     val hasMore: Boolean,
     val nextCursor: String? = null,
 )
+
+data class AssignableGroupItem(
+    val idstr: String,
+    val name: String,
+    val memberCount: Int = 0,
+    val exist: Boolean = false,
+    val isSpecial: Boolean = false,
+)
+
+data class AssignableGroupsSnapshot(
+    val customGroups: List<AssignableGroupItem>,
+    val originListIds: Set<String>,
+    val specialGroup: AssignableGroupItem? = null,
+    val isSpecialFollowed: Boolean = false,
+)

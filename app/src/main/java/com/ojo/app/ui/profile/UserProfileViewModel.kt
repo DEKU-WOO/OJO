@@ -137,7 +137,7 @@ class UserProfileViewModel(
         loadTimeline(tab = _uiState.value.activeTab, reset = true)
     }
 
-    fun toggleFollow() {
+    fun toggleFollow(onFollowedSuccess: (() -> Unit)? = null) {
         val currentProfile = _uiState.value.profile ?: return
         if (_uiState.value.isSelf || _uiState.value.isUpdatingFollow) return
         val targetFollow = !currentProfile.following
@@ -161,6 +161,9 @@ class UserProfileViewModel(
                 .onSuccess {
                     _uiState.update { it.copy(isUpdatingFollow = false) }
                     _toastEvents.tryEmit(if (targetFollow) "已关注 @${currentProfile.screenName}" else "已取消关注")
+                    if (targetFollow) {
+                        onFollowedSuccess?.invoke()
+                    }
                 }
                 .onFailure { t ->
                     _uiState.update {

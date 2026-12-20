@@ -15,9 +15,11 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -48,6 +50,7 @@ import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.LocationOn
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -97,6 +100,7 @@ import com.ojo.app.data.db.entity.PostEntity
 import com.ojo.app.data.db.model.MediaType
 import com.ojo.app.data.db.model.PostMediaItem
 import com.ojo.app.data.detail.DetailTab
+import com.ojo.app.data.discover.DiscoverRepository
 import com.ojo.app.data.discover.RelationType
 import com.ojo.app.data.profile.FollowRelation
 import com.ojo.app.data.profile.ProfileTimelineTab
@@ -111,6 +115,7 @@ import kotlin.math.exp
 @Composable
 fun UserProfileScreen(
     viewModel: UserProfileViewModel,
+    discoverRepository: DiscoverRepository,
     onBack: () -> Unit,
     onOpenPost: (postId: String, initialTab: DetailTab) -> Unit,
     onOpenUserProfile: (uid: String) -> Unit,
@@ -134,6 +139,8 @@ fun UserProfileScreen(
         with(density) { (statusBarTopDp + 56.dp).toPx() }
     }
     var extendedExpanded by remember(uiState.uid) { mutableStateOf(false) }
+    var showGroupSheet by remember(uiState.uid) { mutableStateOf(false) }
+    var showUnfollowConfirm by remember(uiState.uid) { mutableStateOf(false) }
 
     // Scroll collapse progress (0f expanded -> 1f collapsed into top bar)
     val collapseProgress by remember {
@@ -277,7 +284,23 @@ fun UserProfileScreen(
                         collapseProgress = collapseProgress,
                         extendedExpanded = extendedExpanded,
                         onToggleExtended = { extendedExpanded = !extendedExpanded },
-                        onToggleFollow = viewModel::toggleFollow,
+                        onFollowButtonClick = {
+                            val current = uiState.profile ?: return@ProfileHeaderSection
+                            if (current.following) {
+                                showUnfollowConfirm = true
+                            } else {
+                                viewModel.toggleFollow(
+                                    onFollowedSuccess = { showGroupSheet = true },
+                                )
+                            }
+                        },
+                        onFollowButtonLongClick = {
+                            val current = uiState.profile ?: return@ProfileHeaderSection
+                            if (current.following) {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                showGroupSheet = true
+                            }
+                        },
                         onMessageClick = { showMessage("私信功能 · Phase 3 消息中心接入") },
                         onMyInteractionsClick = onOpenMyInteractions,
                         onOpenRelations = { type ->
@@ -542,8 +565,53 @@ fun UserProfileScreen(
             }
         }
     }
+
+    val activeProfile = uiState.profile
+    if (showUnfollowConfirm && activeProfile != null) {
+        AlertDialog(
+            onDismissRequest = { showUnfollowConfirm = false },
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            title = { Text("确认取消关注？") },
+            text = {
+                Text(
+                    text = "确定不再关注 @${activeProfile.screenName} 吗？",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showUnfollowConfirm = false
+                        viewModel.toggleFollow()
+                    },
+                ) {
+                    Text("取消关注")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showUnfollowConfirm = false }) {
+                    Text("再想想")
+                }
+            },
+        )
+    }
+
+    if (showGroupSheet && activeProfile != null) {
+        RelationGroupSheet(
+            targetUid = activeProfile.uid.ifBlank { uiState.uid },
+            targetName = activeProfile.screenName,
+            repository = discoverRepository,
+            onDismiss = { showGroupSheet = false },
+            onSaved = {
+                showGroupSheet = false
+                showMessage("已保存 @${activeProfile.screenName} 的分组设置")
+            },
+        )
+    }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ProfileHeaderSection(
     profile: UserProfileDetail?,
@@ -554,7 +622,8 @@ private fun ProfileHeaderSection(
     collapseProgress: Float,
     extendedExpanded: Boolean,
     onToggleExtended: () -> Unit,
-    onToggleFollow: () -> Unit,
+    onFollowButtonClick: () -> Unit,
+    onFollowButtonLongClick: () -> Unit,
     onMessageClick: () -> Unit,
     onMyInteractionsClick: () -> Unit,
     onOpenRelations: (RelationType) -> Unit,
@@ -724,29 +793,39 @@ private fun ProfileHeaderSection(
 
                         val relation = profile.followRelation
                         val isFollowed = relation != FollowRelation.NOT_FOLLOWING
-                        Button(
-                            onClick = onToggleFollow,
-                            enabled = !isUpdatingFollow,
+                        val pillContainerColor = if (isFollowed) {
+                            MaterialTheme.colorScheme.surfaceContainerHigh
+                        } else {
+                            MaterialTheme.colorScheme.primary
+                        }
+                        val pillContentColor = if (isFollowed) {
+                            MaterialTheme.colorScheme.onSurface
+                        } else {
+                            MaterialTheme.colorScheme.onPrimary
+                        }
+                        Surface(
                             shape = RoundedCornerShape(20.dp),
-                            colors = if (isFollowed) {
-                                ButtonDefaults.buttonColors(
-                                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                    contentColor = MaterialTheme.colorScheme.onSurface,
-                                )
-                            } else {
-                                ButtonDefaults.buttonColors(
-                                    containerColor = MaterialTheme.colorScheme.primary,
-                                    contentColor = MaterialTheme.colorScheme.onPrimary,
-                                )
-                            },
-                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp),
-                            modifier = Modifier.height(34.dp),
+                            color = pillContainerColor,
+                            modifier = Modifier
+                                .height(34.dp)
+                                .clip(RoundedCornerShape(20.dp))
+                                .combinedClickable(
+                                    enabled = !isUpdatingFollow,
+                                    onClick = onFollowButtonClick,
+                                    onLongClick = if (isFollowed) onFollowButtonLongClick else null,
+                                ),
                         ) {
-                            Text(
-                                text = if (isUpdatingFollow) "处理中…" else relation.label,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.SemiBold,
-                            )
+                            Box(
+                                modifier = Modifier.padding(horizontal = 16.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = if (isUpdatingFollow) "处理中…" else relation.label,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = pillContentColor,
+                                )
+                            }
                         }
                     }
                 }

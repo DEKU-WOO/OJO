@@ -770,7 +770,7 @@ class WeiboHttpClient(
         val desktopEndpoint = if (follow) {
             "https://weibo.com/ajax/friendships/create"
         } else {
-            "https://weibo.com/ajax/friendships/destroy"
+            "https://weibo.com/ajax/friendships/destory"
         }
         val desktopAttempt = runCatching {
             val root = postDesktopJson(

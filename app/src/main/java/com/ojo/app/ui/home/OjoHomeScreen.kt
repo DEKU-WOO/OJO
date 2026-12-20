@@ -1597,6 +1597,7 @@ fun OjoHomeScreen(
                             )
                             UserProfileScreen(
                                 viewModel = profileVm,
+                                discoverRepository = discoverRepository,
                                 onBack = { navStack = navStack.dropLast(1) },
                                 onOpenPost = { postId, initialTab ->
                                     navStack = navStack + HomeSubRoute.Detail(
