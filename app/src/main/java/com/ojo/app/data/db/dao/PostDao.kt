@@ -7,6 +7,12 @@ import androidx.room.Query
 import com.ojo.app.data.db.entity.PostEntity
 import kotlinx.coroutines.flow.Flow
 
+data class PostEvictMeta(
+    val id: String,
+    val createdAtMillis: Long,
+    val insertedAtMillis: Long,
+)
+
 @Dao
 interface PostDao {
     @Query(
@@ -203,6 +209,17 @@ interface PostDao {
         """,
     )
     suspend fun findOverflowPostIds(keepCount: Int, protectedIds: List<String>): List<String>
+
+    @Query(
+        """
+        SELECT id, createdAtMillis, insertedAtMillis FROM posts
+        WHERE isGapMarker = 0
+          AND liked = 0
+          AND favorited = 0
+        ORDER BY createdAtMillis DESC, id DESC
+        """,
+    )
+    suspend fun getUnprotectedRealPostsMeta(): List<PostEvictMeta>
 
     @Query("DELETE FROM posts WHERE id IN (:postIds)")
     suspend fun deleteByPostIds(postIds: List<String>): Int

@@ -5,6 +5,7 @@ import android.os.Build
 import coil3.ImageLoader
 import coil3.PlatformContext
 import coil3.SingletonImageLoader
+import com.ojo.app.data.backup.BackupRepository
 import com.ojo.app.data.cache.CachePreferencesRepository
 import com.ojo.app.data.cache.MediaDiskCacheLimit
 import com.ojo.app.data.cache.OjoCacheManager
@@ -32,6 +33,7 @@ import com.ojo.app.diagnostics.OjoCrashHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -92,6 +94,9 @@ class OjoApplication : Application(), SingletonImageLoader.Factory {
     lateinit var messagePollingManager: MessagePollingManager
         private set
 
+    lateinit var backupRepository: BackupRepository
+        private set
+
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     override fun onCreate() {
@@ -149,6 +154,15 @@ class OjoApplication : Application(), SingletonImageLoader.Factory {
             repository = messageRepository,
             scope = appScope,
         )
+        backupRepository = BackupRepository(
+            context = this,
+            database = database,
+            themePreferences = themePreferences,
+            cachePreferences = cachePreferences,
+            feedPreferences = feedPreferences,
+            updatePreferences = updatePreferences,
+            okHttpClient = weiboHttpClient.okHttpClient,
+        )
 
         val latestMediaQualityConfig = AtomicReference(MediaQualityConfig())
         var lastAppliedDefaultSpeed = 1.0f
@@ -180,17 +194,38 @@ class OjoApplication : Application(), SingletonImageLoader.Factory {
             "OJO 启动完成 (${BuildConfig.VERSION_NAME}, ${Build.MANUFACTURER} ${Build.MODEL}, Android ${Build.VERSION.RELEASE})",
         )
 
-        // Apply persisted media disk cache limit, clean legacy cache dir, ensure default feed group, and prune expired Room posts
+        // Immediate lightweight startup setup: clean legacy dir, ensure default group & sync saved disk cache limit
         appScope.launch {
             runCatching { OjoCacheManager.cleanupLegacyMediaCacheDir(this@OjoApplication) }
             runCatching { feedRepository.ensureDefaultGroup() }
             val savedConfig = runCatching { cachePreferences.cacheConfig.first() }.getOrNull()
-            if (savedConfig != null) {
-                if (savedConfig.mediaDiskCacheLimit != MediaDiskCacheLimit.LIMIT_500M) {
-                    OjoCacheManager.applyDiskCacheLimit(this@OjoApplication, savedConfig.mediaDiskCacheLimit)
+            if (savedConfig != null && savedConfig.mediaDiskCacheLimit != MediaDiskCacheLimit.LIMIT_500M) {
+                OjoCacheManager.applyDiskCacheLimit(this@OjoApplication, savedConfig.mediaDiskCacheLimit)
+            }
+        }
+
+        // Delayed 4000ms cold-start cache auto-eviction & temp-file sweep patrol on Dispatchers.IO
+        appScope.launch {
+            delay(4_000L)
+            val savedConfig = runCatching { cachePreferences.cacheConfig.first() }.getOrNull() ?: return@launch
+            val pruneStats = runCatching { feedRepository.pruneDatabase(savedConfig) }
+                .onFailure { t -> OjoAppLogger.e("Cache", "启动期数据库自动淘汰巡检失败", t) }
+                .getOrNull()
+            val tempRemoved = runCatching { OjoCacheManager.cleanAutoTempFiles(this@OjoApplication) }
+                .onFailure { t -> OjoAppLogger.w("Cache", "启动期临时文件清扫失败: ${t.message}") }
+                .getOrDefault(0)
+            if (pruneStats != null) {
+                runCatching {
+                    cachePreferences.recordAutoCleanResult(
+                        removedPostsCount = pruneStats.totalDeleted,
+                        removedTempFilesCount = tempRemoved,
+                    )
                 }
-                runCatching { feedRepository.pruneDatabase(savedConfig) }
-                    .onFailure { t -> OjoAppLogger.e("DBPrune", "启动期数据库淘汰巡检失败", t) }
+                OjoAppLogger.i(
+                    "Cache",
+                    "自动清理巡检完成: 过期=${pruneStats.expiredDeleted}, 超量=${pruneStats.overflowDeleted}, " +
+                        "白名单保护=${pruneStats.protectedCount}, 临时文件=$tempRemoved, 剩余=${pruneStats.remainingPosts}",
+                )
             }
         }
     }

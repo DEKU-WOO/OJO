@@ -74,6 +74,21 @@ class FeedPreferencesRepository(private val context: Context) {
         }
     }
 
+    suspend fun replaceSearchHistory(items: List<String>) {
+        val cleaned = items
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .distinct()
+            .take(MAX_SEARCH_HISTORY)
+        context.ojoDataStore.edit { prefs ->
+            if (cleaned.isEmpty()) {
+                prefs.remove(Keys.SEARCH_HISTORY_JSON)
+            } else {
+                prefs[Keys.SEARCH_HISTORY_JSON] = historyJson.encodeToString(cleaned)
+            }
+        }
+    }
+
     private fun decodeHistory(raw: String?): List<String> {
         if (raw.isNullOrBlank()) return emptyList()
         return runCatching { historyJson.decodeFromString<List<String>>(raw) }

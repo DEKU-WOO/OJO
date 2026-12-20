@@ -175,12 +175,14 @@
 
 ### 模块七：独立数据备份与存储清理
 
-* **集中备份与恢复：**
-  * 支持 **本地 SAF 单文件 JSON 导入/导出** + 参考 `weiboX` 成熟实现的**手动 WebDAV 云同步**（支持坚果云/Alist/NAS），附带可选自定义密码 AES 加密开关。
-  * **内容与隐私边界：** 统一打包自定义 AI 节点（含 Key）、本地屏蔽词库/黑名单、界面与媒体偏好设置；**明确排除微博登录 Cookie**。
-* **Room 与媒体缓存可配置淘汰策略（开发者选项）：**
-  * **可配置持久化上限（DataStore）：** 自动清理周期支持 **`30 天` / `60 天`（默认）/ `90 天`**；时间线保留条数上限支持 **`5,000 条` / `1 万条`（默认）/ `2 万条`**（底层强制保护当前阅读锚点及其前后缓冲微博、以及收藏/点赞记录永不被自动清理）；媒体磁盘缓存上限（图片与视频缓存池）支持 **`500M`（默认）/ `1G` / `2G`**（同步作用于 Coil 与 Media3 LRU 缓存池，AI 拼图与长图分享临时文件随清理/退出自动清空）。
-  * **详细统计与手动清理：** 开发者选项实时展示总占用/总上限进度条、Room 数据库条数与体积、图片/视频磁盘缓存占用与文件数、待清理临时文件数以及本次运行内存/磁盘缓存命中与网络加载计数，提供「清空媒体缓存」与「清空时间线缓存」双按钮。
+* **集中备份与恢复（Phase 3C 已落地）：**
+  * **统一信封与可选 AES-256-GCM 加密（`data/backup/BackupModels.kt`、`BackupCrypto.kt`）：** `OjoBackupEnvelope`（`schemaVersion = 1`、`appVersion`、`exportedAt`、`encrypted`、`payload` / `saltBase64` + `ivBase64` + `ciphertextBase64`），载荷统一打包本地屏蔽词库与黑名单（`blockRules`）、关注分组显隐与排序（`groupPreferences`）、主题/缓存档位/更新镜像/搜索历史（`appPreferences`）及预留的自定义 AI 节点结构（`aiNodes`，默认空列表待 Phase 4 接入）；**严格排除微博登录 Cookie、Keystore 会话凭证与 `st` / `XSRF-TOKEN`**；加密采用 `PBKDF2WithHmacSHA256`（100,000 次迭代 + 16 字节随机 Salt）派生 256-bit 密钥 + `AES/GCM/NoPadding`（12 字节随机 IV），解密失败或损坏统一抛出「密码错误或备份文件已损坏」。
+  * **本地 SAF 单文件导入/导出 + 手动 WebDAV 同步（`data/backup/WebDavClient.kt`、`BackupRepository.kt`、`ui/settings/BackupRestoreScreen.kt`）：** SAF 通道免存储权限读写 `OJO_backup_yyyyMMdd_HHmm.json`；WebDAV 复用无 Cookie 干净 `OkHttpClient`，服务器地址/账号/应用密码/远端目录（默认 `/OJO/`）使用 Android Keystore 独立别名加密落盘，封装 `testConnection()`（`PROPFIND` + `OPTIONS` 回退 + 中文 `401/403/404/409` 诊断）、`ensureDirectory()`（逐级 `MKCOL` 兼容 `201/405`）、`uploadBackup()`（`PUT /OJO/ojo_backup.json`）与 `downloadBackup()`（`GET`），日志入口新增 `Basic` Authorization 与 `appPassword` 脱敏；恢复前支持「合并恢复（默认）」与「完全覆盖」，绝不触碰本地登录 Cookie 与阅读锚点。
+* **Room 与媒体缓存可配置淘汰策略 & 自动巡检引擎（开发者选项，Phase 3C 已闭环）：**
+  * **可配置持久化上限（DataStore）：** 自动清理周期支持 **`30 天` / `60 天`（默认）/ `90 天`**；时间线保留条数上限支持 **`5,000 条` / `1 万条`（默认）/ `2 万条`**；媒体磁盘缓存上限（图片与视频缓存池）支持 **`500M`（默认）/ `1G` / `2G`**（通过 `applyDiskCacheLimitSuspend` 安全释放播放器并同步重构 Coil `DiskCache` 与 Media3 `SimpleCache` 上限）。
+  * **冷启动延迟 4000ms 静默巡检：** 在 `OjoApplication` 启动后于 `Dispatchers.IO` 延迟执行一次巡检：先收集全部分组 `ReadingAnchorEntity` 锚点及每组前后各 **30 条**缓冲微博白名单（兼容 `>900` 保护 ID 的 SQLite 安全回退），叠加 `liked = 1` / `favorited = 1` 豁免集合后执行双阈值淘汰；同步递归清理 `cacheDir/share/`（长图分享临时图）、`cacheDir/long_share_tmp/` 及 `cacheDir/updates/` 下超 24 小时旧 APK 安装包，将上次清理时间戳与清理数量持久化至 DataStore 并写入 `[I/Cache]` 摘要日志。
+  * **Media3 视频缓存键去参（`OjoPlayerPool.kt`）：** `CacheDataSource.Factory` 挂载自定义 `CacheKeyFactory`，自动剥离微博视频 CDN 链接中的动态签名参数（`Expires`、`ssig`、`KID`、`template` 等），仅保留规范化 `host + path` 作为缓存键，避免签名刷新后重复缓存占满磁盘。
+  * **详细统计与手动清理：** 开发者选项实时展示总占用/总上限进度条、Room 数据库条数与体积、图片/视频磁盘缓存占用与文件数、待清理临时文件数（已涵盖 `share` / `long_share_tmp` / `updates`）、**上次自动清理时间与淘汰统计**以及本次运行内存/磁盘缓存命中与网络加载计数，提供「清空媒体缓存」与「清空时间线缓存」双按钮。
 * **全局崩溃捕获与 500 条滚动运行日志排障（开发者选项）：**
   * **崩溃捕获（`OjoCrashHandler`）：** 在 `OjoApplication.onCreate()` 最早期挂载 `Thread.setDefaultUncaughtExceptionHandler`（链式保留默认处理器），闪退前同步阻塞写入版本、设备、当前路由与完整堆栈至 `filesDir/logs/last_crash.txt`。
   * **运行日志（`OjoAppLogger`）：** 毫秒级时间戳（`MM-dd HH:mm:ss.SSS`）、线程安全 **500 条**内存环形缓冲（最新置顶展示）、单线程异步滚动落盘至 `filesDir/logs/ojo_current.log` + `ojo_prev.log`（单文件 `1 MB` 自动轮转，总上限约 `2 MB`）并在写入入口统一执行敏感字段正则脱敏（`Cookie`、`SUB`、`SUBP`、`WBPSESS`、`XSRF-TOKEN`、`st`、`Bearer`、`sk-`、`api_key` 等替换为 `***`）；HTTP 非 2xx 及 HTTP 200 下 `ok != 1` / `result == false` 自动附加脱敏后单行前 `300` 字符响应摘要；开发者选项提供屏幕内轻量筛选胶囊（`全部 / 异常(E+W) / 网络(HTTP) / 路由(Route) / 业务`）、**「复制最近 200 条」**（时间正序完整上下文，不受筛选影响）与 **「导出完整日志 (.txt)」**（系统 SAF `CreateDocument` 合并导出 `ojo_prev.log` + `ojo_current.log`）。

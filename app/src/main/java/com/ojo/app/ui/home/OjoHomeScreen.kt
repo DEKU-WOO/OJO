@@ -124,6 +124,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil3.compose.AsyncImage
+import com.ojo.app.data.backup.BackupRepository
 import com.ojo.app.data.cache.AutoCleanDays
 import com.ojo.app.data.cache.CacheConfig
 import com.ojo.app.data.cache.MediaDiskCacheLimit
@@ -295,6 +296,7 @@ fun OjoHomeScreen(
     discoverRepository: DiscoverRepository,
     messageRepository: MessageRepository,
     messagePollingManager: MessagePollingManager,
+    backupRepository: BackupRepository,
     okHttpClient: OkHttpClient,
     postChangeBus: PostChangeBus,
     feedPreferences: FeedPreferencesRepository,
@@ -1942,6 +1944,7 @@ fun OjoHomeScreen(
         ) {
             OjoSettingsScreen(
                 feedRepository = feedRepository,
+                backupRepository = backupRepository,
                 themeMode = themeMode,
                 mediaQualityConfig = mediaQualityConfig,
                 currentNetworkType = currentNetworkType,

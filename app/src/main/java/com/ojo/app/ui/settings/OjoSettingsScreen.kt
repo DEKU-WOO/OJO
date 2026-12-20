@@ -83,6 +83,7 @@ import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.ojo.app.data.backup.BackupRepository
 import com.ojo.app.data.cache.AutoCleanDays
 import com.ojo.app.data.cache.CacheConfig
 import com.ojo.app.data.cache.CacheStatsSnapshot
@@ -125,6 +126,7 @@ private enum class SettingsPage(
 @Composable
 fun OjoSettingsScreen(
     feedRepository: FeedRepository,
+    backupRepository: BackupRepository,
     themeMode: ThemeMode,
     mediaQualityConfig: MediaQualityConfig,
     currentNetworkType: OjoNetworkType,
@@ -234,7 +236,8 @@ fun OjoSettingsScreen(
                 }
 
                 SettingsPage.BACKUP -> {
-                    SettingsBackupPage(
+                    BackupRestoreScreen(
+                        backupRepository = backupRepository,
                         onShowHint = showHint,
                         onBack = handleBack,
                     )
@@ -339,7 +342,7 @@ private fun SettingsMainPage(
         SettingsCategoryRow(
             icon = Icons.Outlined.CloudSync,
             title = "备份与恢复",
-            subtitle = "本地 SAF JSON 导入导出、WebDAV 云同步",
+            subtitle = "本地 JSON 导入导出、WebDAV 云同步与可选密码加密",
             onClick = { onOpenPage(SettingsPage.BACKUP) },
         )
 
@@ -712,45 +715,6 @@ private fun SettingsMediaQualityPage(
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(horizontal = 24.dp, vertical = 2.dp),
-        )
-    }
-}
-
-@Composable
-private fun SettingsBackupPage(
-    onShowHint: (String) -> Unit,
-    onBack: () -> Unit,
-) {
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .navigationBarsPadding()
-            .padding(bottom = 24.dp),
-    ) {
-        ReadYouSettingsHeader(title = "备份与恢复", onBack = onBack)
-
-        SettingsSectionLabel(text = "本地单文件备份")
-
-        ReadYouSettingItem(
-            title = "导出配置为 JSON 文件（SAF）",
-            subtitle = "包含 AI 节点、本地屏蔽词库与界面/缓存偏好，明确排除微博登录 Cookie",
-            onClick = { onShowHint("本地 SAF JSON 导出 · Phase 3 接入") },
-        )
-
-        ReadYouSettingItem(
-            title = "从本地 JSON 恢复配置",
-            subtitle = "支持可选自定义密码 AES 加密校验，一键还原换机配置",
-            onClick = { onShowHint("本地 SAF JSON 导入 · Phase 3 接入") },
-        )
-
-        Spacer(modifier = Modifier.height(8.dp))
-        SettingsSectionLabel(text = "WebDAV 云端同步")
-
-        ReadYouSettingItem(
-            title = "配置 WebDAV 服务器",
-            subtitle = "支持坚果云 / Alist / 自建 NAS，手动触发双向同步",
-            onClick = { onShowHint("WebDAV 云同步 · Phase 3 接入") },
         )
     }
 }
@@ -1185,6 +1149,10 @@ private fun CacheStatsCard(
             StatMetricRow(
                 label = "待清理临时文件",
                 value = "${stats.tempFileCount} 个 (${OjoCacheManager.formatBytes(stats.tempFileBytes)})",
+            )
+            StatMetricRow(
+                label = "上次自动清理",
+                value = stats.formatLastAutoCleanLabel(),
             )
 
             Spacer(modifier = Modifier.height(10.dp))

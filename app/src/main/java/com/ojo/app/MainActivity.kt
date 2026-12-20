@@ -56,6 +56,7 @@ class MainActivity : ComponentActivity() {
         val discoverRepository = app.discoverRepository
         val messageRepository = app.messageRepository
         val messagePollingManager = app.messagePollingManager
+        val backupRepository = app.backupRepository
         val postChangeBus = app.postChangeBus
 
         setContent {
@@ -115,6 +116,7 @@ class MainActivity : ComponentActivity() {
                                 discoverRepository = discoverRepository,
                                 messageRepository = messageRepository,
                                 messagePollingManager = messagePollingManager,
+                                backupRepository = backupRepository,
                                 okHttpClient = weiboHttpClient.okHttpClient,
                                 postChangeBus = postChangeBus,
                                 feedPreferences = feedPreferences,

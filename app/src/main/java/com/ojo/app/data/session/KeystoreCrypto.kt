@@ -21,8 +21,24 @@ object KeystoreCrypto {
     private const val GCM_IV_LENGTH_BYTES = 12
     private const val GCM_TAG_LENGTH_BITS = 128
 
-    fun encrypt(plainText: String): String {
-        val secretKey = getOrCreateSecretKey()
+    fun encrypt(plainText: String): String =
+        encryptWithAlias(KEY_ALIAS, plainText)
+
+    fun decrypt(encodedPayload: String): String? =
+        decryptWithAlias(KEY_ALIAS, encodedPayload) { throwable ->
+            OjoAppLogger.e("Keystore", "会话凭证解密失败，将回退至未登录态", throwable)
+        }
+
+    fun encryptSecret(plainText: String, keyAlias: String = BACKUP_SECRET_KEY_ALIAS): String =
+        encryptWithAlias(keyAlias, plainText)
+
+    fun decryptSecret(encodedPayload: String, keyAlias: String = BACKUP_SECRET_KEY_ALIAS): String? =
+        decryptWithAlias(keyAlias, encodedPayload) { throwable ->
+            OjoAppLogger.w("Backup", "本地密钥库秘密字段解密失败: ${throwable.javaClass.simpleName}")
+        }
+
+    private fun encryptWithAlias(alias: String, plainText: String): String {
+        val secretKey = getOrCreateSecretKey(alias)
         val cipher = Cipher.getInstance(TRANSFORMATION)
         cipher.init(Cipher.ENCRYPT_MODE, secretKey)
         val iv = cipher.iv
@@ -34,33 +50,35 @@ object KeystoreCrypto {
         return Base64.encodeToString(combined, Base64.NO_WRAP)
     }
 
-    fun decrypt(encodedPayload: String): String? {
+    private fun decryptWithAlias(
+        alias: String,
+        encodedPayload: String,
+        onError: (Throwable) -> Unit,
+    ): String? {
         return runCatching {
             val combined = Base64.decode(encodedPayload.trim(), Base64.NO_WRAP)
             if (combined.size <= GCM_IV_LENGTH_BYTES) return null
 
             val iv = combined.copyOfRange(0, GCM_IV_LENGTH_BYTES)
             val cipherBytes = combined.copyOfRange(GCM_IV_LENGTH_BYTES, combined.size)
-            val secretKey = getExistingSecretKey() ?: return null
+            val secretKey = getExistingSecretKey(alias) ?: return null
 
             val cipher = Cipher.getInstance(TRANSFORMATION)
             cipher.init(Cipher.DECRYPT_MODE, secretKey, GCMParameterSpec(GCM_TAG_LENGTH_BITS, iv))
             String(cipher.doFinal(cipherBytes), Charsets.UTF_8)
-        }.onFailure { throwable ->
-            OjoAppLogger.e("Keystore", "会话凭证解密失败，将回退至未登录态", throwable)
-        }.getOrNull()
+        }.onFailure(onError).getOrNull()
     }
 
-    private fun getExistingSecretKey(): SecretKey? {
+    private fun getExistingSecretKey(alias: String): SecretKey? {
         val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
-        return (keyStore.getEntry(KEY_ALIAS, null) as? KeyStore.SecretKeyEntry)?.secretKey
+        return (keyStore.getEntry(alias, null) as? KeyStore.SecretKeyEntry)?.secretKey
     }
 
-    private fun getOrCreateSecretKey(): SecretKey {
-        getExistingSecretKey()?.let { return it }
+    private fun getOrCreateSecretKey(alias: String): SecretKey {
+        getExistingSecretKey(alias)?.let { return it }
         val keyGenerator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE)
         val spec = KeyGenParameterSpec.Builder(
-            KEY_ALIAS,
+            alias,
             KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
         )
             .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
@@ -70,4 +88,6 @@ object KeystoreCrypto {
         keyGenerator.init(spec)
         return keyGenerator.generateKey()
     }
+
+    private const val BACKUP_SECRET_KEY_ALIAS = "ojo_backup_secrets_aes_gcm_key"
 }

@@ -1,6 +1,7 @@
 package com.ojo.app.data.media
 
 import android.content.Context
+import android.net.Uri
 import androidx.annotation.OptIn
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
@@ -11,6 +12,7 @@ import androidx.media3.database.StandaloneDatabaseProvider
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.cache.CacheDataSource
+import androidx.media3.datasource.cache.CacheKeyFactory
 import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
 import androidx.media3.exoplayer.ExoPlayer
@@ -32,6 +34,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.Locale
 
 data class OjoPlayerState(
     val activePostId: String? = null,
@@ -283,6 +286,23 @@ object OjoPlayerPool {
         return true
     }
 
+    private val weiboVideoCacheKeyFactory = CacheKeyFactory { dataSpec ->
+        normalizeVideoCacheKey(dataSpec.uri)
+    }
+
+    /**
+     * Strips dynamic Weibo CDN signature query parameters (such as `Expires`, `ssig`, `KID`, `template`)
+     * so refreshed signed URLs for the same video asset hit the exact same SimpleCache entry.
+     */
+    internal fun normalizeVideoCacheKey(uri: Uri): String {
+        val host = uri.host?.trim()?.lowercase(Locale.ROOT).orEmpty()
+        if (host.isEmpty()) return uri.toString()
+        val path = uri.path?.trim().orEmpty().ifEmpty { "/" }.let { p ->
+            if (p.length > 1) p.trimEnd('/') else p
+        }
+        return "$host$path"
+    }
+
     /**
      * Update the SimpleCache LRU capacity limit from user preferences (500M / 1G / 2G).
      * Rebuilds the cache lazily on the next playback if it was already initialized with a different limit.
@@ -300,6 +320,20 @@ object OjoPlayerPool {
                 sharedCacheDataSourceFactory = null
             }
             OjoAppLogger.i(TAG, "已更新视频磁盘缓存上限 -> ${diskLimit.label}")
+        }
+    }
+
+    /**
+     * Coroutine-safe cache limit update that releases any active ExoPlayer on Main before
+     * rebuilding the shared SimpleCache on IO.
+     */
+    suspend fun applyDiskCacheLimitSuspend(context: Context, diskLimit: MediaDiskCacheLimit) {
+        if (currentCacheLimitBytes == diskLimit.bytes) return
+        withContext(Dispatchers.Main) {
+            releaseForCacheClear()
+        }
+        withContext(Dispatchers.IO) {
+            applyDiskCacheLimit(context, diskLimit)
         }
     }
 
@@ -355,10 +389,12 @@ object OjoPlayerPool {
             return if (cache != null) {
                 CacheDataSource.Factory()
                     .setCache(cache)
+                    .setCacheKeyFactory(weiboVideoCacheKeyFactory)
                     .setUpstreamDataSourceFactory(upstreamFactory)
                     .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
             } else {
                 CacheDataSource.Factory()
+                    .setCacheKeyFactory(weiboVideoCacheKeyFactory)
                     .setUpstreamDataSourceFactory(upstreamFactory)
                     .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
             }.also { sharedCacheDataSourceFactory = it }

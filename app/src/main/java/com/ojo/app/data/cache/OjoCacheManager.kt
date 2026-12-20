@@ -48,6 +48,9 @@ data class CacheStatsSnapshot(
     val diskHits: Long = 0L,
     val networkSuccess: Long = 0L,
     val networkFailure: Long = 0L,
+    val lastAutoCleanAtMillis: Long = 0L,
+    val lastAutoCleanRemovedPosts: Int = 0,
+    val lastAutoCleanRemovedTempFiles: Int = 0,
 ) {
     val usageFraction: Float
         get() = if (totalLimitBytes > 0L) {
@@ -56,12 +59,20 @@ data class CacheStatsSnapshot(
             0f
         }
 
+    fun formatLastAutoCleanLabel(): String {
+        if (lastAutoCleanAtMillis <= 0L) return "尚未执行"
+        val fmt = DateTimeFormatter.ofPattern("MM-dd HH:mm").withZone(ZoneId.systemDefault())
+        val timeText = fmt.format(Instant.ofEpochMilli(lastAutoCleanAtMillis))
+        return "$timeText（淘汰 ${lastAutoCleanRemovedPosts} 条 · 临时 ${lastAutoCleanRemovedTempFiles} 个）"
+    }
+
     fun toSummaryText(): String = buildString {
         appendLine("总计占用: ${OjoCacheManager.formatBytes(totalUsedBytes)} / 上限 ${OjoCacheManager.formatBytes(totalLimitBytes)}")
         appendLine("时间线数据库: ${timelineItemCount} 条 / ${OjoCacheManager.formatBytes(timelineDbBytes)} ($timelineTimeRange)")
         appendLine("图片磁盘缓存: ${OjoCacheManager.formatBytes(imageCacheBytes)} / ${OjoCacheManager.formatBytes(imageCacheLimitBytes)} (${imageCacheFileCount} 文件)")
         appendLine("视频磁盘缓存: ${OjoCacheManager.formatBytes(videoCacheBytes)} / ${OjoCacheManager.formatBytes(videoCacheLimitBytes)} (${videoCacheFileCount} 文件)")
         appendLine("待清理临时文件: ${tempFileCount} 个 (${OjoCacheManager.formatBytes(tempFileBytes)})")
+        appendLine("上次自动清理: ${formatLastAutoCleanLabel()}")
         append("本次运行命中: 内存=$memoryHits, 磁盘=$diskHits, 网络成功=$networkSuccess, 失败=$networkFailure, 内存占用=${OjoCacheManager.formatBytes(memoryCacheUsedBytes)}")
     }
 }
@@ -74,7 +85,20 @@ object OjoCacheManager {
     const val IMAGE_CACHE_DIR = "image_cache"
     const val VIDEO_CACHE_DIR = "video_cache"
     const val LEGACY_MEDIA_CACHE_DIR = "media_cache"
-    private val TEMP_SUBDIRS = listOf("temp_share", "ai_collage", "share_cards", "ojo_temp_media")
+    private const val SHARE_CACHE_DIR = "share"
+    private const val LONG_SHARE_TMP_DIR = "long_share_tmp"
+    private const val UPDATES_CACHE_DIR = "updates"
+    private const val STALE_APK_TTL_MILLIS = 24L * 60L * 60L * 1000L
+    private const val SHARE_GRACE_PERIOD_MILLIS = 60L * 1000L
+    private val TEMP_SUBDIRS = listOf(
+        SHARE_CACHE_DIR,
+        LONG_SHARE_TMP_DIR,
+        UPDATES_CACHE_DIR,
+        "temp_share",
+        "ai_collage",
+        "share_cards",
+        "ojo_temp_media",
+    )
 
     fun videoCacheDir(context: Context): File =
         File(context.applicationContext.cacheDir, VIDEO_CACHE_DIR).apply {
@@ -149,6 +173,55 @@ object OjoCacheManager {
         OjoPlayerPool.applyDiskCacheLimit(context, diskLimit)
     }
 
+    suspend fun applyDiskCacheLimitSuspend(context: Context, diskLimit: MediaDiskCacheLimit) {
+        SingletonImageLoader.setUnsafe(buildImageLoader(context, diskLimit))
+        OjoPlayerPool.applyDiskCacheLimitSuspend(context, diskLimit)
+    }
+
+    /**
+     * Silent startup sweep for temporary artifacts:
+     * - Recursively deletes stale files inside `cacheDir/share/` & `cacheDir/long_share_tmp/`
+     * - Recursively deletes downloaded APK installers inside `cacheDir/updates/` older than 24 hours
+     * - Cleans other temporary subdirectories older than 24 hours
+     */
+    suspend fun cleanAutoTempFiles(context: Context): Int = withContext(Dispatchers.IO) {
+        val cacheDir = context.applicationContext.cacheDir
+        val now = System.currentTimeMillis()
+        var deletedCount = 0
+
+        deletedCount += deleteFilesRecursively(
+            dir = File(cacheDir, SHARE_CACHE_DIR),
+            minAgeMillis = SHARE_GRACE_PERIOD_MILLIS,
+            nowMillis = now,
+        )
+        deletedCount += deleteFilesRecursively(
+            dir = File(cacheDir, LONG_SHARE_TMP_DIR),
+            minAgeMillis = SHARE_GRACE_PERIOD_MILLIS,
+            nowMillis = now,
+        )
+        deletedCount += deleteFilesRecursively(
+            dir = File(cacheDir, UPDATES_CACHE_DIR),
+            minAgeMillis = STALE_APK_TTL_MILLIS,
+            nowMillis = now,
+        )
+        listOf("temp_share", "ai_collage", "share_cards", "ojo_temp_media").forEach { dirName ->
+            deletedCount += deleteFilesRecursively(
+                dir = File(cacheDir, dirName),
+                minAgeMillis = STALE_APK_TTL_MILLIS,
+                nowMillis = now,
+            )
+        }
+        cacheDir.listFiles()?.forEach { file ->
+            if (file.isFile &&
+                (file.name.endsWith(".tmp") || file.name.startsWith("ojo_temp_")) &&
+                now - file.lastModified() >= STALE_APK_TTL_MILLIS
+            ) {
+                if (file.delete()) deletedCount++
+            }
+        }
+        deletedCount
+    }
+
     suspend fun scanStats(
         context: Context,
         config: CacheConfig,
@@ -181,6 +254,9 @@ object OjoCacheManager {
         val memUsedBytes = runCatching {
             SingletonImageLoader.get(appContext).memoryCache?.size ?: 0L
         }.getOrDefault(0L)
+        val autoCleanStatus = runCatching {
+            CachePreferencesRepository(appContext).getAutoCleanStatus()
+        }.getOrDefault(AutoCleanStatus())
 
         val totalUsed = dbBytes + imageBytes + videoBytes + tempBytes
         CacheStatsSnapshot(
@@ -202,6 +278,9 @@ object OjoCacheManager {
             diskHits = diskHitCount.get(),
             networkSuccess = networkSuccessCount.get(),
             networkFailure = networkFailureCount.get(),
+            lastAutoCleanAtMillis = autoCleanStatus.lastRunAtMillis,
+            lastAutoCleanRemovedPosts = autoCleanStatus.removedPostsCount,
+            lastAutoCleanRemovedTempFiles = autoCleanStatus.removedTempFilesCount,
         )
     }
 
@@ -304,5 +383,27 @@ object OjoCacheManager {
         dir.listFiles()?.forEach { child ->
             child.deleteRecursively()
         }
+    }
+
+    private fun deleteFilesRecursively(
+        dir: File,
+        minAgeMillis: Long,
+        nowMillis: Long,
+    ): Int {
+        if (!dir.exists() || !dir.isDirectory) return 0
+        var removed = 0
+        dir.walkBottomUp().forEach { entry ->
+            if (entry == dir) return@forEach
+            if (entry.isFile) {
+                if (nowMillis - entry.lastModified() >= minAgeMillis) {
+                    if (runCatching { entry.delete() }.getOrDefault(false)) {
+                        removed++
+                    }
+                }
+            } else if (entry.isDirectory && entry.listFiles().isNullOrEmpty()) {
+                runCatching { entry.delete() }
+            }
+        }
+        return removed
     }
 }

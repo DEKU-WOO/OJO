@@ -42,7 +42,11 @@ data class DatabasePruneStats(
     val expiredDeleted: Int,
     val overflowDeleted: Int,
     val remainingPosts: Int,
-)
+    val protectedCount: Int = 0,
+) {
+    val totalDeleted: Int
+        get() = expiredDeleted + overflowDeleted
+}
 
 /**
  * Single source of truth for Weibo following timelines, custom feed groups,
@@ -842,41 +846,67 @@ class FeedRepository(
 
     /**
      * Enforces configured retention days & max item cap while strictly protecting:
-     * - Current reading anchors across all groups + +/- 20 surrounding buffer posts
-     * - Liked or favorited posts
+     * - Current reading anchors across all groups + +/- 30 surrounding buffer posts
+     * - Liked or favorited posts (`liked = 1` / `favorited = 1`)
      */
     suspend fun pruneDatabase(config: CacheConfig): DatabasePruneStats = withContext(Dispatchers.IO) {
         val protectedIds = collectProtectedPostIds()
-        val safeProtected = if (protectedIds.isEmpty()) listOf("__ojo_none__") else protectedIds.toList()
-
         val cutoffMillis = System.currentTimeMillis() - TimeUnit.DAYS.toMillis(config.autoCleanDays.days.toLong())
-        val expiredDeleted = postDao.deleteExpiredUnprotected(
-            cutoffMillis = cutoffMillis,
-            protectedIds = safeProtected,
-        )
 
-        val overflowIds = postDao.findOverflowPostIds(
-            keepCount = config.timelineMaxCount.count,
-            protectedIds = safeProtected,
-        )
+        var expiredDeleted = 0
         var overflowDeleted = 0
-        if (overflowIds.isNotEmpty()) {
-            overflowIds.chunked(400).forEach { batch ->
-                overflowDeleted += postDao.deleteByPostIds(batch)
+
+        if (protectedIds.size <= SQLITE_SAFE_BIND_LIMIT) {
+            val safeProtected = if (protectedIds.isEmpty()) listOf("__ojo_none__") else protectedIds.toList()
+            expiredDeleted = postDao.deleteExpiredUnprotected(
+                cutoffMillis = cutoffMillis,
+                protectedIds = safeProtected,
+            )
+            val overflowIds = postDao.findOverflowPostIds(
+                keepCount = config.timelineMaxCount.count,
+                protectedIds = safeProtected,
+            )
+            if (overflowIds.isNotEmpty()) {
+                overflowIds.chunked(400).forEach { batch ->
+                    overflowDeleted += postDao.deleteByPostIds(batch)
+                }
+            }
+        } else {
+            // Safe fallback when user has many feed groups and >900 protected post IDs
+            val candidates = postDao.getUnprotectedRealPostsMeta()
+                .filter { it.id !in protectedIds }
+            val expiredIds = candidates
+                .filter { it.insertedAtMillis < cutoffMillis }
+                .map { it.id }
+                .distinct()
+            expiredIds.chunked(400).forEach { batch ->
+                expiredDeleted += postDao.deleteByPostIds(batch)
+            }
+            val expiredSet = expiredIds.toHashSet()
+            val remainingCandidates = candidates.filter { it.id !in expiredSet }
+            if (remainingCandidates.size > config.timelineMaxCount.count) {
+                val overflowIds = remainingCandidates
+                    .drop(config.timelineMaxCount.count)
+                    .map { it.id }
+                    .distinct()
+                overflowIds.chunked(400).forEach { batch ->
+                    overflowDeleted += postDao.deleteByPostIds(batch)
+                }
             }
         }
 
         val remaining = postDao.countAllRealPosts()
         if (expiredDeleted > 0 || overflowDeleted > 0) {
             OjoAppLogger.i(
-                "DBPrune",
-                "Room 自动淘汰完成: 过期清理=$expiredDeleted, 超额清理=$overflowDeleted, 保护锚点=${protectedIds.size}, 剩余=$remaining",
+                "Cache",
+                "Room 自动淘汰完成: 过期清理=$expiredDeleted, 超额清理=$overflowDeleted, 保护锚点白名单=${protectedIds.size}, 剩余=$remaining",
             )
         }
         DatabasePruneStats(
             expiredDeleted = expiredDeleted,
             overflowDeleted = overflowDeleted,
             remainingPosts = remaining,
+            protectedCount = protectedIds.size,
         )
     }
 
@@ -1267,7 +1297,8 @@ class FeedRepository(
     }
 
     companion object {
-        private const val ANCHOR_PROTECT_BUFFER = 20
+        private const val ANCHOR_PROTECT_BUFFER = 30
+        private const val SQLITE_SAFE_BIND_LIMIT = 900
         private const val MAX_MEMBER_SYNC_PAGES = 10
         private const val MEMBER_SYNC_COOLDOWN_MS = 5 * 60 * 1_000L
     }
