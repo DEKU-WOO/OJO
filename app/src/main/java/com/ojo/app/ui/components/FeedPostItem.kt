@@ -1418,7 +1418,7 @@ private fun WeiboBodyText(
                 detectTapGestures { tapOffset ->
                     val layout = layoutResult
                     val topicHit = if (layout != null && onTopicClick != null && topicSpans.isNotEmpty()) {
-                        val line = layout.getLineForVertical(tapOffset.y)
+                        val line = layout.getLineForVerticalPosition(tapOffset.y)
                         val withinLineBounds = tapOffset.x >= layout.getLineLeft(line) &&
                             tapOffset.x <= layout.getLineRight(line)
                         if (withinLineBounds) {
