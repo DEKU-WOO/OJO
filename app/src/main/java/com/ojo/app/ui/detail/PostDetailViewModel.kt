@@ -617,6 +617,29 @@ class PostDetailViewModel(
         openComposerWithDraft(target = InlineComposerTarget.PostComment, defaultText = "")
     }
 
+    /**
+     * Opens the post-level inline comment composer directly prefilled with an AI-generated reply,
+     * placing the cursor at the end for instant editing or sending.
+     */
+    fun openPostCommentComposerWithText(prefillText: String) {
+        val clean = prefillText.trim()
+        _uiState.update { state ->
+            state.copy(
+                activeTab = DetailTab.COMMENTS,
+                inlineComposer = InlineComposerState(
+                    target = InlineComposerTarget.PostComment,
+                    textFieldValue = TextFieldValue(
+                        text = clean,
+                        selection = TextRange(clean.length),
+                    ),
+                    dualComment = false,
+                    hasUserEdited = clean.isNotEmpty(),
+                    restorableDraft = null,
+                ),
+            )
+        }
+    }
+
     fun openPostRepostComposer() {
         openComposerWithDraft(target = InlineComposerTarget.PostRepost, defaultText = "")
     }

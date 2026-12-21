@@ -161,9 +161,20 @@ fun OjoSettingsScreen(
     onSetAiEnabled: (Boolean) -> Unit,
     onSetAiEngineMode: (AiEngineMode) -> Unit,
     onSetAiIncludeTopComments: (Boolean) -> Unit,
+    initialPageRoute: String? = null,
     onBack: () -> Unit,
 ) {
-    var currentPage by rememberSaveable { mutableStateOf(SettingsPage.MAIN) }
+    val initialPage = remember(initialPageRoute) {
+        SettingsPage.entries.firstOrNull { it.routeName == initialPageRoute } ?: SettingsPage.MAIN
+    }
+    var currentPage by rememberSaveable { mutableStateOf(initialPage) }
+    LaunchedEffect(initialPageRoute) {
+        if (!initialPageRoute.isNullOrBlank()) {
+            SettingsPage.entries.firstOrNull { it.routeName == initialPageRoute }?.let { target ->
+                currentPage = target
+            }
+        }
+    }
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
 

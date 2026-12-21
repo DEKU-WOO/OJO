@@ -359,6 +359,9 @@ class BackupRepository(
             groupPreferences = groupPrefs,
             appPreferences = appPrefs,
             aiNodes = aiPrefs.customApiNodes.map { it.toBackupItem() },
+            aiQuickPrompts = aiPrefs.quickPrompts.map {
+                AiQuickPromptBackupItem(id = it.id, label = it.label, prompt = it.prompt)
+            },
         )
     }
 
@@ -462,6 +465,7 @@ class BackupRepository(
             routingModeStorage = appPrefs.aiRoutingMode,
             lockedNodeId = appPrefs.aiLockedNodeId,
             aiNodes = payload.aiNodes,
+            quickPromptsBackup = payload.aiQuickPrompts,
         )
 
         return BackupRestoreSummary(

@@ -150,6 +150,22 @@ object AiPostContextBuilder {
         }
     }.trim()
 
+    fun buildSelectionPrompt(
+        selectedText: String,
+        sourcePost: PostEntity?,
+    ): String = buildString {
+        appendLine("请解释以下选中的文字（含语义、背景语境、出处或网络梗）：")
+        appendLine("「${selectedText.trim()}」")
+        if (sourcePost != null) {
+            val author = sourcePost.authorName.ifBlank { "微博用户" }
+            val briefBody = truncateWithNotice(resolvePostBody(sourcePost), 420)
+            if (briefBody.isNotBlank()) {
+                appendLine()
+                appendLine("【所在微博背景】@$author：$briefBody")
+            }
+        }
+    }.trim()
+
     private fun resolvePostBody(post: PostEntity): String {
         val raw = if (!post.longText.isNullOrBlank()) {
             post.longText

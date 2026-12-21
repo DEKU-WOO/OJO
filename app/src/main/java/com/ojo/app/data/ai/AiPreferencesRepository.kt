@@ -6,6 +6,7 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import com.ojo.app.data.backup.AiNodeBackupItem
+import com.ojo.app.data.backup.AiQuickPromptBackupItem
 import com.ojo.app.data.backup.RestoreMode
 import com.ojo.app.data.preferences.ojoDataStore
 import com.ojo.app.data.session.KeystoreCrypto
@@ -46,6 +47,7 @@ data class AiPreferencesState(
     val lockedNodeId: String? = null,
     val lastHealthCheckDate: String = "",
     val hasSeenCustomApiGuide: Boolean = false,
+    val quickPrompts: List<AiQuickPrompt> = AiQuickPrompt.defaults,
     val isHydrated: Boolean = false,
 )
 
@@ -96,6 +98,7 @@ class AiPreferencesRepository(private val context: Context) {
         val LOCKED_NODE_ID = stringPreferencesKey("ai_locked_node_id")
         val LAST_HEALTH_CHECK_DATE = stringPreferencesKey("ai_last_health_check_date")
         val HAS_SEEN_CUSTOM_API_GUIDE = booleanPreferencesKey("ai_has_seen_custom_api_guide")
+        val QUICK_PROMPTS_JSON = stringPreferencesKey("ai_quick_prompts_json")
     }
 
     val state: Flow<AiPreferencesState> = appContext.ojoDataStore.data.map { prefs ->
@@ -107,6 +110,7 @@ class AiPreferencesRepository(private val context: Context) {
             fallback = AiRoutingMode.AUTO_FAILOVER,
         )
         val lockedId = prefs[Keys.LOCKED_NODE_ID]?.takeIf { it.isNotBlank() }
+        val parsedPrompts = decodeQuickPrompts(prefs[Keys.QUICK_PROMPTS_JSON].orEmpty())
 
         AiPreferencesState(
             aiEnabled = prefs[Keys.AI_ENABLED] ?: true,
@@ -118,6 +122,7 @@ class AiPreferencesRepository(private val context: Context) {
             lockedNodeId = lockedId,
             lastHealthCheckDate = prefs[Keys.LAST_HEALTH_CHECK_DATE].orEmpty(),
             hasSeenCustomApiGuide = prefs[Keys.HAS_SEEN_CUSTOM_API_GUIDE] ?: false,
+            quickPrompts = parsedPrompts,
             isHydrated = true,
         )
     }.flowOn(Dispatchers.IO)
@@ -208,6 +213,41 @@ class AiPreferencesRepository(private val context: Context) {
         appContext.ojoDataStore.edit { prefs ->
             prefs[Keys.HAS_SEEN_CUSTOM_API_GUIDE] = seen
         }
+    }
+
+    suspend fun upsertQuickPrompt(prompt: AiQuickPrompt) = withContext(Dispatchers.IO) {
+        val clean = prompt.copy(
+            id = prompt.id.ifBlank { AiProviderConfig.newId() },
+            label = prompt.label.trim().ifBlank { "自定义指令" },
+            prompt = prompt.prompt.trim(),
+        )
+        if (clean.prompt.isBlank()) return@withContext
+        appContext.ojoDataStore.edit { prefs ->
+            val current = decodeQuickPrompts(prefs[Keys.QUICK_PROMPTS_JSON].orEmpty()).toMutableList()
+            val idx = current.indexOfFirst { it.id == clean.id }
+            if (idx >= 0) {
+                current[idx] = clean
+            } else {
+                current.add(clean)
+            }
+            prefs[Keys.QUICK_PROMPTS_JSON] = json.encodeToString(current)
+        }
+        OjoAppLogger.i(TAG, "已保存快捷指令: ${clean.label}")
+    }
+
+    suspend fun deleteQuickPrompt(promptId: String) = withContext(Dispatchers.IO) {
+        appContext.ojoDataStore.edit { prefs ->
+            val current = decodeQuickPrompts(prefs[Keys.QUICK_PROMPTS_JSON].orEmpty())
+            val remaining = current.filterNot { it.id == promptId }
+            prefs[Keys.QUICK_PROMPTS_JSON] = json.encodeToString(remaining)
+        }
+    }
+
+    suspend fun resetQuickPromptsToDefault() = withContext(Dispatchers.IO) {
+        appContext.ojoDataStore.edit { prefs ->
+            prefs[Keys.QUICK_PROMPTS_JSON] = json.encodeToString(AiQuickPrompt.defaults)
+        }
+        OjoAppLogger.i(TAG, "已恢复默认 4 条 AI 快捷指令")
     }
 
     suspend fun upsertNode(node: AiProviderConfig) = withContext(Dispatchers.IO) {
@@ -350,6 +390,7 @@ class AiPreferencesRepository(private val context: Context) {
         routingModeStorage: String,
         lockedNodeId: String,
         aiNodes: List<AiNodeBackupItem>,
+        quickPromptsBackup: List<AiQuickPromptBackupItem> = emptyList(),
     ) = withContext(Dispatchers.IO) {
         val incomingNodes = aiNodes
             .filter { it.baseUrl.isNotBlank() || it.model.isNotBlank() || it.name.isNotBlank() }
@@ -433,6 +474,42 @@ class AiPreferencesRepository(private val context: Context) {
                 prefs[Keys.LOCKED_NODE_ID] = candidateLocked
             } else {
                 prefs.remove(Keys.LOCKED_NODE_ID)
+            }
+
+            // Restore quick prompt templates
+            val incomingPrompts = quickPromptsBackup
+                .filter { it.label.isNotBlank() && it.prompt.isNotBlank() }
+                .map {
+                    AiQuickPrompt(
+                        id = it.id.trim().ifBlank { AiProviderConfig.newId() },
+                        label = it.label.trim(),
+                        prompt = it.prompt.trim(),
+                    )
+                }
+            when (mode) {
+                RestoreMode.OVERWRITE -> {
+                    prefs[Keys.QUICK_PROMPTS_JSON] = json.encodeToString(
+                        incomingPrompts.ifEmpty { AiQuickPrompt.defaults },
+                    )
+                }
+                RestoreMode.MERGE -> {
+                    if (incomingPrompts.isNotEmpty()) {
+                        val existingPrompts = decodeQuickPrompts(
+                            prefs[Keys.QUICK_PROMPTS_JSON].orEmpty(),
+                        ).toMutableList()
+                        for (incoming in incomingPrompts) {
+                            val matchIdx = existingPrompts.indexOfFirst { curr ->
+                                curr.id == incoming.id || curr.label == incoming.label
+                            }
+                            if (matchIdx >= 0) {
+                                existingPrompts[matchIdx] = incoming
+                            } else {
+                                existingPrompts.add(incoming)
+                            }
+                        }
+                        prefs[Keys.QUICK_PROMPTS_JSON] = json.encodeToString(existingPrompts)
+                    }
+                }
             }
         }
         OjoAppLogger.i(
@@ -518,6 +595,14 @@ class AiPreferencesRepository(private val context: Context) {
 
     private fun normalizePriorities(nodes: List<AiProviderConfig>): List<AiProviderConfig> =
         nodes.mapIndexed { index, node -> node.copy(priority = index) }
+
+    private fun decodeQuickPrompts(raw: String): List<AiQuickPrompt> {
+        if (raw.isBlank()) return AiQuickPrompt.defaults
+        val parsed = runCatching {
+            json.decodeFromString<List<AiQuickPrompt>>(raw)
+        }.getOrNull() ?: return AiQuickPrompt.defaults
+        return parsed.filter { it.label.isNotBlank() && it.prompt.isNotBlank() }
+    }
 
     companion object {
         private const val TAG = "AI"

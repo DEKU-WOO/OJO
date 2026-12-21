@@ -137,10 +137,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import coil3.request.allowRgb565
+import com.ojo.app.data.ai.AiEngineMode
 import com.ojo.app.data.db.entity.PostEntity
 import com.ojo.app.data.db.model.MediaType
 import com.ojo.app.data.db.model.PostMediaItem
@@ -153,10 +155,14 @@ import com.ojo.app.data.feed.WeiboFeedParser
 import com.ojo.app.data.feed.WeiboWebLinkHelper
 import com.ojo.app.ui.components.FallbackMediaAsyncImage
 import com.ojo.app.ui.components.InlineVideoCard
+import com.ojo.app.ui.ai.DetailCommentPrefillRequest
 import com.ojo.app.ui.ai.LocalAiEnabled
 import com.ojo.app.ui.ai.LocalAiPostTrigger
+import com.ojo.app.ui.ai.LocalAiSelectionAskTrigger
 import com.ojo.app.ui.components.OjoDangoAiIcon
 import com.ojo.app.ui.components.OjoDangoWaveLoadingIndicator
+import com.ojo.app.ui.components.OjoSelectionToolbarHost
+import com.ojo.app.ui.components.rememberOjoSelectionController
 import com.ojo.app.ui.components.OjoStatusBarScrim
 import com.ojo.app.ui.components.OjoThumbUpIcon
 import com.ojo.app.ui.components.OjoVerifiedBadge
@@ -192,6 +198,9 @@ fun PostDetailScreen(
     onGenerateLongImage: ((PostEntity) -> Unit)? = null,
     onOpenImageViewer: (images: List<PostMediaItem>, initialIndex: Int) -> Unit = { _, _ -> },
     onDownloadImage: (media: PostMediaItem) -> Unit = {},
+    aiEngineMode: AiEngineMode = AiEngineMode.SYSTEM_AI,
+    pendingCommentPrefill: DetailCommentPrefillRequest? = null,
+    onConsumeCommentPrefill: (() -> Unit)? = null,
     sharedTransitionScope: SharedTransitionScope? = null,
     animatedVisibilityScope: AnimatedVisibilityScope? = null,
     sharedBoundsKey: String? = null,
@@ -206,6 +215,26 @@ fun PostDetailScreen(
     val keyboardController = LocalSoftwareKeyboardController.current
     val listState = rememberLazyListState()
     val displayCornerRadius = rememberDisplayCornerRadius()
+    val selectionController = rememberOjoSelectionController()
+    val aiEnabled = LocalAiEnabled.current
+    val aiSelectionAskTrigger = LocalAiSelectionAskTrigger.current
+
+    // Dismiss selection toolbar & clear selection immediately on scroll to prevent recycled-item crashes
+    LaunchedEffect(listState.isScrollInProgress) {
+        if (listState.isScrollInProgress) {
+            selectionController.dismissAndClearSelection()
+        }
+    }
+
+    // Consume AI-generated comment prefill request when this detail screen matches the target post
+    LaunchedEffect(pendingCommentPrefill?.nonce, postId) {
+        val req = pendingCommentPrefill ?: return@LaunchedEffect
+        if (req.postId == postId) {
+            viewModel.openPostCommentComposerWithText(req.text)
+            onConsumeCommentPrefill?.invoke()
+            runCatching { listState.animateScrollToItem(1) }
+        }
+    }
 
     // Unified collapsible top header state (matches OjoHomeScreen rigid push & status bar scrim)
     var headerHeightPx by remember { mutableFloatStateOf(0f) }
@@ -232,9 +261,10 @@ fun PostDetailScreen(
         }
     }
 
-    // Ensure leaving detail screen clears active inline composer (saving edited draft in memory only)
+    // Ensure leaving detail screen clears active selection & inline composer (saving edited draft in memory only)
     DisposableEffect(postId) {
         onDispose {
+            selectionController.dismissAndClearSelection()
             keyboardController?.hide()
             viewModel.dismissInlineComposer(saveDraft = true)
         }
@@ -460,6 +490,16 @@ fun PostDetailScreen(
         },
     ) { innerPadding ->
         val post = uiState.post
+        OjoSelectionToolbarHost(
+            controller = selectionController,
+            pageScope = scope,
+            aiEnabled = aiEnabled,
+            aiEngineMode = aiEngineMode,
+            onAskAi = { selectedText ->
+                aiSelectionAskTrigger?.invoke(selectedText, uiState.post)
+            },
+            onCopiedHint = { showMessage("已复制选中文字") },
+        ) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -853,6 +893,7 @@ fun PostDetailScreen(
                 modifier = Modifier.align(Alignment.TopCenter),
             )
         }
+        }
     }
 
     // Floor Thread (楼中楼) ModalBottomSheet with skipPartiallyExpanded = true and dynamic physical display corner radius
@@ -873,6 +914,8 @@ fun PostDetailScreen(
             FloorThreadSheetContent(
                 state = floorSheet,
                 currentUid = uiState.currentUid,
+                sourcePost = uiState.post,
+                aiEngineMode = aiEngineMode,
                 inlineComposer = floorInlineComposer,
                 onDeleteClick = viewModel::requestDeleteComment,
                 onOpenUserProfile = { targetUid ->
@@ -1124,16 +1167,18 @@ private fun DetailPostHeaderBody(
 
         if (displayBody.isNotBlank()) {
             Spacer(modifier = Modifier.height(14.dp))
-            Text(
-                text = annotatedBody,
-                inlineContent = if (webLinks.isNotEmpty()) weiboLinkInlineContent(accentColor) else emptyMap(),
-                style = MaterialTheme.typography.bodyLarge.copy(
-                    fontSize = 15.5.sp,
-                    lineHeight = 24.sp,
-                ),
-                color = MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.padding(horizontal = 20.dp),
-            )
+            SelectionContainer {
+                Text(
+                    text = annotatedBody,
+                    inlineContent = if (webLinks.isNotEmpty()) weiboLinkInlineContent(accentColor) else emptyMap(),
+                    style = MaterialTheme.typography.bodyLarge.copy(
+                        fontSize = 15.5.sp,
+                        lineHeight = 24.sp,
+                    ),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.padding(horizontal = 20.dp),
+                )
+            }
         }
 
         if (retweeted != null) {
@@ -1153,6 +1198,7 @@ private fun DetailPostHeaderBody(
                     },
                     onImageClick = onOpenImageViewer,
                     onDownloadImageClick = onDownloadImage,
+                    isTextSelectable = true,
                 )
             }
         }
@@ -1581,14 +1627,16 @@ private fun DetailCommentRow(
         Column(modifier = Modifier.padding(start = 44.dp)) {
             if (comment.textPlain.isNotBlank()) {
                 Spacer(modifier = Modifier.height(6.dp))
-                Text(
-                    text = annotatedBody,
-                    style = MaterialTheme.typography.bodyMedium.copy(
-                        fontSize = 14.sp,
-                        lineHeight = 21.sp,
-                    ),
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
+                SelectionContainer {
+                    Text(
+                        text = annotatedBody,
+                        style = MaterialTheme.typography.bodyMedium.copy(
+                            fontSize = 14.sp,
+                            lineHeight = 21.sp,
+                        ),
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                }
             }
 
             val imageCandidates = remember(comment) { comment.commentImageCandidates() }
@@ -2220,6 +2268,8 @@ private fun DetailRepostRow(repost: WeiboRepostItem) {
 private fun FloorThreadSheetContent(
     state: FloorThreadState,
     currentUid: String,
+    sourcePost: PostEntity?,
+    aiEngineMode: AiEngineMode,
     inlineComposer: InlineComposerState?,
     onDeleteClick: (WeiboCommentItem) -> Unit,
     onOpenUserProfile: (String) -> Unit,
@@ -2240,6 +2290,17 @@ private fun FloorThreadSheetContent(
     onLoadMore: () -> Unit,
 ) {
     val listState = rememberLazyListState()
+    val floorScope = rememberCoroutineScope()
+    val floorSelectionController = rememberOjoSelectionController()
+    val aiEnabled = LocalAiEnabled.current
+    val aiSelectionAskTrigger = LocalAiSelectionAskTrigger.current
+
+    LaunchedEffect(listState.isScrollInProgress) {
+        if (listState.isScrollInProgress) {
+            floorSelectionController.dismissAndClearSelection()
+        }
+    }
+
     val shouldLoadMore by remember(state.replies, state.hasMore) {
         derivedStateOf {
             val info = listState.layoutInfo
@@ -2252,6 +2313,15 @@ private fun FloorThreadSheetContent(
         if (shouldLoadMore) onLoadMore()
     }
 
+    OjoSelectionToolbarHost(
+        controller = floorSelectionController,
+        pageScope = floorScope,
+        aiEnabled = aiEnabled,
+        aiEngineMode = aiEngineMode,
+        onAskAi = { selectedText ->
+            aiSelectionAskTrigger?.invoke(selectedText, sourcePost)
+        },
+    ) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -2379,6 +2449,7 @@ private fun FloorThreadSheetContent(
                 }
             }
         }
+    }
     }
 }
 

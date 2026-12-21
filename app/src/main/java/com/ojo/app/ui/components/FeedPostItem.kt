@@ -29,6 +29,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.InlineTextContent
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.text.appendInlineContent
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.BookmarkBorder
@@ -163,6 +164,7 @@ fun FeedPostItem(
     onRetweetAuthorClick: ((String) -> Unit)? = null,
     onImageClick: ((images: List<PostMediaItem>, initialIndex: Int) -> Unit)? = null,
     onDownloadImageClick: ((media: PostMediaItem) -> Unit)? = null,
+    isTextSelectable: Boolean = false,
 ) {
     val accentColor = MaterialTheme.colorScheme.primary
     val onTopicClick = LocalOnTopicClick.current
@@ -603,6 +605,7 @@ internal fun RepostBlock(
     onAuthorClick: ((String) -> Unit)? = null,
     onImageClick: ((images: List<PostMediaItem>, initialIndex: Int) -> Unit)? = null,
     onDownloadImageClick: ((media: PostMediaItem) -> Unit)? = null,
+    isTextSelectable: Boolean = false,
 ) {
     val accentColor = MaterialTheme.colorScheme.primary
     val scope = rememberCoroutineScope()
@@ -682,15 +685,29 @@ internal fun RepostBlock(
 
             Spacer(modifier = Modifier.height(4.dp))
 
-            WeiboBodyText(
-                text = effectiveBody,
-                accentColor = accentColor,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurface,
-                webLinks = repostWebLinks,
-                onTopicClick = onTopicClick,
-                onBodyClick = onClick,
-            )
+            if (isTextSelectable) {
+                SelectionContainer {
+                    WeiboBodyText(
+                        text = effectiveBody,
+                        accentColor = accentColor,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        webLinks = repostWebLinks,
+                        onTopicClick = onTopicClick,
+                        onBodyClick = onClick,
+                    )
+                }
+            } else {
+                WeiboBodyText(
+                    text = effectiveBody,
+                    accentColor = accentColor,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    webLinks = repostWebLinks,
+                    onTopicClick = onTopicClick,
+                    onBodyClick = onClick,
+                )
+            }
 
             if (repost.isLongText) {
                 Spacer(modifier = Modifier.height(6.dp))

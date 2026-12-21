@@ -15,3 +15,19 @@ val LocalAiEnabled = staticCompositionLocalOf { true }
  * screen-level CoroutineScope so item recycling or recomposition never cancels work).
  */
 val LocalAiPostTrigger = staticCompositionLocalOf<((post: PostEntity, preloadedComments: List<WeiboCommentItem>?) -> Unit)?> { null }
+
+/**
+ * Trigger invoked when the user taps「问 AI」/「问小爱」inside PostDetailScreen's
+ * custom text selection popup.
+ */
+val LocalAiSelectionAskTrigger = staticCompositionLocalOf<((selectedText: String, sourcePost: PostEntity?) -> Unit)?> { null }
+
+/**
+ * Cross-screen event delivered from AI BottomSheet to the active PostDetailScreen
+ * so clicking「填入评论」expands the inline comment composer prefilled with the selected reply.
+ */
+data class DetailCommentPrefillRequest(
+    val postId: String,
+    val text: String,
+    val nonce: Long = System.nanoTime(),
+)

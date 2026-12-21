@@ -33,6 +33,14 @@ data class OjoBackupPayload(
     val groupPreferences: List<GroupPreferenceBackupItem> = emptyList(),
     val appPreferences: AppPreferencesBackup = AppPreferencesBackup(),
     val aiNodes: List<AiNodeBackupItem> = emptyList(),
+    val aiQuickPrompts: List<AiQuickPromptBackupItem> = emptyList(),
+)
+
+@Serializable
+data class AiQuickPromptBackupItem(
+    val id: String = "",
+    val label: String = "",
+    val prompt: String = "",
 )
 
 @Serializable

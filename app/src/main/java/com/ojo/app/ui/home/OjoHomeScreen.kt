@@ -124,6 +124,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil3.compose.AsyncImage
+import com.ojo.app.data.ai.AiChatEngine
 import com.ojo.app.data.ai.AiEngineMode
 import com.ojo.app.data.ai.AiHealthChecker
 import com.ojo.app.data.ai.AiMediaPreprocessor
@@ -177,8 +178,13 @@ import com.ojo.app.data.update.UpdateMirrorOption
 import com.ojo.app.diagnostics.OjoAppLogger
 import com.ojo.app.ui.components.AppUpdateDialog
 import com.ojo.app.ui.components.FeedGapItem
+import com.ojo.app.ui.ai.AiAssistantBottomSheet
+import com.ojo.app.ui.ai.AiQuickCommentSheet
+import com.ojo.app.ui.ai.AiSheetSession
+import com.ojo.app.ui.ai.DetailCommentPrefillRequest
 import com.ojo.app.ui.ai.LocalAiEnabled
 import com.ojo.app.ui.ai.LocalAiPostTrigger
+import com.ojo.app.ui.ai.LocalAiSelectionAskTrigger
 import com.ojo.app.ui.components.FeedPostItem
 import com.ojo.app.ui.components.LocalOnOpenWebUrl
 import com.ojo.app.ui.components.LocalOnTopicClick
@@ -323,6 +329,7 @@ fun OjoHomeScreen(
     aiPreferencesState: AiPreferencesState,
     aiPreferences: AiPreferencesRepository,
     aiHealthChecker: AiHealthChecker,
+    aiChatEngine: AiChatEngine,
     updateManager: AppUpdateManager,
     onSelectThemeMode: (ThemeMode) -> Unit,
     onSelectFeedImageQuality: (FeedImageQualityPolicy) -> Unit,
@@ -392,6 +399,12 @@ fun OjoHomeScreen(
     }
 
     var showSettings by rememberSaveable { mutableStateOf(false) }
+    var requestedSettingsRoute by remember { mutableStateOf<String?>(null) }
+    var activeAiSession by remember { mutableStateOf<AiSheetSession?>(null) }
+    var nextAiSessionId by remember { mutableLongStateOf(1L) }
+    var pendingDetailCommentPrefill by remember { mutableStateOf<DetailCommentPrefillRequest?>(null) }
+    var quickCommentRequest by remember { mutableStateOf<Pair<PostEntity, String>?>(null) }
+    var isSubmittingQuickComment by remember { mutableStateOf(false) }
     var activeInteractionsTab by rememberSaveable { mutableStateOf<Int?>(null) }
     var navStack by remember { mutableStateOf<List<NavStackEntry>>(emptyList()) }
     val latestNavStack by rememberUpdatedState(navStack)
@@ -864,14 +877,96 @@ fun OjoHomeScreen(
             }
         }
     }
+    val openAiSettingsDirect: () -> Unit = {
+        activeImageViewer = null
+        requestedSettingsRoute = "settings/ai_assistant"
+        showSettings = true
+    }
+
     val latestAiState by rememberUpdatedState(aiPreferencesState)
     val triggerAiForPost: (PostEntity, List<WeiboCommentItem>?) -> Unit = remember(scope, hostContext, postDetailRepository) {
         { post, preloadedComments ->
             scope.launch {
                 val aiState = latestAiState
                 if (!aiState.aiEnabled) return@launch
+
                 if (aiState.aiEngineMode == AiEngineMode.CUSTOM_API) {
-                    showHint("自定义 API 悬浮窗将在 Phase 4B/4C 接入，可前往设置切换系统 AI 体验")
+                    val enabledNodes = aiState.customApiNodes.filter { it.isEnabled }
+                    if (enabledNodes.isEmpty()) {
+                        showHint("请先添加并启用至少一个自定义 API 节点")
+                        openAiSettingsDirect()
+                        return@launch
+                    }
+                    val mediaItems = AiPostContextBuilder.decodePostMedia(post)
+                    val nonVideoCount = mediaItems.count { it.type != MediaType.VIDEO }
+                    val hasVideo = mediaItems.any { it.type == MediaType.VIDEO }
+                    if (nonVideoCount >= 2) {
+                        showHint("正在拼合 $nonVideoCount 张配图并启动 AI…")
+                    } else if (hasVideo || nonVideoCount == 1) {
+                        showHint("正在准备内容并启动 AI…")
+                    }
+
+                    val topComments = if (aiState.includeTopComments) {
+                        if (!preloadedComments.isNullOrEmpty()) {
+                            preloadedComments
+                        } else if (post.commentsCount > 0) {
+                            withTimeoutOrNull(2_000L) {
+                                postDetailRepository.fetchComments(
+                                    postId = post.id,
+                                    mid = post.mid,
+                                    sortMode = CommentSortMode.HOT,
+                                ).getOrNull()?.items.orEmpty()
+                            }.orEmpty()
+                        } else {
+                            emptyList()
+                        }
+                    } else {
+                        emptyList()
+                    }
+
+                    val hasVisionNode = enabledNodes.any { it.supportsVision }
+                    val preparedMedia = if (mediaItems.isNotEmpty() && hasVisionNode) {
+                        AiMediaPreprocessor.prepare(
+                            context = hostContext,
+                            mediaItems = mediaItems,
+                            forceSingleMedia = false,
+                        )
+                    } else {
+                        null
+                    }
+                    val promptText = AiPostContextBuilder.buildPostPrompt(
+                        post = post,
+                        preparedMedia = preparedMedia,
+                        includeTopComments = aiState.includeTopComments,
+                        topComments = topComments,
+                    )
+                    val commentCountUsed = topComments
+                        .filter { it.textPlain.isNotBlank() }
+                        .take(5)
+                        .size
+                    val summary = buildString {
+                        when {
+                            preparedMedia?.usedVideoCover == true -> append("已附带视频封面")
+                            preparedMedia?.isCollage == true -> append("已附带 ${preparedMedia.imageCount} 张拼图")
+                            preparedMedia != null -> append("已附带单图")
+                            mediaItems.isNotEmpty() && !hasVisionNode -> append("纯文字分析（无多模态节点）")
+                            else -> append("纯文字分析")
+                        }
+                        if (aiState.includeTopComments && commentCountUsed > 0) {
+                            append(" · 前 $commentCountUsed 条热评")
+                        }
+                    }
+                    val authorLabel = post.authorName.ifBlank { "微博用户" }
+                    activeAiSession = AiSheetSession(
+                        id = nextAiSessionId++,
+                        targetPost = post,
+                        contextSummary = summary,
+                        systemPrompt = AiChatEngine.DEFAULT_POST_SYSTEM_PROMPT,
+                        initialUserPrompt = promptText,
+                        initialDisplayLabel = "分析 @$authorLabel 的微博",
+                        imageFile = preparedMedia?.file,
+                        requiresVision = preparedMedia != null,
+                    )
                     return@launch
                 }
 
@@ -950,8 +1045,44 @@ fun OjoHomeScreen(
                 scope.launch {
                     val aiState = latestAiState
                     if (!aiState.aiEnabled) return@launch
+
                     if (aiState.aiEngineMode == AiEngineMode.CUSTOM_API) {
-                        viewerToast("自定义 API 悬浮窗将在 Phase 4B/4C 接入，可前往设置切换系统 AI 体验")
+                        val enabledNodes = aiState.customApiNodes.filter { it.isEnabled }
+                        if (enabledNodes.isEmpty()) {
+                            activeImageViewer = null
+                            showHint("请先添加并启用至少一个自定义 API 节点")
+                            openAiSettingsDirect()
+                            return@launch
+                        }
+                        if (enabledNodes.none { it.supportsVision }) {
+                            viewerToast("当前未启用支持识图的多模态节点，请前往 AI 设置配置")
+                            return@launch
+                        }
+                        viewerToast("正在准备当前图片…")
+                        val preparedMedia = AiMediaPreprocessor.prepare(
+                            context = hostContext,
+                            mediaItems = listOf(media),
+                            forceSingleMedia = true,
+                        )
+                        if (preparedMedia == null) {
+                            viewerToast("当前图片预处理失败，请稍后重试")
+                            return@launch
+                        }
+                        val promptText = AiPostContextBuilder.buildSingleImagePrompt(
+                            sourcePost = sourcePost,
+                            preparedMedia = preparedMedia,
+                        )
+                        activeImageViewer = null
+                        activeAiSession = AiSheetSession(
+                            id = nextAiSessionId++,
+                            targetPost = sourcePost,
+                            contextSummary = if (preparedMedia.usedGifFrame) "已附带 GIF 首帧" else "已附带单图",
+                            systemPrompt = AiChatEngine.DEFAULT_IMAGE_SYSTEM_PROMPT,
+                            initialUserPrompt = promptText,
+                            initialDisplayLabel = "解读当前图片",
+                            imageFile = preparedMedia.file,
+                            requiresVision = true,
+                        )
                         return@launch
                     }
 
@@ -985,6 +1116,51 @@ fun OjoHomeScreen(
                         viewerToast("已复制微博正文，可在小爱内直接粘贴追问")
                     } else {
                         viewerToast("拉起系统 AI 失败，请确认超级小爱已启用")
+                    }
+                }
+            }
+        }
+
+    val triggerAiForSelection: (String, PostEntity?) -> Unit =
+        remember(scope, hostContext) {
+            { selectedText, sourcePost ->
+                val clean = selectedText.trim()
+                if (clean.isEmpty()) return@remember
+                scope.launch {
+                    val aiState = latestAiState
+                    if (!aiState.aiEnabled) return@launch
+                    if (aiState.aiEngineMode == AiEngineMode.SYSTEM_AI) {
+                        val dispatcher = SystemAiDispatcherRegistry.resolve(hostContext)
+                        if (dispatcher == null) {
+                            showHint("未检测到超级小爱通道，可在设置切换「自定义 API」")
+                            return@launch
+                        }
+                        val launched = dispatcher.launchText(context = hostContext, text = clean)
+                        if (!launched) {
+                            showHint("拉起系统 AI 失败，请确认超级小爱已启用")
+                        }
+                    } else {
+                        val enabledNodes = aiState.customApiNodes.filter { it.isEnabled }
+                        if (enabledNodes.isEmpty()) {
+                            showHint("请先添加并启用至少一个自定义 API 节点")
+                            openAiSettingsDirect()
+                            return@launch
+                        }
+                        val promptText = AiPostContextBuilder.buildSelectionPrompt(
+                            selectedText = clean,
+                            sourcePost = sourcePost,
+                        )
+                        val briefQuote = if (clean.length > 36) clean.take(36) + "…" else clean
+                        activeAiSession = AiSheetSession(
+                            id = nextAiSessionId++,
+                            targetPost = sourcePost,
+                            contextSummary = "划词内容",
+                            systemPrompt = AiChatEngine.DEFAULT_SELECTION_SYSTEM_PROMPT,
+                            initialUserPrompt = promptText,
+                            initialDisplayLabel = "解释：「$briefQuote」",
+                            imageFile = null,
+                            requiresVision = false,
+                        )
                     }
                 }
             }
@@ -1355,6 +1531,7 @@ fun OjoHomeScreen(
     CompositionLocalProvider(
         LocalAiEnabled provides aiPreferencesState.aiEnabled,
         LocalAiPostTrigger provides triggerAiForPost,
+        LocalAiSelectionAskTrigger provides triggerAiForSelection,
         LocalPreferBmiddleFeedImages provides preferBmiddleFeedImages,
         LocalMediaQualityConfig provides mediaQualityConfig,
         LocalDefaultPlaybackSpeed provides mediaQualityConfig.defaultPlaybackSpeed,
@@ -1978,6 +2155,9 @@ fun OjoHomeScreen(
                                 },
                                 onOpenImageViewer = openImageViewer,
                                 onDownloadImage = saveSingleImage,
+                                aiEngineMode = aiPreferencesState.aiEngineMode,
+                                pendingCommentPrefill = pendingDetailCommentPrefill,
+                                onConsumeCommentPrefill = { pendingDetailCommentPrefill = null },
                                 sharedTransitionScope = this@SharedTransitionLayout,
                                 animatedVisibilityScope = this@AnimatedContent,
                                 sharedBoundsKey = activeRoute.sharedBoundsKey,
@@ -2166,7 +2346,11 @@ fun OjoHomeScreen(
                 onSetAiEnabled = onSetAiEnabled,
                 onSetAiEngineMode = onSetAiEngineMode,
                 onSetAiIncludeTopComments = onSetAiIncludeTopComments,
-                onBack = { showSettings = false },
+                initialPageRoute = requestedSettingsRoute,
+                onBack = {
+                    showSettings = false
+                    requestedSettingsRoute = null
+                },
             )
         }
 
@@ -2461,6 +2645,61 @@ fun OjoHomeScreen(
                 )
             }
         }
+    }
+
+    val currentAiSession = activeAiSession
+    if (currentAiSession != null) {
+        AiAssistantBottomSheet(
+            session = currentAiSession,
+            aiPreferencesState = aiPreferencesState,
+            aiChatEngine = aiChatEngine,
+            onFillComment = { targetPost, commentText ->
+                val activeTopRoute = navStack.lastOrNull()?.route
+                if (activeTopRoute is HomeSubRoute.Detail && activeTopRoute.postId == targetPost.id) {
+                    pendingDetailCommentPrefill = DetailCommentPrefillRequest(
+                        postId = targetPost.id,
+                        text = commentText,
+                    )
+                } else {
+                    quickCommentRequest = targetPost to commentText
+                }
+            },
+            onShowHint = showHint,
+            onOpenAiSettings = openAiSettingsDirect,
+            onDismiss = { activeAiSession = null },
+        )
+    }
+
+    val quickCommentPair = quickCommentRequest
+    if (quickCommentPair != null) {
+        val (targetPost, prefillText) = quickCommentPair
+        AiQuickCommentSheet(
+            post = targetPost,
+            prefillText = prefillText,
+            isSubmitting = isSubmittingQuickComment,
+            onDismiss = {
+                if (!isSubmittingQuickComment) {
+                    quickCommentRequest = null
+                }
+            },
+            onSubmit = { textToPost ->
+                if (!isSubmittingQuickComment) {
+                    isSubmittingQuickComment = true
+                    scope.launch {
+                        postDetailRepository.createComment(
+                            post = targetPost,
+                            content = textToPost,
+                        ).onSuccess {
+                            showHint("评论已发出")
+                            quickCommentRequest = null
+                        }.onFailure { err ->
+                            showHint("发送评论失败：${err.message ?: "请稍后重试"}")
+                        }
+                        isSubmittingQuickComment = false
+                    }
+                }
+            },
+        )
     }
 }
 

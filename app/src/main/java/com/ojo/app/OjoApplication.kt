@@ -5,6 +5,7 @@ import android.os.Build
 import coil3.ImageLoader
 import coil3.PlatformContext
 import coil3.SingletonImageLoader
+import com.ojo.app.data.ai.AiChatEngine
 import com.ojo.app.data.ai.AiHealthChecker
 import com.ojo.app.data.ai.AiHttpClient
 import com.ojo.app.data.ai.AiPreferencesRepository
@@ -66,6 +67,9 @@ class OjoApplication : Application(), SingletonImageLoader.Factory {
         private set
 
     lateinit var aiRoutingEngine: AiRoutingEngine
+        private set
+
+    lateinit var aiChatEngine: AiChatEngine
         private set
 
     lateinit var mediaQualityManager: MediaQualityManager
@@ -131,6 +135,10 @@ class OjoApplication : Application(), SingletonImageLoader.Factory {
             aiPreferences = aiPreferences,
         )
         aiRoutingEngine = AiRoutingEngine(aiPreferences = aiPreferences)
+        aiChatEngine = AiChatEngine(
+            aiHttpClient = aiHttpClient,
+            aiRoutingEngine = aiRoutingEngine,
+        )
         mediaQualityManager = MediaQualityManager(this)
         appUpdateManager = AppUpdateManager()
 

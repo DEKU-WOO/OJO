@@ -98,6 +98,7 @@ import com.ojo.app.data.ai.AiPreferencesState
 import com.ojo.app.data.ai.AiProviderConfig
 import com.ojo.app.data.ai.AiProviderPreset
 import com.ojo.app.data.ai.AiProviderPresets
+import com.ojo.app.data.ai.AiQuickPrompt
 import com.ojo.app.data.ai.AiRoutingEngine
 import com.ojo.app.data.ai.AiRoutingMode
 import com.ojo.app.data.ai.SystemAiDispatcher
@@ -140,6 +141,9 @@ fun AiSettingsScreen(
     var showGuideDialog by remember { mutableStateOf(false) }
     var guideRequiresCountdown by remember { mutableStateOf(false) }
     var autoGuideTriggeredThisVisit by remember { mutableStateOf(false) }
+
+    var editingQuickPrompt by remember { mutableStateOf<AiQuickPrompt?>(null) }
+    var showQuickPromptDialog by remember { mutableStateOf(false) }
 
     var showAllTextOnlyExitDialog by remember { mutableStateOf(false) }
 
@@ -443,8 +447,51 @@ fun AiSettingsScreen(
                         )
                     }
                 }
+
+                // Quick prompt templates section (shown when Custom API mode is selected)
+                if (state.aiEngineMode == AiEngineMode.CUSTOM_API) {
+                    Spacer(modifier = Modifier.height(22.dp))
+                    QuickPromptsManagementSection(
+                        prompts = state.quickPrompts,
+                        onAddPrompt = {
+                            editingQuickPrompt = null
+                            showQuickPromptDialog = true
+                        },
+                        onEditPrompt = { prompt ->
+                            editingQuickPrompt = prompt
+                            showQuickPromptDialog = true
+                        },
+                        onDeletePrompt = { prompt ->
+                            scope.launch {
+                                aiPreferences.deleteQuickPrompt(prompt.id)
+                                onShowHint("已删除快捷指令「${prompt.label}」")
+                            }
+                        },
+                        onResetDefaults = {
+                            scope.launch {
+                                aiPreferences.resetQuickPromptsToDefault()
+                                onShowHint("已恢复默认 4 条快捷指令")
+                            }
+                        },
+                    )
+                }
             }
         }
+    }
+
+    // Add / Edit Quick Prompt Dialog
+    if (showQuickPromptDialog) {
+        AiQuickPromptEditorDialog(
+            initialPrompt = editingQuickPrompt,
+            onDismiss = { showQuickPromptDialog = false },
+            onSave = { saved ->
+                scope.launch {
+                    aiPreferences.upsertQuickPrompt(saved)
+                    showQuickPromptDialog = false
+                    onShowHint("已保存快捷指令「${saved.label}」")
+                }
+            },
+        )
     }
 
     // Add / Edit Node Dialog
@@ -1626,4 +1673,190 @@ private fun formatProbeResultToast(nodeName: String, result: AiHealthCheckResult
         AiHealthStatus.RED -> "$label 异常：${result.errorMessage ?: "连接失败"}"
         AiHealthStatus.UNTESTED -> "$label 尚未检测"
     }
+}
+
+@Composable
+private fun QuickPromptsManagementSection(
+    prompts: List<AiQuickPrompt>,
+    onAddPrompt: () -> Unit,
+    onEditPrompt: (AiQuickPrompt) -> Unit,
+    onDeletePrompt: (AiQuickPrompt) -> Unit,
+    onResetDefaults: () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 24.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "快捷指令 (${prompts.size})",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.primary,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.weight(1f),
+            )
+            TextButton(
+                onClick = onResetDefaults,
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                modifier = Modifier.height(32.dp),
+            ) {
+                Text("恢复默认", fontSize = 12.sp, maxLines = 1, softWrap = false)
+            }
+            FilledTonalButton(
+                onClick = onAddPrompt,
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                modifier = Modifier.height(32.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Add,
+                    contentDescription = null,
+                    modifier = Modifier.size(15.dp),
+                )
+                Spacer(modifier = Modifier.width(4.dp))
+                Text("新增", fontSize = 12.sp, maxLines = 1, softWrap = false)
+            }
+        }
+
+        if (prompts.isEmpty()) {
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(
+                    text = "暂无快捷指令，点击右上角「新增」或「恢复默认」。",
+                    fontSize = 12.5.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                )
+            }
+        } else {
+            prompts.forEach { item ->
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .clickable { onEditPrompt(item) },
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = item.label,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = item.prompt,
+                                fontSize = 12.sp,
+                                lineHeight = 16.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        IconButton(
+                            onClick = { onDeletePrompt(item) },
+                            modifier = Modifier.size(32.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.DeleteOutline,
+                                contentDescription = "删除快捷指令",
+                                tint = MaterialTheme.colorScheme.error.copy(alpha = 0.85f),
+                                modifier = Modifier.size(17.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AiQuickPromptEditorDialog(
+    initialPrompt: AiQuickPrompt?,
+    onDismiss: () -> Unit,
+    onSave: (AiQuickPrompt) -> Unit,
+) {
+    var label by remember(initialPrompt?.id) { mutableStateOf(initialPrompt?.label.orEmpty()) }
+    var prompt by remember(initialPrompt?.id) { mutableStateOf(initialPrompt?.prompt.orEmpty()) }
+    var errorMsg by remember { mutableStateOf<String?>(null) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (initialPrompt != null) "编辑快捷指令" else "新增快捷指令") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(
+                    value = label,
+                    onValueChange = {
+                        label = it
+                        errorMsg = null
+                    },
+                    label = { Text("胶囊标题") },
+                    placeholder = { Text("如：📝 总结吃瓜") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = prompt,
+                    onValueChange = {
+                        prompt = it
+                        errorMsg = null
+                    },
+                    label = { Text("提示词内容") },
+                    placeholder = { Text("输入发送给模型的指令…") },
+                    minLines = 3,
+                    maxLines = 5,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                if (errorMsg != null) {
+                    Text(
+                        text = errorMsg.orEmpty(),
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("取消")
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    if (label.isBlank() || prompt.isBlank()) {
+                        errorMsg = "请填写胶囊标题与提示词内容"
+                        return@Button
+                    }
+                    onSave(
+                        (initialPrompt ?: AiQuickPrompt()).copy(
+                            label = label.trim(),
+                            prompt = prompt.trim(),
+                        ),
+                    )
+                },
+            ) {
+                Text("保存")
+            }
+        },
+    )
 }

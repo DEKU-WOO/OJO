@@ -124,3 +124,38 @@ data class AiProviderConfig(
             )
     }
 }
+
+/**
+ * User-configurable quick instruction capsule shown above the input bar in [AiAssistantBottomSheet].
+ */
+@Serializable
+data class AiQuickPrompt(
+    val id: String = AiProviderConfig.newId(),
+    val label: String = "",
+    val prompt: String = "",
+) {
+    companion object {
+        val defaults: List<AiQuickPrompt> = listOf(
+            AiQuickPrompt(
+                id = "default_summary",
+                label = "📝 总结吃瓜",
+                prompt = "请用简洁清晰的要点总结核心事件、各方立场与关键背景信息，并在末尾给出【神评推荐】。",
+            ),
+            AiQuickPrompt(
+                id = "default_reply",
+                label = "💬 高情商神评",
+                prompt = "请结合当前微博语境和热评氛围，给我 3 条自然、不油腻、有梗的高情商短评候选，统一放在【神评推荐】下按 1. 2. 3. 列出。",
+            ),
+            AiQuickPrompt(
+                id = "default_fact_check",
+                label = "🔍 事实核查",
+                prompt = "请客观分析内容里的关键陈述，指出哪些信息需要核实、可能存在的逻辑漏洞或片面视角。",
+            ),
+            AiQuickPrompt(
+                id = "default_translate",
+                label = "🌐 翻译成中文",
+                prompt = "请把内容中的外文或网络缩写自然准确地翻译成地道简体中文，并简要解释专有名词或梗。",
+            ),
+        )
+    }
+}
