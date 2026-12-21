@@ -94,6 +94,7 @@ fun MyInteractionsScreen(
     userProfile: UserProfile,
     feedRepository: FeedRepository,
     onBack: () -> Unit,
+    onPostClick: (PostEntity) -> Unit = {},
     onOpenImageViewer: (images: List<PostMediaItem>, initialIndex: Int) -> Unit = { _, _ -> },
     onDownloadImage: (media: PostMediaItem) -> Unit = {},
 ) {
@@ -236,6 +237,7 @@ fun MyInteractionsScreen(
                     mode = ArchivePostMode.LIKES,
                     feedRepository = feedRepository,
                     onShowHint = showHint,
+                    onPostClick = onPostClick,
                     onOpenImageViewer = onOpenImageViewer,
                     onDownloadImage = onDownloadImage,
                 )
@@ -244,6 +246,7 @@ fun MyInteractionsScreen(
                     mode = ArchivePostMode.FAVORITES,
                     feedRepository = feedRepository,
                     onShowHint = showHint,
+                    onPostClick = onPostClick,
                     onOpenImageViewer = onOpenImageViewer,
                     onDownloadImage = onDownloadImage,
                 )
@@ -608,6 +611,7 @@ private fun MyArchivePostsTab(
     mode: ArchivePostMode,
     feedRepository: FeedRepository,
     onShowHint: (String) -> Unit,
+    onPostClick: (PostEntity) -> Unit,
     onOpenImageViewer: (images: List<PostMediaItem>, initialIndex: Int) -> Unit,
     onDownloadImage: (media: PostMediaItem) -> Unit,
 ) {
@@ -713,10 +717,14 @@ private fun MyArchivePostsTab(
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(bottom = 28.dp),
             ) {
-                items(items = posts, key = { "${mode.name}_${it.id}" }) { post ->
+                items(
+                    items = posts,
+                    key = { "${mode.name}_${it.id}" },
+                    contentType = { "post" },
+                ) { post ->
                     FeedPostItem(
                         post = post,
-                        onPostClick = { onShowHint("微博正文详情页 · Phase 2 接入") },
+                        onPostClick = { onPostClick(post) },
                         onActionClick = onShowHint,
                         onLikeClick = if (mode == ArchivePostMode.LIKES) {
                             {

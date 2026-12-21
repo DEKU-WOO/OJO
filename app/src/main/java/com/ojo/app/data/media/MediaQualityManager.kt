@@ -130,6 +130,16 @@ class MediaQualityManager(private val context: Context) {
         }
     }
 
+    fun release() {
+        runCatching {
+            connectivityManager?.unregisterNetworkCallback(networkCallback)
+        }.onFailure { err ->
+            if (err !is IllegalArgumentException) {
+                OjoAppLogger.w("MediaQuality", "注销网络监听失败: ${err.message}")
+            }
+        }
+    }
+
     private fun updateNetworkType() {
         val next = queryCurrentNetworkType()
         if (_networkType.value != next) {

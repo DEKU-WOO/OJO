@@ -599,7 +599,7 @@ fun PostDetailScreen(
                                         if (onGenerateLongImage != null) {
                                             onGenerateLongImage(post)
                                         } else {
-                                            showMessage("生成长图分享 · Phase 2B 接入")
+                                            showMessage("当前场景暂不支持生成长图分享")
                                         }
                                     },
                                     onCopyText = {

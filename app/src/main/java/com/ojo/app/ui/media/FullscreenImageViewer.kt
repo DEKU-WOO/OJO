@@ -920,6 +920,7 @@ private fun LivePhotoVideoOverlay(
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
     var firstFrameRendered by remember(videoUrl, triggerSeq) { mutableStateOf(false) }
     val latestEnded by rememberUpdatedState(onPlaybackEnded)
 
@@ -940,7 +941,7 @@ private fun LivePhotoVideoOverlay(
             }
     }
 
-    DisposableEffect(player) {
+    DisposableEffect(player, lifecycleOwner) {
         val listener = object : Player.Listener {
             override fun onRenderedFirstFrame() {
                 firstFrameRendered = true
@@ -952,8 +953,15 @@ private fun LivePhotoVideoOverlay(
                 }
             }
         }
+        val lifecycleObserver = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_STOP) {
+                player.pause()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(lifecycleObserver)
         player.addListener(listener)
         onDispose {
+            lifecycleOwner.lifecycle.removeObserver(lifecycleObserver)
             player.removeListener(listener)
             player.stop()
             player.release()

@@ -27,7 +27,7 @@ import okhttp3.HttpUrl.Companion.toHttpUrl
 import java.net.URLEncoder
 
 /**
- * Unified repository for Phase 3A:
+ * Unified repository for discovery, hot search, search & relations:
  * - Multi-channel hot search rankings (total + 6 vertical boards, ad-stripped)
  * - Native multi-dimension search (ALL / REALTIME / USERS / user's own posts)
  * - Forced local BlockRuleEntity pre-filtering on all search post results

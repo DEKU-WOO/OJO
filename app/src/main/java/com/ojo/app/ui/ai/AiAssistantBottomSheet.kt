@@ -92,6 +92,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -123,7 +124,7 @@ private data class AiUiMessage(
 )
 
 /**
- * Bottom-anchored 4-rounded-corner floating SSE streaming AI dialog card (Phase 4C polish).
+ * Bottom-anchored 4-rounded-corner floating SSE streaming AI dialog card.
  *
  * Aligns with `InAppWebViewScreen`'s floating concentric R-corner aesthetic:
  * - Full-screen translucent dark backdrop (`Color.Black.copy(alpha = 0.48f)`), tap outside or Back to close
@@ -403,13 +404,21 @@ fun AiAssistantBottomSheet(
         }
     }
 
-    LaunchedEffect(messages.size, messages.lastOrNull()?.displayText?.length, messages.lastOrNull()?.reasoningText?.length) {
-        if (messages.isNotEmpty()) {
-            val lastIdx = messages.lastIndex
-            if (listState.firstVisibleItemIndex >= (lastIdx - 2).coerceAtLeast(0)) {
-                runCatching { listState.scrollToItem(lastIdx) }
-            }
+    LaunchedEffect(listState) {
+        androidx.compose.runtime.snapshotFlow {
+            val last = messages.lastOrNull()
+            Triple(messages.size, last?.displayText?.length ?: 0, last?.reasoningText?.length ?: 0)
         }
+            .conflate()
+            .collect { (size, _, _) ->
+                if (size > 0) {
+                    val lastIdx = size - 1
+                    if (listState.firstVisibleItemIndex >= (lastIdx - 2).coerceAtLeast(0)) {
+                        runCatching { listState.scrollToItem(lastIdx) }
+                    }
+                    delay(60L)
+                }
+            }
     }
 
     Box(

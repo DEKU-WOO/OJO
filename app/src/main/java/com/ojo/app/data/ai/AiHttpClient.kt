@@ -26,7 +26,7 @@ data class AiHttpResponse(
  * Design redlines:
  * - Strictly NEVER reuses `WeiboHttpClient` (no Weibo cookies, UA, Referer, XSRF, or Captcha interceptor).
  * - Configures NO internal proxy (relies on external V2RayNG per-app / rule-based routing).
- * - 15s connect timeout / 60s read timeout (ready for Phase 4C slow-thinking SSE streaming).
+ * - 15s connect timeout / 60s read timeout (supports slow-thinking SSE streaming).
  */
 class AiHttpClient {
     val okHttpClient: OkHttpClient = OkHttpClient.Builder()

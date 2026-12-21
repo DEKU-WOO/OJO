@@ -122,7 +122,6 @@ import com.ojo.app.ui.media.LocalOnOpenFullscreenVideo
 import com.ojo.app.ui.media.VideoPlayerRequest
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.serialization.json.Json
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -132,10 +131,6 @@ val LocalOnTopicClick = compositionLocalOf<((String) -> Unit)?> { null }
 val LocalOnOpenWebUrl = compositionLocalOf<((String) -> Unit)?> { null }
 
 private val HighlightTokenRegex = Regex("(#[^#\\s]+#|@[\\u4e00-\\u9fa5A-Za-z0-9_-]+)")
-private val FeedJson = Json {
-    ignoreUnknownKeys = true
-    isLenient = true
-}
 private val ShortDateTimeFormatter: DateTimeFormatter =
     DateTimeFormatter.ofPattern("MM-dd HH:mm").withZone(ZoneId.systemDefault())
 
@@ -172,8 +167,7 @@ fun FeedPostItem(
     var isLongTextExpanded by remember(post.id) { mutableStateOf(false) }
 
     val mediaItems = remember(post.mediaJson) {
-        runCatching { FeedJson.decodeFromString<List<PostMediaItem>>(post.mediaJson) }
-            .getOrDefault(emptyList())
+        FeedPostRenderCache.decodeMediaList(post.mediaJson)
     }
     val imageItems = remember(mediaItems) {
         mediaItems.filter { it.type != MediaType.VIDEO }
@@ -196,12 +190,10 @@ fun FeedPostItem(
         } else {
             post.textHtml
         }
-        WeiboWebLinkHelper.extractWebLinks(activeHtml)
+        FeedPostRenderCache.extractWebLinks(activeHtml)
     }
     val retweeted = remember(post.retweetedJson) {
-        post.retweetedJson?.takeIf { it.isNotBlank() }?.let { raw ->
-            runCatching { FeedJson.decodeFromString<RetweetedPostPayload>(raw) }.getOrNull()
-        }
+        FeedPostRenderCache.decodeRetweeted(post.retweetedJson)
     }
     val timeAndSource = remember(post.createdAtMillis, post.createdAtRaw, post.source) {
         val timeText = formatRelativeTime(post.createdAtMillis, post.createdAtRaw)
@@ -494,7 +486,7 @@ fun FeedPostItem(
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             onLikeClick()
                         } else {
-                            onActionClick("点赞 · Phase 2 接入")
+                            Unit
                         }
                     },
                 ) {
@@ -645,7 +637,7 @@ internal fun RepostBlock(
     val onTopicClick = LocalOnTopicClick.current
     val context = LocalContext.current
     val repostWebLinks = remember(repost.textHtml) {
-        WeiboWebLinkHelper.extractWebLinks(repost.textHtml)
+        FeedPostRenderCache.extractWebLinks(repost.textHtml)
     }
 
     Surface(

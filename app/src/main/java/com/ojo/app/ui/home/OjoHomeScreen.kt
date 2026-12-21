@@ -2299,7 +2299,7 @@ fun OjoHomeScreen(
         }
 
         AnimatedVisibility(
-            visible = activeInteractionsTab != null,
+            visible = activeInteractionsTab != null && navStack.isEmpty(),
             enter = slideInHorizontally(initialOffsetX = { it / 3 }) + fadeIn(),
             exit = slideOutHorizontally(targetOffsetX = { it / 3 }) + fadeOut(),
         ) {
@@ -2309,6 +2309,15 @@ fun OjoHomeScreen(
                 userProfile = session.userProfile,
                 feedRepository = feedRepository,
                 onBack = { activeInteractionsTab = null },
+                onPostClick = { post ->
+                    pushDetailRoute(
+                        HomeSubRoute.Detail(
+                            postId = post.id,
+                            initialTab = DetailTab.COMMENTS,
+                            sharedBoundsKey = null,
+                        ),
+                    )
+                },
                 onOpenImageViewer = openImageViewer,
                 onDownloadImage = saveSingleImage,
             )

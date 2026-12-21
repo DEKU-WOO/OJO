@@ -1,5 +1,6 @@
 package com.ojo.app.data.db.model
 
+import androidx.compose.runtime.Immutable
 import kotlinx.serialization.Serializable
 
 @Serializable
@@ -10,6 +11,7 @@ enum class MediaType {
     VIDEO,
 }
 
+@Immutable
 @Serializable
 data class VideoQualityVariant(
     val label: String,
@@ -48,6 +50,7 @@ fun upgradeSinaImageToLarge(url: String): String {
     return SINA_SIZE_SEGMENT_REGEX.replace(safe, "/large/")
 }
 
+@Immutable
 @Serializable
 data class PostMediaItem(
     val type: MediaType,
@@ -92,6 +95,7 @@ data class PostMediaItem(
     fun resolvedFallbackUrl(): String = feedImageCandidates().getOrNull(1).orEmpty()
 }
 
+@Immutable
 @Serializable
 data class ExternalLinkCard(
     val title: String = "",
@@ -101,6 +105,7 @@ data class ExternalLinkCard(
     val typeLabel: String = "网页链接",
 )
 
+@Immutable
 @Serializable
 data class RetweetedPostPayload(
     val id: String = "",

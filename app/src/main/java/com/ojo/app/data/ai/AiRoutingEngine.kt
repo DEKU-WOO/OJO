@@ -6,7 +6,7 @@ import java.util.concurrent.atomic.AtomicInteger
 /**
  * Content-aware smart routing engine for custom OpenAI-compatible AI nodes.
  *
- * Designed for direct consumption by Phase 4C floating AI sheet with seamless
+ * Used by the floating AI assistant sheet with seamless
  * failover across the returned ordered candidate chain:
  * - [AiRoutingMode.MANUAL_LOCK]: returns strictly the locked node (falls back to first enabled node if missing).
  * - [AiRoutingMode.AUTO_FAILOVER]: filters enabled & non-RED nodes (keeps RED as last-resort fallback),

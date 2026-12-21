@@ -110,7 +110,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
- * Read You spacious secondary settings page for AI Assistant configuration (Phase 4A + 4B).
+ * Read You spacious secondary settings page for AI Assistant configuration.
  */
 @Composable
 fun AiSettingsScreen(
