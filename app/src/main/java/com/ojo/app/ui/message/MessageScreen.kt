@@ -81,6 +81,7 @@ import com.ojo.app.data.message.computeDmAnchor
 import com.ojo.app.diagnostics.OjoAppLogger
 import com.ojo.app.ui.components.OjoDangoWaveLoadingIndicator
 import com.ojo.app.ui.components.OjoVerifiedBadge
+import com.ojo.app.ui.components.smoothScrollToTop
 import kotlinx.coroutines.launch
 import kotlin.math.exp
 import kotlin.math.roundToInt
@@ -141,6 +142,7 @@ fun MessageScreen(
     unreadSummary: MessageUnreadSummary,
     requestedInitialTab: MessageCategory?,
     stateHolder: MessageUiStateHolder = remember { MessageUiStateHolder() },
+    doubleTapRefreshTick: Int = 0,
     onInitialTabConsumed: () -> Unit,
     onOpenPost: (postId: String, initialTab: DetailTab) -> Unit,
     onOpenUserProfile: (uid: String) -> Unit,
@@ -328,6 +330,23 @@ fun MessageScreen(
             } else if (hasUnread) {
                 loadNotificationCategory(activeCategory, append = false, markReadOnSuccess = true)
             }
+        }
+    }
+
+    LaunchedEffect(doubleTapRefreshTick) {
+        if (doubleTapRefreshTick == 0) return@LaunchedEffect
+        val category = categories[pagerState.currentPage]
+        if (category == MessageCategory.DM) {
+            stateHolder.dmListState.smoothScrollToTop()
+            loadDmConversations(fromPullRefresh = true, markReadOnSuccess = true)
+        } else {
+            stateHolder.notifListStateFor(category).smoothScrollToTop()
+            loadNotificationCategory(
+                category = category,
+                append = false,
+                fromPullRefresh = true,
+                markReadOnSuccess = true,
+            )
         }
     }
 

@@ -187,6 +187,7 @@ import com.ojo.app.ui.components.OjoModalBottomSheet
 import com.ojo.app.ui.components.OjoParallaxDrawerLayout
 import com.ojo.app.ui.components.OjoStatusBarScrim
 import com.ojo.app.ui.components.rememberOjoParallaxDrawerState
+import com.ojo.app.ui.components.smoothScrollToTop
 import com.ojo.app.ui.detail.PostDetailScreen
 import com.ojo.app.ui.detail.PostDetailViewModel
 import com.ojo.app.ui.discover.DiscoverScreen
@@ -456,6 +457,10 @@ fun OjoHomeScreen(
     }
     var selectedTabIndex by rememberSaveable { mutableIntStateOf(0) }
     val latestSelectedTabIndex by rememberUpdatedState(selectedTabIndex)
+    var lastBottomTabTapTimeMs by remember { mutableLongStateOf(0L) }
+    var homeDoubleTapTick by remember { mutableIntStateOf(0) }
+    var discoverDoubleTapTick by remember { mutableIntStateOf(0) }
+    var messageDoubleTapTick by remember { mutableIntStateOf(0) }
     var selectedGroupId by rememberSaveable { mutableStateOf(PostEntity.GROUP_ALL_FOLLOWING) }
     var initialGroupLoaded by remember { mutableStateOf(false) }
     var initialGroupBarScrolled by remember { mutableStateOf(false) }
@@ -1688,6 +1693,7 @@ fun OjoHomeScreen(
                                     topPadding = feedTopPadding,
                                     bottomPadding = feedBottomPadding,
                                     stateHolder = discoverStateHolder,
+                                    doubleTapRefreshTick = discoverDoubleTapTick,
                                     onOpenSearch = {
                                         pushRoute(HomeSubRoute.Search(SearchMode.FreeSearch), "discover_search")
                                     },
@@ -1705,6 +1711,7 @@ fun OjoHomeScreen(
                                     unreadSummary = messageUnreadSummary,
                                     requestedInitialTab = requestedMessageTab,
                                     stateHolder = messageStateHolder,
+                                    doubleTapRefreshTick = messageDoubleTapTick,
                                     onInitialTabConsumed = { requestedMessageTab = null },
                                     onOpenPost = { postId, initialTab ->
                                         pushDetailRoute(
@@ -1867,15 +1874,41 @@ fun OjoHomeScreen(
                         modifier = Modifier.align(Alignment.TopCenter),
                     )
 
+                    // Handle "关注" tab double-tap: expand bars -> smooth scroll to current top -> anchored refresh
+                    LaunchedEffect(homeDoubleTapTick) {
+                        if (homeDoubleTapTick == 0) return@LaunchedEffect
+                        headerOffsetPx = 0f
+                        bottomBarVisible = true
+                        listState.smoothScrollToTop()
+                        if (!isRefreshing) {
+                            triggerAnchoredRefresh()
+                        }
+                    }
+
                     // Unified translucent bottom navigation bar (top-most layer above feed & synced with detail transition)
                     val fallbackBottomBarHeightPx = with(density) { 80.dp.toPx() }
                     OjoBottomNavigationBar(
                         selectedTabIndex = selectedTabIndex,
                         messageUnreadSummary = messageUnreadSummary,
                         onSelectTab = { index ->
-                            selectedTabIndex = index
-                            headerOffsetPx = 0f
-                            bottomBarVisible = true
+                            if (index != selectedTabIndex) {
+                                lastBottomTabTapTimeMs = 0L
+                                selectedTabIndex = index
+                                headerOffsetPx = 0f
+                                bottomBarVisible = true
+                            } else {
+                                val now = SystemClock.elapsedRealtime()
+                                if (now - lastBottomTabTapTimeMs <= 350L) {
+                                    lastBottomTabTapTimeMs = 0L
+                                    when (HomeNavTab.entries[index]) {
+                                        HomeNavTab.FEED -> homeDoubleTapTick++
+                                        HomeNavTab.DISCOVER -> discoverDoubleTapTick++
+                                        HomeNavTab.MESSAGES -> messageDoubleTapTick++
+                                    }
+                                } else {
+                                    lastBottomTabTapTimeMs = now
+                                }
+                            }
                         },
                         containerColor = barSurfaceColor,
                         modifier = Modifier

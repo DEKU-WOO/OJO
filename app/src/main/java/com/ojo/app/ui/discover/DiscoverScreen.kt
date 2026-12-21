@@ -66,6 +66,7 @@ import com.ojo.app.data.discover.DiscoverRepository
 import com.ojo.app.data.discover.HotSearchCategory
 import com.ojo.app.data.discover.HotSearchItem
 import com.ojo.app.ui.components.OjoDangoWaveLoadingIndicator
+import com.ojo.app.ui.components.smoothScrollToTop
 import kotlinx.coroutines.launch
 import java.util.Locale
 import kotlin.math.exp
@@ -105,6 +106,7 @@ fun DiscoverScreen(
     topPadding: Dp,
     bottomPadding: Dp,
     stateHolder: DiscoverUiStateHolder = remember { DiscoverUiStateHolder() },
+    doubleTapRefreshTick: Int = 0,
     onOpenSearch: () -> Unit,
     onOpenTopic: (String) -> Unit,
     onMessage: (String) -> Unit,
@@ -164,6 +166,13 @@ fun DiscoverScreen(
         if (bucket == null || (!bucket.loaded && !bucket.isLoading)) {
             loadCategory(activeCategory, fromPullRefresh = false)
         }
+    }
+
+    LaunchedEffect(doubleTapRefreshTick) {
+        if (doubleTapRefreshTick == 0) return@LaunchedEffect
+        val category = stateHolder.activeCategory
+        stateHolder.listStateFor(category).smoothScrollToTop()
+        loadCategory(category, fromPullRefresh = true)
     }
 
     val pullNestedScroll = remember(listState, maxPullOffsetPx, triggerThresholdPx) {
