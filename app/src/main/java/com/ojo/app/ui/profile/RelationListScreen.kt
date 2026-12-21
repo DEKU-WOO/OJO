@@ -60,6 +60,8 @@ import com.ojo.app.data.discover.RelationType
 import com.ojo.app.data.discover.WeiboUserSummary
 import com.ojo.app.diagnostics.OjoAppLogger
 import com.ojo.app.ui.components.OjoDangoWaveLoadingIndicator
+import com.ojo.app.ui.components.OjoDialogTokens
+import com.ojo.app.ui.components.OjoSnackbarHost
 import com.ojo.app.ui.search.UserSummaryRow
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
@@ -210,10 +212,7 @@ fun RelationListScreen(
             .background(backgroundColor),
         containerColor = backgroundColor,
         snackbarHost = {
-            SnackbarHost(
-                hostState = snackbarHostState,
-                modifier = Modifier.navigationBarsPadding(),
-            )
+            OjoSnackbarHost(hostState = snackbarHostState)
         },
         topBar = {
             Column(
@@ -444,7 +443,11 @@ fun RelationListScreen(
     if (unfollowTarget != null) {
         AlertDialog(
             onDismissRequest = { pendingUnfollowUser = null },
+            shape = OjoDialogTokens.DialogShape,
+            tonalElevation = OjoDialogTokens.DialogTonalElevation,
             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            titleContentColor = MaterialTheme.colorScheme.onSurface,
+            textContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
             title = { Text("确认取消关注？") },
             text = {
                 Text(

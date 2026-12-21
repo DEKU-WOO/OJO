@@ -56,6 +56,7 @@ import com.ojo.app.data.discover.AssignableGroupItem
 import com.ojo.app.data.discover.DiscoverRepository
 import com.ojo.app.diagnostics.OjoAppLogger
 import com.ojo.app.ui.components.OjoDangoWaveLoadingIndicator
+import com.ojo.app.ui.components.OjoDialogTokens
 import com.ojo.app.ui.components.OjoModalBottomSheet
 import kotlinx.coroutines.launch
 
@@ -417,7 +418,11 @@ fun RelationGroupSheet(
 
         AlertDialog(
             onDismissRequest = { if (!isCreatingGroup) showCreateDialog = false },
+            shape = OjoDialogTokens.DialogShape,
+            tonalElevation = OjoDialogTokens.DialogTonalElevation,
             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            titleContentColor = MaterialTheme.colorScheme.onSurface,
+            textContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
             title = { Text("新建关注分组") },
             text = {
                 Column(

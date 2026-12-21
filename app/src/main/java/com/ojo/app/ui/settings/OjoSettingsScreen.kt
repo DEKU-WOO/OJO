@@ -114,6 +114,7 @@ import com.ojo.app.diagnostics.CrashReportInfo
 import com.ojo.app.diagnostics.LogFilterCategory
 import com.ojo.app.diagnostics.LogLevel
 import com.ojo.app.diagnostics.OjoAppLogger
+import com.ojo.app.ui.components.OjoSnackbarHost
 import kotlinx.coroutines.launch
 
 private enum class SettingsPage(
@@ -204,12 +205,7 @@ fun OjoSettingsScreen(
         containerColor = MaterialTheme.colorScheme.background,
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         snackbarHost = {
-            SnackbarHost(
-                hostState = snackbarHostState,
-                modifier = Modifier.windowInsetsPadding(
-                    WindowInsets.ime.union(WindowInsets.navigationBars),
-                ),
-            )
+            OjoSnackbarHost(hostState = snackbarHostState)
         },
     ) { innerPadding ->
         AnimatedContent(

@@ -67,6 +67,7 @@ import com.ojo.app.data.message.MessagePollingManager
 import com.ojo.app.data.message.MessageRepository
 import com.ojo.app.diagnostics.OjoAppLogger
 import com.ojo.app.ui.components.OjoDangoWaveLoadingIndicator
+import com.ojo.app.ui.components.OjoSnackbarHost
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.launch
@@ -257,12 +258,7 @@ fun DirectMessageScreen(
         containerColor = MaterialTheme.colorScheme.background,
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         snackbarHost = {
-            SnackbarHost(
-                hostState = snackbarHostState,
-                modifier = Modifier
-                    .imePadding()
-                    .navigationBarsPadding(),
-            )
+            OjoSnackbarHost(hostState = snackbarHostState)
         },
         topBar = {
             Surface(

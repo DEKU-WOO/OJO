@@ -50,7 +50,11 @@ fun AppUpdateDialog(
 
     AlertDialog(
         onDismissRequest = { if (!isDownloading) onDismiss() },
+        shape = OjoDialogTokens.DialogShape,
+        tonalElevation = OjoDialogTokens.DialogTonalElevation,
         containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        titleContentColor = MaterialTheme.colorScheme.onSurface,
+        textContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
         title = {
             Column {
                 Text(

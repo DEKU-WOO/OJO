@@ -161,6 +161,9 @@ import com.ojo.app.ui.ai.LocalAiPostTrigger
 import com.ojo.app.ui.ai.LocalAiSelectionAskTrigger
 import com.ojo.app.ui.components.OjoDangoAiIcon
 import com.ojo.app.ui.components.OjoDangoWaveLoadingIndicator
+import com.ojo.app.ui.components.OjoDialogTokens
+import com.ojo.app.ui.components.OjoSnackbarHost
+import com.ojo.app.ui.components.ojoDropdownMenuBorder
 import com.ojo.app.ui.components.OjoSelectionToolbarHost
 import com.ojo.app.ui.components.rememberOjoSelectionController
 import com.ojo.app.ui.components.OjoStatusBarScrim
@@ -484,12 +487,7 @@ fun PostDetailScreen(
         containerColor = backgroundColor,
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         snackbarHost = {
-            SnackbarHost(
-                hostState = snackbarHostState,
-                modifier = Modifier
-                    .imePadding()
-                    .navigationBarsPadding(),
-            )
+            OjoSnackbarHost(hostState = snackbarHostState)
         },
     ) { innerPadding ->
         val post = uiState.post
@@ -978,6 +976,11 @@ fun PostDetailScreen(
     if (uiState.pendingDeleteComment != null) {
         AlertDialog(
             onDismissRequest = viewModel::dismissDeleteCommentDialog,
+            shape = OjoDialogTokens.DialogShape,
+            tonalElevation = OjoDialogTokens.DialogTonalElevation,
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            titleContentColor = MaterialTheme.colorScheme.onSurface,
+            textContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
             title = { Text("删除评论") },
             text = { Text("确定要删除这条评论吗？此操作无法撤销。") },
             dismissButton = {
@@ -985,7 +988,7 @@ fun PostDetailScreen(
                     onClick = viewModel::dismissDeleteCommentDialog,
                     enabled = !uiState.isDeletingComment,
                 ) {
-                    Text("取消")
+                    Text("取消", color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             },
             confirmButton = {
@@ -1368,6 +1371,11 @@ private fun DetailPostActionRow(
             DropdownMenu(
                 expanded = showMoreMenu,
                 onDismissRequest = { showMoreMenu = false },
+                shape = OjoDialogTokens.DropdownMenuShape,
+                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                tonalElevation = OjoDialogTokens.DropdownMenuTonalElevation,
+                shadowElevation = OjoDialogTokens.DropdownMenuShadowElevation,
+                border = ojoDropdownMenuBorder(),
             ) {
                 DropdownMenuItem(
                     text = { Text("生成长图分享") },

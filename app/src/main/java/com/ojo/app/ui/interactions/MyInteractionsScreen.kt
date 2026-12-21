@@ -37,7 +37,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -76,6 +75,8 @@ import com.ojo.app.data.session.UserProfile
 import com.ojo.app.diagnostics.OjoAppLogger
 import com.ojo.app.ui.components.FeedPostItem
 import com.ojo.app.ui.components.OjoDangoWaveLoadingIndicator
+import com.ojo.app.ui.components.OjoDialogTokens
+import com.ojo.app.ui.components.OjoSnackbarHost
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import java.time.Instant
@@ -94,6 +95,7 @@ fun MyInteractionsScreen(
     userProfile: UserProfile,
     feedRepository: FeedRepository,
     onBack: () -> Unit,
+    isTopVisible: Boolean = true,
     onPostClick: (PostEntity) -> Unit = {},
     onOpenImageViewer: (images: List<PostMediaItem>, initialIndex: Int) -> Unit = { _, _ -> },
     onDownloadImage: (media: PostMediaItem) -> Unit = {},
@@ -105,9 +107,10 @@ fun MyInteractionsScreen(
         pageCount = { InteractionTabs.size },
     )
 
-    BackHandler(onBack = onBack)
+    BackHandler(enabled = isTopVisible, onBack = onBack)
 
-    LaunchedEffect(pagerState.currentPage) {
+    LaunchedEffect(pagerState.currentPage, isTopVisible) {
+        if (!isTopVisible) return@LaunchedEffect
         val sub = when (pagerState.currentPage) {
             0 -> "interactions/comments"
             1 -> "interactions/likes"
@@ -127,10 +130,7 @@ fun MyInteractionsScreen(
         modifier = Modifier.fillMaxSize(),
         containerColor = MaterialTheme.colorScheme.background,
         snackbarHost = {
-            SnackbarHost(
-                hostState = snackbarHostState,
-                modifier = Modifier.navigationBarsPadding(),
-            )
+            OjoSnackbarHost(hostState = snackbarHostState)
         },
         topBar = {
             Column(modifier = Modifier.background(MaterialTheme.colorScheme.background)) {
@@ -231,6 +231,7 @@ fun MyInteractionsScreen(
                     userProfile = userProfile,
                     feedRepository = feedRepository,
                     onShowHint = showHint,
+                    onPostClick = onPostClick,
                 )
 
                 1 -> MyArchivePostsTab(
@@ -261,6 +262,7 @@ private fun MyCommentsTab(
     userProfile: UserProfile,
     feedRepository: FeedRepository,
     onShowHint: (String) -> Unit,
+    onPostClick: (PostEntity) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
@@ -360,22 +362,44 @@ private fun MyCommentsTab(
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(bottom = 28.dp),
             ) {
-                items(items = comments, key = { it.id }) { item ->
+                items(
+                    items = comments,
+                    key = { it.id },
+                    contentType = { "my_comment" },
+                ) { item ->
                     MyCommentCard(
                         item = item,
                         fallbackUserProfile = userProfile,
                         onDeleteClick = { pendingDeleteComment = item },
                         onOpenOriginalPost = {
-                            if (item.statusWebUrl.startsWith("http")) {
-                                runCatching {
-                                    context.startActivity(
-                                        Intent(Intent.ACTION_VIEW, Uri.parse(item.statusWebUrl)).apply {
-                                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                        },
-                                    )
-                                }.onFailure { onShowHint("无法打开原微博链接") }
+                            val targetId = item.statusId.trim()
+                                .ifBlank { item.statusMid.trim() }
+                                .ifBlank { extractPostIdFromWebUrl(item.statusWebUrl) }
+                            val isDeletedPlaceholder = item.statusSummary.contains("已不可见") ||
+                                item.statusSummary.contains("已删除") ||
+                                item.statusSummary.contains("不存在")
+                            if (targetId.isBlank() || isDeletedPlaceholder) {
+                                onShowHint("原微博已删除或不可见")
                             } else {
-                                onShowHint("原微博暂不可访问")
+                                onPostClick(
+                                    PostEntity(
+                                        id = targetId,
+                                        mid = item.statusMid.ifBlank { targetId },
+                                        groupId = "interactions_comment",
+                                        authorId = "",
+                                        authorName = item.statusAuthorName.ifBlank { "微博用户" },
+                                        authorAvatarUrl = "",
+                                        authorVerified = false,
+                                        createdAtMillis = item.createdAtMillis,
+                                        createdAtRaw = item.createdAtRaw,
+                                        source = "",
+                                        textHtml = item.statusSummary,
+                                        textPlain = item.statusSummary,
+                                        webUrl = item.statusWebUrl.ifBlank {
+                                            "https://m.weibo.cn/detail/$targetId"
+                                        },
+                                    ),
+                                )
                             }
                         },
                     )
@@ -394,7 +418,11 @@ private fun MyCommentsTab(
     if (toDelete != null) {
         AlertDialog(
             onDismissRequest = { pendingDeleteComment = null },
+            shape = OjoDialogTokens.DialogShape,
+            tonalElevation = OjoDialogTokens.DialogTonalElevation,
             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            titleContentColor = MaterialTheme.colorScheme.onSurface,
+            textContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
             title = { Text("删除这条评论？") },
             text = {
                 Text(
@@ -424,7 +452,7 @@ private fun MyCommentsTab(
             },
             dismissButton = {
                 TextButton(onClick = { pendingDeleteComment = null }) {
-                    Text("取消")
+                    Text("取消", color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             },
         )
@@ -845,6 +873,12 @@ private fun PagingLoadingFooter() {
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
+}
+
+private fun extractPostIdFromWebUrl(url: String): String {
+    if (url.isBlank()) return ""
+    val detailMatch = Regex("""(?:detail|status)/([A-Za-z0-9]+)""").find(url)
+    return detailMatch?.groupValues?.getOrNull(1).orEmpty()
 }
 
 private fun formatCommentRelativeTime(createdAtMillis: Long, rawFallback: String): String {

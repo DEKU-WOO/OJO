@@ -64,6 +64,7 @@ import com.ojo.app.data.update.UpdateConfig
 import com.ojo.app.data.update.UpdateMirrorOption
 import com.ojo.app.ui.components.AppUpdateDialog
 import com.ojo.app.ui.components.OjoDangoWaveLoadingIndicator
+import com.ojo.app.ui.components.OjoDialogTokens
 import com.ojo.app.ui.components.OjoMarkdownText
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -246,7 +247,11 @@ fun AboutAndHelpScreen(
         }
         AlertDialog(
             onDismissRequest = { showVersionNotesDialog = false },
+            shape = OjoDialogTokens.DialogShape,
+            tonalElevation = OjoDialogTokens.DialogTonalElevation,
             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            titleContentColor = MaterialTheme.colorScheme.onSurface,
+            textContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
             title = { Text("大眼仔 OJO ${BuildConfig.VERSION_NAME}") },
             text = {
                 Column(
@@ -273,7 +278,11 @@ fun AboutAndHelpScreen(
         val customMirrorRequester = remember { BringIntoViewRequester() }
         AlertDialog(
             onDismissRequest = { showMirrorPickerDialog = false },
+            shape = OjoDialogTokens.DialogShape,
+            tonalElevation = OjoDialogTokens.DialogTonalElevation,
             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            titleContentColor = MaterialTheme.colorScheme.onSurface,
+            textContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
             title = { Text("选择更新镜像源") },
             text = {
                 Column(

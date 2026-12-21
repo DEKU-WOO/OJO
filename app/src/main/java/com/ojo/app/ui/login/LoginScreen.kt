@@ -63,6 +63,8 @@ import com.ojo.app.data.network.WeiboHttpClient
 import com.ojo.app.data.session.SessionStorage
 import com.ojo.app.diagnostics.OjoAppLogger
 import com.ojo.app.ui.components.OjoDangoWaveLoadingIndicator
+import com.ojo.app.ui.components.OjoDialogTokens
+import com.ojo.app.ui.components.OjoSnackbarHost
 import kotlinx.coroutines.launch
 
 private const val WEIBO_MOBILE_LOGIN_URL =
@@ -193,7 +195,7 @@ fun LoginScreen(
     Scaffold(
         modifier = Modifier.fillMaxSize(),
         containerColor = MaterialTheme.colorScheme.background,
-        snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
+        snackbarHost = { OjoSnackbarHost(hostState = snackbarHostState) },
         topBar = {
             Column {
                 CenterAlignedTopAppBar(
@@ -415,7 +417,11 @@ fun LoginScreen(
     if (showManualDialog) {
         AlertDialog(
             onDismissRequest = { if (!isValidating) showManualDialog = false },
+            shape = OjoDialogTokens.DialogShape,
+            tonalElevation = OjoDialogTokens.DialogTonalElevation,
             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            titleContentColor = MaterialTheme.colorScheme.onSurface,
+            textContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
             title = {
                 Text(
                     text = "手动粘贴 Cookie 登录",

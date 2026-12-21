@@ -92,6 +92,7 @@ import com.ojo.app.data.profile.FollowRelation
 import com.ojo.app.diagnostics.OjoAppLogger
 import com.ojo.app.ui.components.FeedPostItem
 import com.ojo.app.ui.components.OjoDangoWaveLoadingIndicator
+import com.ojo.app.ui.components.OjoSnackbarHost
 import com.ojo.app.ui.components.OjoVerifiedBadge
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -484,12 +485,7 @@ fun SearchScreen(
             .background(backgroundColor),
         containerColor = backgroundColor,
         snackbarHost = {
-            SnackbarHost(
-                hostState = snackbarHostState,
-                modifier = Modifier
-                    .navigationBarsPadding()
-                    .imePadding(),
-            )
+            OjoSnackbarHost(hostState = snackbarHostState)
         },
         topBar = {
             Column(

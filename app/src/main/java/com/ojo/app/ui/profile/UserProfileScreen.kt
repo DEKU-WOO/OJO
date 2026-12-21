@@ -107,6 +107,8 @@ import com.ojo.app.data.profile.ProfileTimelineTab
 import com.ojo.app.data.profile.UserProfileDetail
 import com.ojo.app.ui.components.FeedPostItem
 import com.ojo.app.ui.components.OjoDangoWaveLoadingIndicator
+import com.ojo.app.ui.components.OjoDialogTokens
+import com.ojo.app.ui.components.OjoSnackbarHost
 import com.ojo.app.ui.components.OjoVerifiedBadge
 import kotlinx.coroutines.launch
 import java.util.Locale
@@ -253,10 +255,7 @@ fun UserProfileScreen(
         containerColor = backgroundColor,
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         snackbarHost = {
-            SnackbarHost(
-                hostState = snackbarHostState,
-                modifier = Modifier.navigationBarsPadding(),
-            )
+            OjoSnackbarHost(hostState = snackbarHostState)
         },
     ) { innerPadding ->
         Box(
@@ -583,7 +582,11 @@ fun UserProfileScreen(
     if (showUnfollowConfirm && activeProfile != null) {
         AlertDialog(
             onDismissRequest = { showUnfollowConfirm = false },
+            shape = OjoDialogTokens.DialogShape,
+            tonalElevation = OjoDialogTokens.DialogTonalElevation,
             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            titleContentColor = MaterialTheme.colorScheme.onSurface,
+            textContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
             title = { Text("确认取消关注？") },
             text = {
                 Text(

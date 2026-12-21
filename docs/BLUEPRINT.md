@@ -58,6 +58,7 @@
   * 核心强调色（`primary`）：`#AF52DE`（`onPrimary #FFFFFF`，`primaryContainer #3B1E4B`，`onPrimaryContainer #F8DCFF`）
   * 主正文文字（`onBackground` / `onSurface`）：`#F8DCFF`；次要信息 `#BEA2C7` + 低透明度分割线（`#BEA2C7` 14%）
 * **纯黑隔离例外：** 仅全屏原图查看器与全屏视频播放器的媒体画布采用纯黑（`#000000`）以还原色彩，控制层仍沿用深色梦幻紫体系。
+* **全局弹窗、菜单与轻提示视觉统一（`OjoDialogs.kt`）：** 全应用禁用 MD3 默认反色矩形 `Snackbar`，统一接入 `OjoSnackbarHost` 自适应宽度居中悬浮胶囊（`24.dp` 圆角、深色 `surfaceContainerHighest 95%` + 淡紫 `primary 28%` 微描边，浅色 `surfaceContainerHigh 97%` + `outlineVariant 65%` 描边，避让导航栏与软键盘）；全仓 `AlertDialog` 统一使用 `OjoDialogTokens`（`24.dp` 圆角、`tonalElevation = 0.dp`、`surfaceContainerHigh` 底色）；全仓 `DropdownMenu` 统一 `18.dp` 圆角、`surfaceContainerHigh` 底色、`tonalElevation = 0.dp`、`shadowElevation = 8.dp` 与 `0.8.dp` 淡紫细描边。
 
 ### 3. 界面排版骨架
 
@@ -155,7 +156,7 @@
   * **热搜发现页（`ui/discover/DiscoverScreen.kt`）：** 顶部固定 MD3 圆角搜索栏（点击进入原生搜索页）+ 横向 7 大分榜切换（`热搜总榜 / 文娱 / 科技 / 社会 / 体育 / 生活 / 游戏`，总榜双通道 `weibo.com/ajax/side/hotSearch` ↔ 移动端 `106003type=25&filter_type=realtimehot`，分榜对接 `entertainment`/`hot_band` 与移动端 `filter_type` 回退）+ 纯文字高密度排行（等宽序号 + 词条 + 极淡热度与字标，严格剔除 `is_ad`/`promotion`/`ad_info`/`荐`/`商`/无真实排名置顶推广）+ 无底托 4 团子互斥下拉刷新。
   * **原生多维度搜索页 & `#话题#` 聚合页 & 搜 TA 的微博（`ui/search/SearchScreen.kt`）：** 三态复用统一组件；自由搜索态提供可编辑框（IME + `400ms` 防抖）+ DataStore 最近 20 条去重搜索历史（单删/清空）+ `综合 / 实时 / 找人` 三 Tab（`HorizontalPager` + 连续滑移指示条）+ `全部 / 仅关注 / 仅看图 / 仅看视频` 过滤胶囊（解析后二次校验确保媒体筛选 100% 准确，所有帖子强制经过本地 `BlockRuleEntity` 屏蔽词库与黑名单拦截）；点击热搜或全应用正文 `#话题#` 直达干净聚合态（无导语卡片与主持人栏）；主页右上角放大镜直达「搜 TA 的微博」态（`searchProfile` + 移动端兜底）。
 * **关注 / 粉丝关系管理页（`ui/profile/RelationListScreen.kt`，Phase 3A 已落地）：** 顶栏 `← @昵称` + `关注 / 粉丝` 双 Tab（`HorizontalPager` + 连续滑移指示条），对接 `weibo.com/ajax/friendships/friends`（`relate=fans`）及移动端 `231051_-_followers/fans` 容器兜底，准确展示「互相关注 / 已关注 / 关注」状态（取关二次确认防误触），查看自己关注列表时支持通过 `OjoModalBottomSheet` 勾选调整关注分组；用户主页与侧边栏「关注 / 粉丝」数字入口均已全量串联。
-* **个人归档与关系管理（三合一「我的互动」分页页）：** 侧边栏按「个人主页 → 我的评论 → 我的点赞 → 我的收藏 → 屏蔽词与降噪」排布，点击评论/点赞/收藏直达统一 `MyInteractionsScreen`（`HorizontalPager` + 连续滑移指示条；空态首次加载/重试与顶部下拉刷新严格互斥，保证任意时刻最多仅出现一处 4 团子波浪指示器），分别提供「我的评论」（对接 `m.weibo.cn/message/myCmt` 主通道 + `weibo.com/ajax/message/myCmt` 备用通道，兼容 `data == false` 空响应 + 删除确认闭环）、「我的点赞」（信息流点赞真实落库 Room + 远端三通道探测 + 本地已赞强制置顶合并 + 取消点赞同步）与「我的收藏」（复用 `FeedPostItem` + 取消收藏同步）。
+* **个人归档与关系管理（三合一「我的互动」分页页）：** 侧边栏按「个人主页 → 我的评论 → 我的点赞 → 我的收藏 → 屏蔽词与降噪」排布，点击评论/点赞/收藏直达统一 `MyInteractionsScreen`（`HorizontalPager` + 连续滑移指示条；空态首次加载/重试与顶部下拉刷新严格互斥，保证任意时刻最多仅出现一处 4 团子波浪指示器），分别提供「我的评论」（对接 `m.weibo.cn/message/myCmt` 主通道 + `weibo.com/ajax/message/myCmt` 备用通道，兼容 `data == false` 空响应 + 删除确认闭环；点击原博摘要卡片直接构造占位 `PostEntity` 压入详情页路由栈打开 `PostDetailScreen`，保持 `MyInteractionsScreen` 挂载态确保返回精准回到原 Tab 与滚动位置）、「我的点赞」（信息流点赞真实落库 Room + 远端三通道探测 + 本地已赞强制置顶合并 + 取消点赞同步）与「我的收藏」（复用 `FeedPostItem` + 取消收藏同步）。
 
 ### 模块六：AI 悬浮助手与多媒体预处理
 

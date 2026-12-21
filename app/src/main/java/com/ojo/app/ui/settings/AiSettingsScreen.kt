@@ -106,6 +106,7 @@ import com.ojo.app.data.ai.SystemAiDispatcherRegistry
 import com.ojo.app.data.ai.XiaoAiIconLoader
 import com.ojo.app.ui.components.OjoDangoAiIcon
 import com.ojo.app.ui.components.OjoDangoWaveLoadingIndicator
+import com.ojo.app.ui.components.OjoDialogTokens
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -515,6 +516,11 @@ fun AiSettingsScreen(
     if (deletingNode != null) {
         AlertDialog(
             onDismissRequest = { nodeToDelete = null },
+            shape = OjoDialogTokens.DialogShape,
+            tonalElevation = OjoDialogTokens.DialogTonalElevation,
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            titleContentColor = MaterialTheme.colorScheme.onSurface,
+            textContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
             title = { Text("删除节点") },
             text = {
                 Text("确定删除自定义 API 节点「${deletingNode.name.ifBlank { deletingNode.modelName }}」吗？")
@@ -563,6 +569,11 @@ fun AiSettingsScreen(
     if (showAllTextOnlyExitDialog) {
         AlertDialog(
             onDismissRequest = { showAllTextOnlyExitDialog = false },
+            shape = OjoDialogTokens.DialogShape,
+            tonalElevation = OjoDialogTokens.DialogTonalElevation,
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            titleContentColor = MaterialTheme.colorScheme.onSurface,
+            textContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
             title = { Text("未启用多模态识图模型") },
             text = {
                 Text("当前未启用支持识图的多模态模型，含图或视频微博将无法使用 AI 识图。")
@@ -1598,6 +1609,11 @@ private fun CustomApiGuideDialog(
 
     AlertDialog(
         onDismissRequest = onDismissRequest,
+        shape = OjoDialogTokens.DialogShape,
+        tonalElevation = OjoDialogTokens.DialogTonalElevation,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        titleContentColor = MaterialTheme.colorScheme.onSurface,
+        textContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
         properties = DialogProperties(
             dismissOnBackPress = !requireCountdown || remainingSeconds == 0,
             dismissOnClickOutside = !requireCountdown || remainingSeconds == 0,
@@ -1800,6 +1816,11 @@ private fun AiQuickPromptEditorDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        shape = OjoDialogTokens.DialogShape,
+        tonalElevation = OjoDialogTokens.DialogTonalElevation,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        titleContentColor = MaterialTheme.colorScheme.onSurface,
+        textContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
         title = { Text(if (initialPrompt != null) "编辑快捷指令" else "新增快捷指令") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {

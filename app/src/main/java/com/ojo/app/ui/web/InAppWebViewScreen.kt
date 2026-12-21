@@ -76,6 +76,8 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.zIndex
 import com.ojo.app.data.feed.WeiboWebLinkHelper
 import com.ojo.app.diagnostics.OjoAppLogger
+import com.ojo.app.ui.components.OjoDialogTokens
+import com.ojo.app.ui.components.ojoDropdownMenuBorder
 import com.ojo.app.ui.components.rememberDisplayCornerRadius
 import kotlinx.coroutines.delay
 
@@ -352,6 +354,11 @@ fun InAppWebViewScreen(
                             DropdownMenu(
                                 expanded = showMoreMenu,
                                 onDismissRequest = { showMoreMenu = false },
+                                shape = OjoDialogTokens.DropdownMenuShape,
+                                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                tonalElevation = OjoDialogTokens.DropdownMenuTonalElevation,
+                                shadowElevation = OjoDialogTokens.DropdownMenuShadowElevation,
+                                border = ojoDropdownMenuBorder(),
                             ) {
                                 DropdownMenuItem(
                                     text = { Text("刷新页面") },

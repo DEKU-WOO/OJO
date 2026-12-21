@@ -86,6 +86,8 @@ import com.ojo.app.data.ai.AiQuickPrompt
 import com.ojo.app.data.ai.AiWireMessage
 import com.ojo.app.data.db.entity.PostEntity
 import com.ojo.app.ui.components.OjoDangoWaveLoadingIndicator
+import com.ojo.app.ui.components.OjoDialogTokens
+import com.ojo.app.ui.components.ojoDropdownMenuBorder
 import com.ojo.app.ui.components.OjoMarkdownText
 import com.ojo.app.ui.components.rememberDisplayCornerRadius
 import kotlinx.coroutines.CancellationException
@@ -545,6 +547,11 @@ fun AiAssistantBottomSheet(
                                 DropdownMenu(
                                     expanded = showNodeMenu,
                                     onDismissRequest = { showNodeMenu = false },
+                                    shape = OjoDialogTokens.DropdownMenuShape,
+                                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    tonalElevation = OjoDialogTokens.DropdownMenuTonalElevation,
+                                    shadowElevation = OjoDialogTokens.DropdownMenuShadowElevation,
+                                    border = ojoDropdownMenuBorder(),
                                 ) {
                                     enabledNodes.forEach { candidate ->
                                         val isSelected = candidate.id == (overrideNodeId ?: activeNode?.id)

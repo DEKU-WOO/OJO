@@ -190,6 +190,8 @@ import com.ojo.app.ui.components.LocalOnOpenWebUrl
 import com.ojo.app.ui.components.LocalOnTopicClick
 import com.ojo.app.ui.components.LongImageShareSheet
 import com.ojo.app.ui.components.OjoDangoWaveLoadingIndicator
+import com.ojo.app.ui.components.OjoDialogTokens
+import com.ojo.app.ui.components.OjoSnackbarHost
 import com.ojo.app.ui.components.OjoDrawerContent
 import com.ojo.app.ui.components.OjoModalBottomSheet
 import com.ojo.app.ui.components.OjoParallaxDrawerLayout
@@ -1561,7 +1563,9 @@ fun OjoHomeScreen(
         }
 
         SharedTransitionLayout(
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier
+                .fillMaxSize()
+                .zIndex(if (navStack.isNotEmpty()) 15f else 0f),
         ) {
             AnimatedContent(
                 targetState = navStack.lastOrNull(),
@@ -1630,10 +1634,7 @@ fun OjoHomeScreen(
                 containerColor = MaterialTheme.colorScheme.background,
                 contentWindowInsets = WindowInsets(0, 0, 0, 0),
                 snackbarHost = {
-                    SnackbarHost(
-                        hostState = snackbarHostState,
-                        modifier = Modifier.navigationBarsPadding(),
-                    )
+                    OjoSnackbarHost(hostState = snackbarHostState)
                 },
             ) { innerPadding ->
                 Box(
@@ -2299,9 +2300,10 @@ fun OjoHomeScreen(
         }
 
         AnimatedVisibility(
-            visible = activeInteractionsTab != null && navStack.isEmpty(),
+            visible = activeInteractionsTab != null,
             enter = slideInHorizontally(initialOffsetX = { it / 3 }) + fadeIn(),
             exit = slideOutHorizontally(targetOffsetX = { it / 3 }) + fadeOut(),
+            modifier = Modifier.zIndex(if (navStack.isEmpty()) 10f else 0f),
         ) {
             val initialTab = activeInteractionsTab ?: 0
             MyInteractionsScreen(
@@ -2309,6 +2311,7 @@ fun OjoHomeScreen(
                 userProfile = session.userProfile,
                 feedRepository = feedRepository,
                 onBack = { activeInteractionsTab = null },
+                isTopVisible = navStack.isEmpty(),
                 onPostClick = { post ->
                     pushDetailRoute(
                         HomeSubRoute.Detail(
@@ -2327,6 +2330,7 @@ fun OjoHomeScreen(
             visible = showSettings,
             enter = slideInHorizontally(initialOffsetX = { it / 3 }) + fadeIn(),
             exit = slideOutHorizontally(targetOffsetX = { it / 3 }) + fadeOut(),
+            modifier = Modifier.zIndex(20f),
         ) {
             OjoSettingsScreen(
                 feedRepository = feedRepository,
@@ -2531,7 +2535,11 @@ fun OjoHomeScreen(
     if (showKeywordBlockDialog) {
         AlertDialog(
             onDismissRequest = { showKeywordBlockDialog = false },
+            shape = OjoDialogTokens.DialogShape,
+            tonalElevation = OjoDialogTokens.DialogTonalElevation,
             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            titleContentColor = MaterialTheme.colorScheme.onSurface,
+            textContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
             title = { Text("添加本地屏蔽关键词") },
             text = {
                 OutlinedTextField(

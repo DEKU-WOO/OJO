@@ -75,6 +75,7 @@ import com.ojo.app.data.backup.ParsedBackupEnvelope
 import com.ojo.app.data.backup.RestoreMode
 import com.ojo.app.data.backup.WebDavConfig
 import com.ojo.app.ui.components.OjoDangoWaveLoadingIndicator
+import com.ojo.app.ui.components.OjoDialogTokens
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -866,6 +867,11 @@ private fun SetEncryptionPasswordDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        shape = OjoDialogTokens.DialogShape,
+        tonalElevation = OjoDialogTokens.DialogTonalElevation,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        titleContentColor = MaterialTheme.colorScheme.onSurface,
+        textContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
         title = {
             Text(if (hasExisting) "修改备份加密密码" else "设置备份加密密码")
         },
@@ -959,6 +965,11 @@ private fun RestoreConfirmDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        shape = OjoDialogTokens.DialogShape,
+        tonalElevation = OjoDialogTokens.DialogTonalElevation,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        titleContentColor = MaterialTheme.colorScheme.onSurface,
+        textContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
         title = {
             Text("恢复${request.sourceLabel}")
         },
