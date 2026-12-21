@@ -719,7 +719,11 @@ object WeiboFeedParser {
         val mediaList = parseMediaList(raw)
         val hasVideo = mediaList.any { it.type == MediaType.VIDEO }
 
-        val textHtml = raw.str("text").ifBlank { raw.str("text_raw") }
+        val rawTextHtml = raw.str("text").ifBlank { raw.str("text_raw") }
+        val textHtml = WeiboWebLinkHelper.enrichHtmlWithUrlStruct(
+            rawHtml = rawTextHtml,
+            urlStruct = raw["url_struct"] as? JsonArray,
+        )
         val rawPlain = raw.str("text_raw")
         val explicitLongText = raw.boolValue("isLongText", "is_long_text") == true
         val (cleanedBody, isLongText) = cleanWeiboBody(
@@ -779,7 +783,11 @@ object WeiboFeedParser {
         val authorName = user?.str("screen_name", "name")?.trim().orEmpty().ifBlank { "原微博作者" }
         val rtMedia = parseMediaList(raw)
         val rtHasVideo = rtMedia.any { it.type == MediaType.VIDEO }
-        val textHtml = raw.str("text").ifBlank { raw.str("text_raw") }
+        val rawTextHtml = raw.str("text").ifBlank { raw.str("text_raw") }
+        val textHtml = WeiboWebLinkHelper.enrichHtmlWithUrlStruct(
+            rawHtml = rawTextHtml,
+            urlStruct = raw["url_struct"] as? JsonArray,
+        )
         val rawPlain = raw.str("text_raw")
         val explicitLongText = raw.boolValue("isLongText", "is_long_text") == true
         val (rawCleanedPlain, isLongText) = cleanWeiboBody(

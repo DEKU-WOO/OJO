@@ -150,6 +150,7 @@ import com.ojo.app.data.detail.DetailTab
 import com.ojo.app.data.detail.WeiboCommentItem
 import com.ojo.app.data.detail.WeiboRepostItem
 import com.ojo.app.data.feed.WeiboFeedParser
+import com.ojo.app.data.feed.WeiboWebLinkHelper
 import com.ojo.app.ui.components.FallbackMediaAsyncImage
 import com.ojo.app.ui.components.InlineVideoCard
 import com.ojo.app.ui.ai.LocalAiEnabled
@@ -165,6 +166,7 @@ import com.ojo.app.ui.components.formatCount
 import com.ojo.app.ui.components.formatRelativeTime
 import com.ojo.app.ui.components.LocalOnTopicClick
 import com.ojo.app.ui.components.highlightWeiboText
+import com.ojo.app.ui.components.weiboLinkInlineContent
 import com.ojo.app.ui.components.rememberDisplayCornerRadius
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -994,8 +996,21 @@ private fun DetailPostHeaderBody(
         if (videoItem != null) WeiboFeedParser.stripTrailingVideoLinkSuffix(base) else base
     }
     val onTopicClick = LocalOnTopicClick.current
-    val annotatedBody = remember(displayBody, accentColor, onTopicClick) {
-        highlightWeiboText(displayBody, accentColor, onTopicClick)
+    val context = LocalContext.current
+    val activeHtml = remember(post.textHtml, post.longTextHtml) {
+        if (!post.longTextHtml.isNullOrBlank()) post.longTextHtml else post.textHtml
+    }
+    val webLinks = remember(activeHtml) {
+        WeiboWebLinkHelper.extractWebLinks(activeHtml)
+    }
+    val annotatedBody = remember(displayBody, accentColor, onTopicClick, webLinks, context) {
+        highlightWeiboText(
+            text = displayBody,
+            accentColor = accentColor,
+            onTopicClick = onTopicClick,
+            webLinks = webLinks,
+            onWebLinkClick = { url -> WeiboWebLinkHelper.openWebUrl(context, url) },
+        )
     }
     val retweeted = remember(post.retweetedJson) {
         post.retweetedJson?.takeIf { it.isNotBlank() }?.let { raw ->
@@ -1103,6 +1118,7 @@ private fun DetailPostHeaderBody(
             Spacer(modifier = Modifier.height(14.dp))
             Text(
                 text = annotatedBody,
+                inlineContent = if (webLinks.isNotEmpty()) weiboLinkInlineContent(accentColor) else emptyMap(),
                 style = MaterialTheme.typography.bodyLarge.copy(
                     fontSize = 15.5.sp,
                     lineHeight = 24.sp,
