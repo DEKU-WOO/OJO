@@ -1010,8 +1010,7 @@ private fun AiNodeCard(
                         )
                         val statusText = when {
                             isChecking -> "检测中…"
-                            node.healthStatus == AiHealthStatus.RED ->
-                                node.lastError?.takeIf { it.isNotBlank() } ?: "连接异常"
+                            node.healthStatus == AiHealthStatus.RED -> "异常"
                             node.latencyMs != null -> "${node.latencyMs}ms"
                             else -> "未检测"
                         }
@@ -1038,6 +1037,17 @@ private fun AiNodeCard(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
+                    if (!isChecking && node.healthStatus == AiHealthStatus.RED && !node.lastError.isNullOrBlank()) {
+                        Spacer(modifier = Modifier.height(3.dp))
+                        Text(
+                            text = node.lastError,
+                            fontSize = 11.5.sp,
+                            lineHeight = 15.sp,
+                            color = statusColor,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
 
                 Spacer(modifier = Modifier.width(8.dp))

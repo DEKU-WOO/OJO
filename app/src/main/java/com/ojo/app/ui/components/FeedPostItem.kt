@@ -394,25 +394,36 @@ fun FeedPostItem(
         }
 
         // Full-bleed horizontal media gallery aligned to content left edge (70.dp)
-        // 3-tier aspect ratio (4:3 / 1:1 / 3:4) + fixed 186.dp height + 82% max content width cap
+        // Unified base width (80% of content column) + 3-tier aspect ratio (4:3 / 1:1 / 3:4)
+        // Fixed gallery row height across mixed ratios to prevent vertical jumping during horizontal scroll
         if (imageItems.isNotEmpty()) {
             Spacer(modifier = Modifier.height(10.dp))
             BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
                 val maxContentWidth = (maxWidth - 70.dp - 20.dp).coerceAtLeast(160.dp)
-                val maxCardWidth = (maxContentWidth * 0.82f).coerceAtLeast(120.dp)
+                val baseWidth = (maxContentWidth * GALLERY_BASE_WIDTH_FRACTION).coerceAtLeast(120.dp)
+                val maxItemHeight = FEED_GALLERY_MAX_ITEM_HEIGHT
+                val galleryHeight = remember(imageItems, baseWidth) {
+                    imageItems.maxOf { resolveGalleryItemHeight(it, baseWidth, maxItemHeight) }
+                }
                 LazyRow(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(galleryHeight),
                     contentPadding = PaddingValues(start = 70.dp, end = 20.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
                     itemsIndexed(
                         items = imageItems,
                         key = { index, item -> "${post.id}_img_${index}_${item.bmiddleUrl}" },
                     ) { index, media ->
+                        val itemHeight = remember(media.width, media.height, baseWidth) {
+                            resolveGalleryItemHeight(media, baseWidth, maxItemHeight)
+                        }
                         PostMediaCard(
                             media = media,
-                            galleryHeight = 186.dp,
-                            maxCardWidth = maxCardWidth,
+                            cardWidth = baseWidth,
+                            cardHeight = itemHeight,
                             cornerRadius = 12.dp,
                             onClick = if (onImageClick != null) {
                                 { onImageClick(imageItems, index) }
@@ -754,23 +765,33 @@ internal fun RepostBlock(
                 }
             }
 
-            // Horizontal image gallery inside repost: 3-tier ratio (4:3 / 1:1 / 3:4), 158.dp height, 82% width cap
+            // Horizontal image gallery inside repost: unified 80% base width + 3-tier ratio + fixed max row height
             if (repostImages.isNotEmpty()) {
                 Spacer(modifier = Modifier.height(10.dp))
                 BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-                    val maxCardWidth = (maxWidth * 0.82f).coerceAtLeast(110.dp)
+                    val baseWidth = (maxWidth * GALLERY_BASE_WIDTH_FRACTION).coerceAtLeast(110.dp)
+                    val maxItemHeight = REPOST_GALLERY_MAX_ITEM_HEIGHT
+                    val galleryHeight = remember(repostImages, baseWidth) {
+                        repostImages.maxOf { resolveGalleryItemHeight(it, baseWidth, maxItemHeight) }
+                    }
                     LazyRow(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(galleryHeight),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
                         itemsIndexed(
                             items = repostImages,
                             key = { idx, item -> "rt_${repost.id}_${idx}_${item.bmiddleUrl}" },
                         ) { idx, img ->
+                            val itemHeight = remember(img.width, img.height, baseWidth) {
+                                resolveGalleryItemHeight(img, baseWidth, maxItemHeight)
+                            }
                             PostMediaCard(
                                 media = img,
-                                galleryHeight = 158.dp,
-                                maxCardWidth = maxCardWidth,
+                                cardWidth = baseWidth,
+                                cardHeight = itemHeight,
                                 cornerRadius = 10.dp,
                                 onClick = if (onImageClick != null) {
                                     { onImageClick(repostImages, idx) }
@@ -909,21 +930,16 @@ private fun ExternalLinkSummaryCard(
 @Composable
 internal fun PostMediaCard(
     media: PostMediaItem,
-    galleryHeight: Dp,
-    maxCardWidth: Dp,
+    cardWidth: Dp,
+    cardHeight: Dp,
     cornerRadius: Dp = 12.dp,
     onClick: (() -> Unit)? = null,
     onDownloadClick: () -> Unit,
 ) {
-    val cardWidth = remember(media.width, media.height, galleryHeight, maxCardWidth) {
-        val displayRatio = resolveGalleryAspectRatio(media.width, media.height)
-        minOf(galleryHeight * displayRatio, maxCardWidth)
-    }
-
     Box(
         modifier = Modifier
             .width(cardWidth)
-            .height(galleryHeight)
+            .height(cardHeight)
             .clip(RoundedCornerShape(cornerRadius))
             .background(MaterialTheme.colorScheme.surfaceContainer)
             .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier),
@@ -1072,11 +1088,14 @@ internal fun InlineVideoCard(
     )
     val isMutedDisplay = if (isBoundToThisPost) playerState.isMuted else true
     val isEndedHere = isBoundToThisPost && playerState.isEnded
+    val displayRatio = remember(video.width, video.height) {
+        resolveInlineVideoAspectRatio(video.width, video.height)
+    }
 
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .aspectRatio(16f / 9f)
+            .aspectRatio(displayRatio)
             .clip(RoundedCornerShape(12.dp))
             .background(MaterialTheme.colorScheme.surfaceContainerHigh)
             .clickable {
@@ -1120,6 +1139,9 @@ internal fun InlineVideoCard(
                         }
                     },
                     update = { pv ->
+                        if (pv.resizeMode != AspectRatioFrameLayout.RESIZE_MODE_ZOOM) {
+                            pv.resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                        }
                         if (pv.player !== activePlayer) {
                             pv.player = activePlayer
                         }
@@ -1387,6 +1409,28 @@ private fun FeedActionCustomButton(
             color = tint,
         )
     }
+}
+
+internal const val GALLERY_BASE_WIDTH_FRACTION = 0.80f
+internal val FEED_GALLERY_MAX_ITEM_HEIGHT: Dp = 360.dp
+internal val REPOST_GALLERY_MAX_ITEM_HEIGHT: Dp = 310.dp
+
+internal fun resolveInlineVideoAspectRatio(width: Int, height: Int): Float {
+    val rawRatio = if (width > 0 && height > 0) {
+        width.toFloat() / height.toFloat()
+    } else {
+        16f / 9f
+    }
+    return rawRatio.coerceIn(3f / 4f, 16f / 9f)
+}
+
+internal fun resolveGalleryItemHeight(
+    media: PostMediaItem,
+    baseWidth: Dp,
+    maxItemHeight: Dp,
+): Dp {
+    val displayRatio = resolveGalleryAspectRatio(media.width, media.height)
+    return (baseWidth / displayRatio).coerceAtMost(maxItemHeight)
 }
 
 private fun resolveGalleryAspectRatio(width: Int, height: Int): Float {

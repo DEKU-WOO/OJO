@@ -15,13 +15,11 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
-import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import java.io.InterruptedIOException
 import java.net.ConnectException
@@ -171,8 +169,8 @@ class AiHealthChecker(
 
             // Decide whether to fall back to text-only probe or fail fast
             if (!shouldFallbackToTextProbe(visionResp)) {
-                val errMsg = extractConciseHttpError(visionResp.code, visionResp.body)
-                OjoAppLogger.w(TAG, "节点体检熔断(${node.name}): $errMsg")
+                val formatted = AiErrorFormatter.parseAndFormatHttpError(visionResp.code, visionResp.body)
+                OjoAppLogger.w(TAG, "节点体检熔断(${node.name}): ${formatted.logSummary}")
                 return@withContext finishResult(
                     nodeId = node.id,
                     persistResult = persistResult,
@@ -181,7 +179,7 @@ class AiHealthChecker(
                         status = AiHealthStatus.RED,
                         latencyMs = visionLatency,
                         detectedVision = null,
-                        errorMessage = errMsg,
+                        errorMessage = formatted.displayMessage,
                         checkedAt = checkedAt,
                     ),
                 )
@@ -230,8 +228,8 @@ class AiHealthChecker(
                 )
             }
 
-            val errMsg = extractConciseHttpError(textResp.code, textResp.body)
-            OjoAppLogger.w(TAG, "纯文本回退体检仍失败(${node.name}): $errMsg")
+            val formatted = AiErrorFormatter.parseAndFormatHttpError(textResp.code, textResp.body)
+            OjoAppLogger.w(TAG, "纯文本回退体检仍失败(${node.name}): ${formatted.logSummary}")
             finishResult(
                 nodeId = node.id,
                 persistResult = persistResult,
@@ -240,7 +238,7 @@ class AiHealthChecker(
                     status = AiHealthStatus.RED,
                     latencyMs = textLatency,
                     detectedVision = null,
-                    errorMessage = errMsg,
+                    errorMessage = formatted.displayMessage,
                     checkedAt = checkedAt,
                 ),
             )
@@ -454,36 +452,7 @@ class AiHealthChecker(
         is SocketTimeoutException, is InterruptedIOException -> "连接超时"
         is ConnectException -> "连接被拒绝"
         is SSLException -> "SSL 握手失败"
-        else -> t.message?.take(32)?.ifBlank { "网络异常" } ?: "网络异常"
-    }
-
-    private fun extractConciseHttpError(code: Int, body: String): String = when (code) {
-        401 -> "401 密钥无效"
-        403 -> "403 权限不足"
-        404 -> "404 模型不存在"
-        429 -> "429 额度不足"
-        in 500..599 -> "$code 服务异常"
-        else -> {
-            val detail = extractJsonErrorMessage(body)
-            if (detail.isNotBlank()) {
-                val safeDetail = OjoAppLogger.redact(detail).replace('\n', ' ').trim()
-                val short = if (safeDetail.length > 36) safeDetail.take(36) + "…" else safeDetail
-                "$code $short"
-            } else {
-                "$code 请求失败"
-            }
-        }
-    }
-
-    private fun extractJsonErrorMessage(body: String): String {
-        if (body.isBlank()) return ""
-        val root = runCatching { json.parseToJsonElement(body).jsonObject }.getOrNull() ?: return ""
-        val errEl = root["error"]
-        return when (errEl) {
-            is JsonObject -> errEl["message"]?.jsonPrimitive?.contentOrNull.orEmpty()
-            is JsonPrimitive -> errEl.contentOrNull.orEmpty()
-            else -> root["message"]?.jsonPrimitive?.contentOrNull.orEmpty()
-        }
+        else -> OjoAppLogger.redact(t.message.orEmpty()).take(48).ifBlank { "网络异常" }
     }
 
     companion object {

@@ -15,7 +15,6 @@ import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import okhttp3.Call
 import okhttp3.MediaType.Companion.toMediaType
@@ -157,24 +156,24 @@ class AiChatEngine(
 
             var emittedAnyByte = false
             try {
-                val result = executeAndParseStream(
+                val streamError = executeAndParseStream(
                     call = call,
                     onFirstByte = { emittedAnyByte = true },
                     onReasoningDelta = onReasoningDelta,
                     onContentDelta = onContentDelta,
                 )
-                if (result == null) {
+                if (streamError == null) {
                     OjoAppLogger.i(TAG, "AI 流式输出完成: ${node.name} (${node.modelName})")
                     onCompleted(node)
                     return@withContext
                 } else {
-                    lastErrorMsg = result
-                    OjoAppLogger.w(TAG, "AI 节点响应异常(${node.name}): $result")
+                    lastErrorMsg = streamError.displayMessage
+                    OjoAppLogger.w(TAG, "AI 节点响应异常(${node.name}): ${streamError.logSummary}")
                     if (!emittedAnyByte && index < candidates.lastIndex) {
-                        onFailover(node, candidates[index + 1], result)
+                        onFailover(node, candidates[index + 1], streamError.displayMessage)
                         continue
                     }
-                    onError(result, node)
+                    onError(streamError.displayMessage, node)
                     return@withContext
                 }
             } catch (cancel: CancellationException) {
@@ -202,18 +201,18 @@ class AiChatEngine(
     }
 
     /**
-     * Returns `null` on clean stream completion, or a concise Chinese error message on HTTP/body failure.
+     * Returns `null` on clean stream completion, or a structured [AiFormattedHttpError] on HTTP/body failure.
      */
     private suspend fun executeAndParseStream(
         call: Call,
         onFirstByte: () -> Unit,
         onReasoningDelta: suspend (String) -> Unit,
         onContentDelta: suspend (String) -> Unit,
-    ): String? {
+    ): AiFormattedHttpError? {
         call.execute().use { response ->
             if (!response.isSuccessful) {
                 val errBody = runCatching { response.body.string() }.getOrDefault("")
-                return extractConciseHttpError(response.code, errBody)
+                return AiErrorFormatter.parseAndFormatHttpError(response.code, errBody)
             }
 
             val contentType = response.header("Content-Type").orEmpty().lowercase()
@@ -238,8 +237,8 @@ class AiChatEngine(
                     }
                     if (data.isEmpty()) continue
                     val parsed = parseSseChunk(data)
-                    if (parsed.errorMessage != null) {
-                        return parsed.errorMessage
+                    if (parsed.error != null) {
+                        return parsed.error
                     }
                     if (!parsed.reasoning.isNullOrEmpty()) {
                         onFirstByte()
@@ -252,8 +251,8 @@ class AiChatEngine(
                 } else if (line.startsWith("{") && !receivedDone) {
                     // Some proxies emit plain JSON error body without SSE prefix
                     val parsed = parseSseChunk(line)
-                    if (parsed.errorMessage != null) {
-                        return parsed.errorMessage
+                    if (parsed.error != null) {
+                        return parsed.error
                     }
                     if (!parsed.content.isNullOrEmpty()) {
                         onFirstByte()
@@ -270,15 +269,15 @@ class AiChatEngine(
         onFirstByte: () -> Unit,
         onReasoningDelta: suspend (String) -> Unit,
         onContentDelta: suspend (String) -> Unit,
-    ): String? {
-        if (bodyText.isBlank()) return "接口返回空响应"
+    ): AiFormattedHttpError? {
+        if (bodyText.isBlank()) return simpleStreamError("接口返回空响应")
         val root = runCatching { json.parseToJsonElement(bodyText).jsonObject }.getOrNull()
-            ?: return "响应格式无效"
-        val errMsg = extractJsonErrorMessage(root)
-        if (errMsg.isNotBlank()) return errMsg
+            ?: return simpleStreamError("响应格式无效")
+        val inlineErr = AiErrorFormatter.parseInlineJsonError(root)
+        if (inlineErr != null) return inlineErr
 
-        val choices = root["choices"] as? JsonArray ?: return "响应缺少 choices 字段"
-        val first = choices.firstOrNull() as? JsonObject ?: return "模型未返回内容"
+        val choices = root["choices"] as? JsonArray ?: return simpleStreamError("响应缺少 choices 字段")
+        val first = choices.firstOrNull() as? JsonObject ?: return simpleStreamError("模型未返回内容")
         val message = first["message"] as? JsonObject ?: first["delta"] as? JsonObject
         val reasoning = message?.get("reasoning_content")?.let { it as? JsonPrimitive }?.contentOrNull
             ?: message?.get("reasoning")?.let { it as? JsonPrimitive }?.contentOrNull
@@ -298,15 +297,15 @@ class AiChatEngine(
     private data class SseDelta(
         val reasoning: String? = null,
         val content: String? = null,
-        val errorMessage: String? = null,
+        val error: AiFormattedHttpError? = null,
     )
 
     private fun parseSseChunk(jsonPayload: String): SseDelta {
         val root = runCatching { json.parseToJsonElement(jsonPayload).jsonObject }.getOrNull()
             ?: return SseDelta()
-        val err = extractJsonErrorMessage(root)
-        if (err.isNotBlank()) {
-            return SseDelta(errorMessage = err)
+        val inlineErr = AiErrorFormatter.parseInlineJsonError(root)
+        if (inlineErr != null) {
+            return SseDelta(error = inlineErr)
         }
         val choices = root["choices"] as? JsonArray ?: return SseDelta()
         val first = choices.firstOrNull() as? JsonObject ?: return SseDelta()
@@ -317,6 +316,13 @@ class AiChatEngine(
         val content = (delta["content"] as? JsonPrimitive)?.contentOrNull
         return SseDelta(reasoning = reasoning, content = content)
     }
+
+    private fun simpleStreamError(message: String): AiFormattedHttpError =
+        AiFormattedHttpError(
+            displayMessage = message,
+            logSummary = message,
+            parsed = AiParsedError(message = message),
+        )
 
     private fun buildChatRequestJson(
         model: String,
@@ -370,36 +376,7 @@ class AiChatEngine(
         is SocketTimeoutException, is InterruptedIOException -> "连接超时"
         is ConnectException -> "连接被拒绝"
         is SSLException -> "SSL 握手失败"
-        else -> OjoAppLogger.redact(t.message.orEmpty()).take(40).ifBlank { "网络异常" }
-    }
-
-    private fun extractConciseHttpError(code: Int, body: String): String = when (code) {
-        401 -> "401 密钥无效"
-        403 -> "403 权限不足"
-        404 -> "404 模型或路径不存在"
-        429 -> "429 额度不足或限流"
-        in 500..599 -> "$code 服务暂时异常"
-        else -> {
-            val detail = runCatching { json.parseToJsonElement(body).jsonObject }
-                .getOrNull()
-                ?.let { extractJsonErrorMessage(it) }
-                .orEmpty()
-            if (detail.isNotBlank()) {
-                val safe = OjoAppLogger.redact(detail).replace('\n', ' ').trim()
-                "$code ${if (safe.length > 42) safe.take(42) + "…" else safe}"
-            } else {
-                "$code 请求失败"
-            }
-        }
-    }
-
-    private fun extractJsonErrorMessage(root: JsonObject): String {
-        val errEl = root["error"] ?: return ""
-        return when (errEl) {
-            is JsonObject -> errEl["message"]?.jsonPrimitive?.contentOrNull.orEmpty()
-            is JsonPrimitive -> errEl.contentOrNull.orEmpty()
-            else -> ""
-        }
+        else -> OjoAppLogger.redact(t.message.orEmpty()).take(48).ifBlank { "网络异常" }
     }
 
     companion object {

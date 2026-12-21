@@ -166,8 +166,11 @@ import com.ojo.app.ui.components.rememberOjoSelectionController
 import com.ojo.app.ui.components.OjoStatusBarScrim
 import com.ojo.app.ui.components.OjoThumbUpIcon
 import com.ojo.app.ui.components.OjoVerifiedBadge
+import com.ojo.app.ui.components.FEED_GALLERY_MAX_ITEM_HEIGHT
+import com.ojo.app.ui.components.GALLERY_BASE_WIDTH_FRACTION
 import com.ojo.app.ui.components.PostMediaCard
 import com.ojo.app.ui.components.RepostBlock
+import com.ojo.app.ui.components.resolveGalleryItemHeight
 import com.ojo.app.ui.components.formatCount
 import com.ojo.app.ui.components.formatRelativeTime
 import com.ojo.app.ui.components.LocalOnOpenWebUrl
@@ -1218,20 +1221,30 @@ private fun DetailPostHeaderBody(
             Spacer(modifier = Modifier.height(12.dp))
             BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
                 val maxContentWidth = (maxWidth - 40.dp).coerceAtLeast(160.dp)
-                val maxCardWidth = (maxContentWidth * 0.84f).coerceAtLeast(120.dp)
+                val baseWidth = (maxContentWidth * GALLERY_BASE_WIDTH_FRACTION).coerceAtLeast(120.dp)
+                val maxItemHeight = FEED_GALLERY_MAX_ITEM_HEIGHT
+                val galleryHeight = remember(imageItems, baseWidth) {
+                    imageItems.maxOf { resolveGalleryItemHeight(it, baseWidth, maxItemHeight) }
+                }
                 LazyRow(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(galleryHeight),
                     contentPadding = PaddingValues(horizontal = 20.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
                     itemsIndexed(
                         items = imageItems,
                         key = { index, item -> "detail_${post.id}_img_${index}_${item.bmiddleUrl}" },
                     ) { index, media ->
+                        val itemHeight = remember(media.width, media.height, baseWidth) {
+                            resolveGalleryItemHeight(media, baseWidth, maxItemHeight)
+                        }
                         PostMediaCard(
                             media = media,
-                            galleryHeight = 208.dp,
-                            maxCardWidth = maxCardWidth,
+                            cardWidth = baseWidth,
+                            cardHeight = itemHeight,
                             cornerRadius = 12.dp,
                             onClick = { onOpenImageViewer(imageItems, index) },
                             onDownloadClick = { onDownloadImage(media) },
