@@ -95,12 +95,13 @@ object OjoAppLogger {
         """(?i)(cookie\s*[:=]\s*)[A-Za-z0-9_\-.%=~+/]+(?:;\s*[A-Za-z0-9_\-.]+=[^;\s\r\n"']+)*""",
     )
     private val REDACT_KV_PARAMS = Regex(
-        """(?i)\b(SUB|SUBP|WBPSESS|XSRF-TOKEN|_T_WM|ALC|SCF|SSOLoginState|st|api_key|apiKey|access_token|secret|password|appPassword)\s*=\s*[^;&\s"',}\]]+""",
+        """(?i)\b(SUB|SUBP|WBPSESS|XSRF-TOKEN|_T_WM|ALC|SCF|SSOLoginState|st|api[_-]?key|apiKey|access_token|secret|password|appPassword)\s*[:=]\s*(?:Bearer\s+)?[^;&\s"',}\]]+""",
     )
     private val REDACT_JSON_KEYS = Regex(
-        """(?i)("?(?:cookie|api_key|apiKey|access_token|token|password|appPassword|st|SUB|SUBP|WBPSESS|XSRF-TOKEN)"?\s*:\s*")[^"]*(")""",
+        """(?i)("?(?:cookie|api[_-]?key|apiKey|access_token|token|password|appPassword|st|SUB|SUBP|WBPSESS|XSRF-TOKEN)"?\s*:\s*")[^"]*(")""",
     )
     private val REDACT_SK_KEY = Regex("""\bsk-[A-Za-z0-9_\-]{8,}\b""")
+    private val REDACT_GEMINI_KEY = Regex("""\bAIza[0-9A-Za-z_\-]{20,}\b""")
 
     @Volatile
     private var logsDir: File? = null
@@ -174,6 +175,7 @@ object OjoAppLogger {
         out = REDACT_COOKIE_HEADER.replace(out) { "${it.groupValues[1]}***" }
         out = REDACT_KV_PARAMS.replace(out) { "${it.groupValues[1]}=***" }
         out = REDACT_SK_KEY.replace(out, "***")
+        out = REDACT_GEMINI_KEY.replace(out, "***")
         return out
     }
 

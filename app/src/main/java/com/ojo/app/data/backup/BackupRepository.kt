@@ -350,13 +350,15 @@ class BackupRepository(
             aiEnabled = aiPrefs.aiEnabled,
             aiEngineMode = if (aiPrefs.hasExplicitEngineMode) aiPrefs.aiEngineMode.storageValue else "",
             aiIncludeTopComments = aiPrefs.includeTopComments,
+            aiRoutingMode = aiPrefs.routingMode.storageValue,
+            aiLockedNodeId = aiPrefs.lockedNodeId.orEmpty(),
         )
 
         return OjoBackupPayload(
             blockRules = blockRules,
             groupPreferences = groupPrefs,
             appPreferences = appPrefs,
-            aiNodes = aiPrefs.customApiNodes,
+            aiNodes = aiPrefs.customApiNodes.map { it.toBackupItem() },
         )
     }
 
@@ -451,11 +453,14 @@ class BackupRepository(
             .take(FeedPreferencesRepository.MAX_SEARCH_HISTORY)
         feedPreferences.replaceSearchHistory(cleanHistory)
 
-        // Restore AI preferences & reserved custom API nodes (strictly excludes Weibo cookies)
+        // Restore AI preferences & custom API nodes (strictly excludes Weibo cookies)
         aiPreferences.restoreFromBackup(
+            mode = mode,
             aiEnabled = appPrefs.aiEnabled,
             aiEngineModeStorage = appPrefs.aiEngineMode,
             includeTopComments = appPrefs.aiIncludeTopComments,
+            routingModeStorage = appPrefs.aiRoutingMode,
+            lockedNodeId = appPrefs.aiLockedNodeId,
             aiNodes = payload.aiNodes,
         )
 

@@ -83,11 +83,13 @@ data class AppPreferencesBackup(
     val aiEnabled: Boolean = true,
     val aiEngineMode: String = "",
     val aiIncludeTopComments: Boolean = true,
+    val aiRoutingMode: String = "",
+    val aiLockedNodeId: String = "",
 )
 
 /**
- * Reserved schema for Phase 4 custom AI nodes (OpenAI-compatible).
- * Defaults to an empty list in Phase 3C so future backup files remain seamless.
+ * Schema for custom AI nodes (OpenAI-compatible).
+ * New fields carry defaults so Phase 3C/4A backups remain 100% backward compatible.
  */
 @Serializable
 data class AiNodeBackupItem(
@@ -96,6 +98,10 @@ data class AiNodeBackupItem(
     val baseUrl: String = "",
     val model: String = "",
     val apiKey: String = "",
+    val supportsVision: Boolean = false,
+    val visionManuallySet: Boolean = false,
+    val priority: Int = 0,
+    val isEnabled: Boolean = true,
 )
 
 enum class RestoreMode(val label: String, val description: String) {

@@ -5,7 +5,10 @@ import android.os.Build
 import coil3.ImageLoader
 import coil3.PlatformContext
 import coil3.SingletonImageLoader
+import com.ojo.app.data.ai.AiHealthChecker
+import com.ojo.app.data.ai.AiHttpClient
 import com.ojo.app.data.ai.AiPreferencesRepository
+import com.ojo.app.data.ai.AiRoutingEngine
 import com.ojo.app.data.backup.BackupRepository
 import com.ojo.app.data.cache.CachePreferencesRepository
 import com.ojo.app.data.cache.MediaDiskCacheLimit
@@ -54,6 +57,15 @@ class OjoApplication : Application(), SingletonImageLoader.Factory {
         private set
 
     lateinit var aiPreferences: AiPreferencesRepository
+        private set
+
+    lateinit var aiHttpClient: AiHttpClient
+        private set
+
+    lateinit var aiHealthChecker: AiHealthChecker
+        private set
+
+    lateinit var aiRoutingEngine: AiRoutingEngine
         private set
 
     lateinit var mediaQualityManager: MediaQualityManager
@@ -113,6 +125,12 @@ class OjoApplication : Application(), SingletonImageLoader.Factory {
         feedPreferences = FeedPreferencesRepository(this)
         updatePreferences = UpdatePreferencesRepository(this)
         aiPreferences = AiPreferencesRepository(this)
+        aiHttpClient = AiHttpClient()
+        aiHealthChecker = AiHealthChecker(
+            aiHttpClient = aiHttpClient,
+            aiPreferences = aiPreferences,
+        )
+        aiRoutingEngine = AiRoutingEngine(aiPreferences = aiPreferences)
         mediaQualityManager = MediaQualityManager(this)
         appUpdateManager = AppUpdateManager()
 

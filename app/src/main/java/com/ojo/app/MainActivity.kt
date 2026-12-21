@@ -47,6 +47,7 @@ class MainActivity : ComponentActivity() {
         val feedPreferences = app.feedPreferences
         val updatePreferences = app.updatePreferences
         val aiPreferences = app.aiPreferences
+        val aiHealthChecker = app.aiHealthChecker
         val mediaQualityManager = app.mediaQualityManager
         val appUpdateManager = app.appUpdateManager
         val sessionStorage = app.sessionStorage
@@ -131,6 +132,8 @@ class MainActivity : ComponentActivity() {
                                 cacheConfig = cacheConfig,
                                 updateConfig = updateConfig,
                                 aiPreferencesState = aiPreferencesState,
+                                aiPreferences = aiPreferences,
+                                aiHealthChecker = aiHealthChecker,
                                 updateManager = appUpdateManager,
                                 onSelectThemeMode = { mode ->
                                     OjoAppLogger.i("Theme", "切换外观主题 -> ${mode.label}")

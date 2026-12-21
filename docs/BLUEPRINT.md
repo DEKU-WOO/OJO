@@ -160,14 +160,14 @@
 ### 模块六：AI 悬浮助手与多媒体预处理
 
 * **双引擎二选一架构与独立设置页（Phase 4A 已落地基础骨架）：**
-  * **偏好持久化（`data/ai/AiPreferencesRepository.kt`）：** DataStore 持久化 `aiEnabled`（总开关，默认 `true`）、`aiEngineMode`（`SYSTEM_AI` / `CUSTOM_API`，首次启动通过 `SystemAiDispatcherRegistry.resolve(context)` 自动探测，命中可用系统 AI 默认 `SYSTEM_AI`，否则回退 `CUSTOM_API`）、`includeTopComments`（默认 `true`），并与 Phase 3C `BackupRepository` 接通基础 AI 偏好备份/恢复（严禁导出微博登录 Cookie）；独立二级设置页 `ui/settings/AiSettingsScreen.kt` 选中「系统 AI」时展示无白底原色系统 AI 图标与说明卡片并自动隐藏自定义 API 配置，选中「自定义 API」时预留 Phase 4B 接入占位。
+  * **偏好持久化（`data/ai/AiPreferencesRepository.kt` & `AiProviderConfig.kt`）：** DataStore 持久化 `aiEnabled`（总开关，默认 `true`）、`aiEngineMode`（`SYSTEM_AI` / `CUSTOM_API`，首次启动通过 `SystemAiDispatcherRegistry.resolve(context)` 自动探测，命中可用系统 AI 默认 `SYSTEM_AI`，否则回退 `CUSTOM_API`）、`includeTopComments`（默认 `true`）、自定义节点列表（`apiKey` 经 `KeystoreCrypto.encryptSecret` 独立别名加密落盘）、`routingMode`（默认 `AUTO_FAILOVER`）、`lockedNodeId`、`lastHealthCheckDate` 与 `hasSeenCustomApiGuide`；脱敏日志 `OjoAppLogger` 自动屏蔽 `Authorization: Bearer ...`、`api_key`/`apiKey`、`sk-` 与 `AIza...` 密钥；与 Phase 3C `BackupRepository` 完整接通 AI 节点与路由偏好备份/恢复（`MERGE` 按 id/baseUrl+model 去重合并，`OVERWRITE` 覆盖，严禁导出微博登录 Cookie）。
   * **默认模式 — 系统 AI（小米澎湃 OS 超级小爱优先）：** 仅定义极简 `SystemAiDispatcher` 扩展接口与 `SystemAiDispatcherRegistry`，现阶段唯一注册 `XiaoAiDispatcher`（严禁编写未验证的其他品牌猜测适配）；`XiaoAiIconLoader` 仅渲染 `AdaptiveIconDrawable.foreground` 并按 `alpha > 16` 裁剪透明留白保持原色，失败回退 `OjoDangoAiIcon`。
-  * **扩展模式 — 自定义 API（Phase 4B/4C 接入）：** 统一采用 OpenAI 兼容三要素（Base URL / Key / Model Name），支持主流服务商预设模板；不写内置代理，交由 V2RayNG 自动分流（国内直连 + 境外代理）。
-* **自动体检与智能路由（仅自定义模式激活，Phase 4B 接入）：**
-  * **三色状态点：** 🟢 畅通（<2500ms）/ 🟡 高延迟（≥2500ms）/ 🔴 异常熔断。
-  * **多模态自动探测：** 1×1 像素 Base64 PNG 探针自动识别多模态（🖼️）与纯文字（📝），支持手动点按图标修正。
-  * **静默复测与路由：** 每日首次冷启动进入主界面 2～3 秒后后台串行复测；支持「手动锁定」与「自动轮换（故障降级 / 负载均衡）」，纯文字优先路由国内高速节点，含图微博自动路由多模态节点并支持故障降级。
-  * **防呆闭环：** 首次切至自定义模式且无节点时弹出新手引导（关闭按钮带 3～4 秒倒计时防误关，设置页留 `?` 复看）；退出设置页时若启用自定义但全为纯文字模型，弹出无法解析图文提醒。
+  * **扩展模式 — 自定义 API（Phase 4B 已落地配置/体检/路由，Phase 4C 接通悬浮窗）：** 独立 `AiHttpClient`（不复用 `WeiboHttpClient`，无内置代理交由 V2RayNG 自动分流，连接 `15s` / 读取 `60s`）与智能 `/chat/completions` Base URL 归一化（兼容 Gemini OpenAI 端点、DeepSeek、智谱 GLM、阿里通义、硅基流动、Kimi 与自定义空白快捷预设）。
+* **自动体检与智能路由（仅自定义模式激活，Phase 4B 已落地）：**
+  * **三色状态点：** 🟢 畅通（`<2500ms`）/ 🟡 高延迟（`≥2500ms`）/ 🔴 异常熔断 / ⚪ 未检测。
+  * **多模态自动探测（`AiHealthChecker.kt`）：** `1×1` 像素 Base64 PNG `max_tokens = 1` 探针自动识别多模态（🖼️）与纯文字（📝，不支持图片时自动回退纯文本探针），支持在设置页节点卡片点按徽章手动覆盖并锁定。
+  * **静默复测与路由（`AiRoutingEngine.kt`）：** 首屏关注流加载完成约 `2.7s` 后，仅在 `aiEnabled && CUSTOM_API && 存在启用节点 && lastHealthCheckDate != 今日` 时于 `Dispatchers.IO` 串行复测（间隔 `300ms`，系统 AI 模式绝不发探针）；支持「手动锁定」「故障降级」「负载均衡」三档路由策略，输出有序候选链供 Phase 4C 消费与故障降级。
+  * **防呆闭环（`ui/settings/AiSettingsScreen.kt`）：** 首次切至自定义模式且无节点时弹出新手引导（确认按钮带 `3s` 强制倒计时防误关，设置页留 `?` 无倒计时复看）；退出设置页时若启用自定义且全部启用节点均为纯文字模型，弹出含图/视频无法使用 AI 识图确认提醒。
 * **全应用 `OjoDangoAiIcon` 入口点亮（Phase 4A 已落地系统 AI 闭环）：** 信息流卡片、微博详情页与全屏看图器统一受 `aiEnabled` 总开关控制，通过顶层持久 `CoroutineScope` 触发预处理与直达逻辑；系统 AI 模式下开启附带高赞评论且未持有评论时轻量快速拉取（超时 `2000ms` 不阻塞）；后续 Phase 4B/4C 接入自定义 API `ModalBottomSheet` 流式输出、快捷指令胶囊、一键填入评论框与划词 **「问小爱 / 问 AI」**。
 * **双模式共用多媒体预处理与文本打包管线（Phase 4A 已落地 `AiMediaPreprocessor.kt` & `AiPostContextBuilder.kt`）：**
   * **2～9 张配图后台拼图：** 复用 Coil 3 `ImageLoader`（`allowHardware(false)`、`allowRgb565(false)`、保留微博 `Referer`），在 `Dispatchers.Default` 上绘制 `Bitmap.Config.ARGB_8888` 网格图（2 张按宽高比 1×2/2×1，3～4 张 2×2，5～9 张 3×3），格子间 `5px` 浅色分隔线与左上角高对比度圆角序号角标（`1`～`9`），长边限 `<= 1536px` 以 JPEG 82% 写入 `cacheDir/ai_share/`（纳入 `OjoCacheManager` 自动清理与待清理临时文件统计）。
@@ -178,7 +178,7 @@
 ### 模块七：独立数据备份与存储清理
 
 * **集中备份与恢复（Phase 3C 已落地）：**
-  * **统一信封与可选 AES-256-GCM 加密（`data/backup/BackupModels.kt`、`BackupCrypto.kt`）：** `OjoBackupEnvelope`（`schemaVersion = 1`、`appVersion`、`exportedAt`、`encrypted`、`payload` / `saltBase64` + `ivBase64` + `ciphertextBase64`），载荷统一打包本地屏蔽词库与黑名单（`blockRules`）、关注分组显隐与排序（`groupPreferences`）、主题/缓存档位/更新镜像/搜索历史（`appPreferences`）及预留的自定义 AI 节点结构（`aiNodes`，默认空列表待 Phase 4 接入）；**严格排除微博登录 Cookie、Keystore 会话凭证与 `st` / `XSRF-TOKEN`**；加密采用 `PBKDF2WithHmacSHA256`（100,000 次迭代 + 16 字节随机 Salt）派生 256-bit 密钥 + `AES/GCM/NoPadding`（12 字节随机 IV），解密失败或损坏统一抛出「密码错误或备份文件已损坏」。
+  * **统一信封与可选 AES-256-GCM 加密（`data/backup/BackupModels.kt`、`BackupCrypto.kt`）：** `OjoBackupEnvelope`（`schemaVersion = 1`、`appVersion`、`exportedAt`、`encrypted`、`payload` / `saltBase64` + `ivBase64` + `ciphertextBase64`），载荷统一打包本地屏蔽词库与黑名单（`blockRules`）、关注分组显隐与排序（`groupPreferences`）、主题/缓存档位/更新镜像/搜索历史/AI 路由偏好（`appPreferences`）及自定义 AI 节点列表（`aiNodes`，Phase 4B 已正式接通，`MERGE` 按 id/baseUrl+model 去重合并与 `OVERWRITE` 覆盖，恢复后即时刷新并经 Keystore 加密落盘）；**严格排除微博登录 Cookie、Keystore 会话凭证与 `st` / `XSRF-TOKEN`**；加密采用 `PBKDF2WithHmacSHA256`（100,000 次迭代 + 16 字节随机 Salt）派生 256-bit 密钥 + `AES/GCM/NoPadding`（12 字节随机 IV），解密失败或损坏统一抛出「密码错误或备份文件已损坏」。
   * **本地 SAF 单文件导入/导出 + 手动 WebDAV 同步（`data/backup/WebDavClient.kt`、`BackupRepository.kt`、`ui/settings/BackupRestoreScreen.kt`）：** SAF 通道免存储权限读写 `OJO_backup_yyyyMMdd_HHmm.json`；WebDAV 复用无 Cookie 干净 `OkHttpClient`，服务器地址/账号/应用密码/远端目录（默认 `/OJO/`）使用 Android Keystore 独立别名加密落盘，封装 `testConnection()`（`PROPFIND` + `OPTIONS` 回退 + 中文 `401/403/404/409` 诊断）、`ensureDirectory()`（逐级 `MKCOL` 兼容 `201/405`）、`uploadBackup()`（`PUT /OJO/ojo_backup.json`）与 `downloadBackup()`（`GET`），日志入口新增 `Basic` Authorization 与 `appPassword` 脱敏；恢复前支持「合并恢复（默认）」与「完全覆盖」，绝不触碰本地登录 Cookie 与阅读锚点。
 * **Room 与媒体缓存可配置淘汰策略 & 自动巡检引擎（开发者选项，Phase 3C 已闭环）：**
   * **可配置持久化上限（DataStore）：** 自动清理周期支持 **`30 天` / `60 天`（默认）/ `90 天`**；时间线保留条数上限支持 **`5,000 条` / `1 万条`（默认）/ `2 万条`**；媒体磁盘缓存上限（图片与视频缓存池）支持 **`500M`（默认）/ `1G` / `2G`**（通过 `applyDiskCacheLimitSuspend` 安全释放播放器并同步重构 Coil `DiskCache` 与 Media3 `SimpleCache` 上限）。

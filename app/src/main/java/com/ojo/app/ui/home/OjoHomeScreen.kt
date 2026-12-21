@@ -125,8 +125,10 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil3.compose.AsyncImage
 import com.ojo.app.data.ai.AiEngineMode
+import com.ojo.app.data.ai.AiHealthChecker
 import com.ojo.app.data.ai.AiMediaPreprocessor
 import com.ojo.app.data.ai.AiPostContextBuilder
+import com.ojo.app.data.ai.AiPreferencesRepository
 import com.ojo.app.data.ai.AiPreferencesState
 import com.ojo.app.data.ai.SystemAiDispatcherRegistry
 import com.ojo.app.data.backup.BackupRepository
@@ -319,6 +321,8 @@ fun OjoHomeScreen(
     cacheConfig: CacheConfig,
     updateConfig: UpdateConfig,
     aiPreferencesState: AiPreferencesState,
+    aiPreferences: AiPreferencesRepository,
+    aiHealthChecker: AiHealthChecker,
     updateManager: AppUpdateManager,
     onSelectThemeMode: (ThemeMode) -> Unit,
     onSelectFeedImageQuality: (FeedImageQualityPolicy) -> Unit,
@@ -569,6 +573,13 @@ fun OjoHomeScreen(
             .onFailure { t ->
                 OjoAppLogger.d("Update", "启动静默检查更新未命中: ${t.message}")
             }
+    }
+
+    // Silent daily cold-start AI node health check ~2700ms after first-screen feed finishes loading
+    LaunchedEffect(initialGroupLoaded, isRefreshing, posts.isNotEmpty()) {
+        if (!initialGroupLoaded || isRefreshing) return@LaunchedEffect
+        delay(2_700L)
+        aiHealthChecker.runDailyColdStartCheckIfNeeded()
     }
 
     LaunchedEffect(showSettings, activeInteractionsTab, selectedTabIndex, navStack.isEmpty()) {
@@ -2137,6 +2148,8 @@ fun OjoHomeScreen(
                 cacheConfig = cacheConfig,
                 updateConfig = updateConfig,
                 aiPreferencesState = aiPreferencesState,
+                aiPreferences = aiPreferences,
+                aiHealthChecker = aiHealthChecker,
                 updateManager = updateManager,
                 onSelectThemeMode = onSelectThemeMode,
                 onSelectFeedImageQuality = onSelectFeedImageQuality,

@@ -374,7 +374,7 @@ fun BackupRestoreScreen(
                     .padding(horizontal = 16.dp, vertical = 14.dp),
             ) {
                 Text(
-                    text = "通过系统文件选择器单文件导入/导出（免存储权限），包含屏蔽词库、关注分组排序、主题与缓存偏好及预留 AI 节点结构。",
+                    text = "通过系统文件选择器单文件导入/导出（免存储权限），包含屏蔽词库、关注分组排序、主题与缓存偏好及自定义 AI 节点与路由偏好。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     lineHeight = 18.sp,

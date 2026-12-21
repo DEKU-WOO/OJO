@@ -89,6 +89,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.ojo.app.data.ai.AiEngineMode
+import com.ojo.app.data.ai.AiHealthChecker
+import com.ojo.app.data.ai.AiPreferencesRepository
 import com.ojo.app.data.ai.AiPreferencesState
 import com.ojo.app.data.backup.BackupRepository
 import com.ojo.app.data.cache.AutoCleanDays
@@ -141,6 +143,8 @@ fun OjoSettingsScreen(
     cacheConfig: CacheConfig,
     updateConfig: UpdateConfig,
     aiPreferencesState: AiPreferencesState,
+    aiPreferences: AiPreferencesRepository,
+    aiHealthChecker: AiHealthChecker,
     updateManager: AppUpdateManager,
     onSelectThemeMode: (ThemeMode) -> Unit,
     onSelectFeedImageQuality: (FeedImageQualityPolicy) -> Unit,
@@ -245,9 +249,12 @@ fun OjoSettingsScreen(
                 SettingsPage.AI_ASSISTANT -> {
                     AiSettingsScreen(
                         state = aiPreferencesState,
+                        aiPreferences = aiPreferences,
+                        aiHealthChecker = aiHealthChecker,
                         onToggleAiEnabled = onSetAiEnabled,
                         onSelectEngineMode = onSetAiEngineMode,
                         onToggleIncludeTopComments = onSetAiIncludeTopComments,
+                        onShowHint = showHint,
                         onBack = handleBack,
                     )
                 }
