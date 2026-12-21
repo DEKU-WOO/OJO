@@ -178,6 +178,7 @@ import com.ojo.app.ui.components.FeedGapItem
 import com.ojo.app.ui.ai.LocalAiEnabled
 import com.ojo.app.ui.ai.LocalAiPostTrigger
 import com.ojo.app.ui.components.FeedPostItem
+import com.ojo.app.ui.components.LocalOnOpenWebUrl
 import com.ojo.app.ui.components.LocalOnTopicClick
 import com.ojo.app.ui.components.LongImageShareSheet
 import com.ojo.app.ui.components.OjoDangoWaveLoadingIndicator
@@ -212,6 +213,7 @@ import com.ojo.app.ui.profile.UserProfileViewModel
 import com.ojo.app.ui.search.SearchMode
 import com.ojo.app.ui.search.SearchScreen
 import com.ojo.app.ui.settings.OjoSettingsScreen
+import com.ojo.app.ui.web.InAppWebViewScreen
 import kotlinx.serialization.json.Json
 import okhttp3.OkHttpClient
 import kotlinx.coroutines.Job
@@ -972,6 +974,14 @@ fun OjoHomeScreen(
             }
         }
 
+    var activeWebViewUrl by remember { mutableStateOf<String?>(null) }
+    val openInAppWebView: (String) -> Unit = remember {
+        { targetUrl ->
+            if (targetUrl.isNotBlank()) {
+                activeWebViewUrl = targetUrl
+            }
+        }
+    }
     val openImageViewer: (List<PostMediaItem>, Int) -> Unit = { images, initialIndex ->
         val filtered = images.filter { it.type != MediaType.VIDEO }
         if (filtered.isNotEmpty()) {
@@ -1338,6 +1348,7 @@ fun OjoHomeScreen(
         LocalOnOpenFullscreenVideo provides openFullscreenVideo,
         LocalOnDownloadVideo provides downloadVideo,
         LocalOnTopicClick provides openTopic,
+        LocalOnOpenWebUrl provides openInAppWebView,
     ) {
     Box(
         modifier = Modifier
@@ -2340,6 +2351,24 @@ fun OjoHomeScreen(
             updateManager = updateManager,
             onDismiss = { startupUpdateRelease = null },
         )
+    }
+
+    val webViewUrl = activeWebViewUrl
+    if (webViewUrl != null) {
+        Dialog(
+            onDismissRequest = { activeWebViewUrl = null },
+            properties = DialogProperties(
+                usePlatformDefaultWidth = false,
+                decorFitsSystemWindows = false,
+                dismissOnBackPress = true,
+                dismissOnClickOutside = false,
+            ),
+        ) {
+            InAppWebViewScreen(
+                url = webViewUrl,
+                onDismiss = { activeWebViewUrl = null },
+            )
+        }
     }
 
     val viewerRequest = activeImageViewer

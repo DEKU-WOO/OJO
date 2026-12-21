@@ -164,6 +164,7 @@ import com.ojo.app.ui.components.PostMediaCard
 import com.ojo.app.ui.components.RepostBlock
 import com.ojo.app.ui.components.formatCount
 import com.ojo.app.ui.components.formatRelativeTime
+import com.ojo.app.ui.components.LocalOnOpenWebUrl
 import com.ojo.app.ui.components.LocalOnTopicClick
 import com.ojo.app.ui.components.highlightWeiboText
 import com.ojo.app.ui.components.weiboLinkInlineContent
@@ -996,6 +997,7 @@ private fun DetailPostHeaderBody(
         if (videoItem != null) WeiboFeedParser.stripTrailingVideoLinkSuffix(base) else base
     }
     val onTopicClick = LocalOnTopicClick.current
+    val onOpenWebUrl = LocalOnOpenWebUrl.current
     val context = LocalContext.current
     val activeHtml = remember(post.textHtml, post.longTextHtml) {
         if (!post.longTextHtml.isNullOrBlank()) post.longTextHtml else post.textHtml
@@ -1003,13 +1005,19 @@ private fun DetailPostHeaderBody(
     val webLinks = remember(activeHtml) {
         WeiboWebLinkHelper.extractWebLinks(activeHtml)
     }
-    val annotatedBody = remember(displayBody, accentColor, onTopicClick, webLinks, context) {
+    val annotatedBody = remember(displayBody, accentColor, onTopicClick, webLinks, context, onOpenWebUrl) {
         highlightWeiboText(
             text = displayBody,
             accentColor = accentColor,
             onTopicClick = onTopicClick,
             webLinks = webLinks,
-            onWebLinkClick = { url -> WeiboWebLinkHelper.openWebUrl(context, url) },
+            onWebLinkClick = { url ->
+                if (onOpenWebUrl != null) {
+                    onOpenWebUrl(url)
+                } else {
+                    WeiboWebLinkHelper.openWebUrl(context, url)
+                }
+            },
         )
     }
     val retweeted = remember(post.retweetedJson) {

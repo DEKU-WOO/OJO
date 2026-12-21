@@ -128,6 +128,7 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 val LocalOnTopicClick = compositionLocalOf<((String) -> Unit)?> { null }
+val LocalOnOpenWebUrl = compositionLocalOf<((String) -> Unit)?> { null }
 
 private val HighlightTokenRegex = Regex("(#[^#\\s]+#|@[\\u4e00-\\u9fa5A-Za-z0-9_-]+)")
 private val FeedJson = Json {
@@ -1508,6 +1509,7 @@ private fun WeiboBodyText(
     onBodyClick: (() -> Unit)?,
 ) {
     val context = LocalContext.current
+    val onOpenWebUrl = LocalOnOpenWebUrl.current
     val (annotatedText, topicSpans, linkSpans) = remember(text, accentColor, webLinks) {
         val topics = mutableListOf<TopicSpan>()
         val links = mutableListOf<WebLinkSpan>()
@@ -1597,7 +1599,13 @@ private fun WeiboBodyText(
                     }
 
                     when {
-                        !linkHit.isNullOrBlank() -> WeiboWebLinkHelper.openWebUrl(context, linkHit)
+                        !linkHit.isNullOrBlank() -> {
+                            if (onOpenWebUrl != null) {
+                                onOpenWebUrl(linkHit)
+                            } else {
+                                WeiboWebLinkHelper.openWebUrl(context, linkHit)
+                            }
+                        }
                         !topicHit.isNullOrBlank() && onTopicClick != null -> onTopicClick(topicHit)
                         else -> onBodyClick?.invoke()
                     }
