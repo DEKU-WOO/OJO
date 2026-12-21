@@ -1577,7 +1577,7 @@ fun OjoHomeScreen(
                 AnimatedVisibility(
                     visible = !isSharedDetailTop,
                     enter = fadeIn(tween(durationMillis = 120, easing = FastOutSlowInEasing)),
-                    exit = ExitTransition.KeepUntilTransitionsFinished,
+                    exit = fadeOut(tween(durationMillis = 280, easing = FastOutSlowInEasing)),
                     modifier = Modifier
                         .fillMaxSize()
                         .zIndex(0f),
