@@ -1,6 +1,7 @@
 package com.ojo.app.ui.components
 
 import android.content.ClipData
+import android.content.Context
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -8,7 +9,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -16,6 +16,12 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.contextmenu.data.TextContextMenuItem
+import androidx.compose.foundation.text.contextmenu.data.TextContextMenuKeys
+import androidx.compose.foundation.text.contextmenu.data.TextContextMenuSession
+import androidx.compose.foundation.text.contextmenu.provider.LocalTextContextMenuToolbarProvider
+import androidx.compose.foundation.text.contextmenu.provider.TextContextMenuDataProvider
+import androidx.compose.foundation.text.contextmenu.provider.TextContextMenuProvider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -33,6 +39,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.Clipboard
 import androidx.compose.ui.platform.ClipboardManager
@@ -58,6 +67,7 @@ import androidx.compose.ui.window.PopupPositionProvider
 import androidx.compose.ui.window.PopupProperties
 import com.ojo.app.data.ai.AiEngineMode
 import com.ojo.app.data.ai.XiaoAiIconLoader
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -82,20 +92,28 @@ class OjoSelectionController {
 fun rememberOjoSelectionController(): OjoSelectionController =
     remember { OjoSelectionController() }
 
-private data class SelectionMenuState(
+private data class LegacySelectionMenuState(
     val rect: Rect,
     val onCopyRequested: (() -> Unit)?,
 )
 
+private class ActiveContextMenuSession(
+    val closeSignal: CompletableDeferred<Unit>,
+    val dataProvider: TextContextMenuDataProvider,
+) : TextContextMenuSession {
+    override fun close() {
+        closeSignal.complete(Unit)
+    }
+}
+
 /**
  * Provides a HyperOS-hardened custom text selection toolbar (`问小爱 / 问 AI | 复制`)
- * and dual clipboard proxies (`LocalClipboard` + legacy `LocalClipboardManager`) so
- * tapping「问小爱 / 问 AI」NEVER pollutes the user's system clipboard.
+ * for BOTH the new Compose Foundation `LocalTextContextMenuToolbarProvider` pipeline
+ * (default in Compose BOM `2026.11.01`) AND legacy `LocalTextToolbar`, completely
+ * blocking Android's system floating `ActionMode` (`复制 / 全选 / 朗读 / 问问 DeepSeek`).
  *
- * Important usage rule:
- * - Mount ONLY inside `PostDetailScreen` (and its floor-reply sheet).
- * - Wrap individual selectable body/comment texts with `SelectionContainer` inside this host;
- *   NEVER wrap the home feed `LazyColumn` with `SelectionContainer`.
+ * Also wraps dual clipboard proxies (`LocalClipboard` + legacy `LocalClipboardManager`)
+ * so tapping「问小爱 / 问 AI」NEVER pollutes the user's system clipboard.
  */
 @Composable
 fun OjoSelectionToolbarHost(
@@ -114,7 +132,9 @@ fun OjoSelectionToolbarHost(
     @Suppress("DEPRECATION")
     val realLegacyClipboard = LocalClipboardManager.current
 
-    var menuState by remember { mutableStateOf<SelectionMenuState?>(null) }
+    var hostCoordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    var activeContextSession by remember { mutableStateOf<ActiveContextMenuSession?>(null) }
+    var legacyMenuState by remember { mutableStateOf<LegacySelectionMenuState?>(null) }
     var xiaoAiIcon by remember { mutableStateOf<ImageBitmap?>(null) }
 
     // Holds one-shot intercept callback when user taps「问小爱 / 问 AI」; null means normal Copy
@@ -126,10 +146,32 @@ fun OjoSelectionToolbarHost(
         }
     }
 
-    val customToolbar = remember {
+    // New Compose Foundation 1.9+/1.10+ text context menu toolbar provider
+    val customContextMenuProvider = remember {
+        object : TextContextMenuProvider {
+            override suspend fun showTextContextMenu(dataProvider: TextContextMenuDataProvider) {
+                val session = ActiveContextMenuSession(
+                    closeSignal = CompletableDeferred(),
+                    dataProvider = dataProvider,
+                )
+                activeContextSession?.close()
+                activeContextSession = session
+                try {
+                    session.closeSignal.await()
+                } finally {
+                    if (activeContextSession === session) {
+                        activeContextSession = null
+                    }
+                }
+            }
+        }
+    }
+
+    // Legacy TextToolbar fallback (in case isNewContextMenuEnabled is toggled off externally)
+    val customLegacyToolbar = remember {
         object : TextToolbar {
             override val status: TextToolbarStatus
-                get() = if (menuState != null) TextToolbarStatus.Shown else TextToolbarStatus.Hidden
+                get() = if (legacyMenuState != null) TextToolbarStatus.Shown else TextToolbarStatus.Hidden
 
             override fun showMenu(
                 rect: Rect,
@@ -138,14 +180,14 @@ fun OjoSelectionToolbarHost(
                 onCutRequested: (() -> Unit)?,
                 onSelectAllRequested: (() -> Unit)?,
             ) {
-                menuState = SelectionMenuState(
+                legacyMenuState = LegacySelectionMenuState(
                     rect = rect,
                     onCopyRequested = onCopyRequested,
                 )
             }
 
             override fun hide() {
-                menuState = null
+                legacyMenuState = null
             }
         }
     }
@@ -188,71 +230,117 @@ fun OjoSelectionToolbarHost(
         }
     }
 
+    fun dismissMenus() {
+        activeContextSession?.close()
+        activeContextSession = null
+        legacyMenuState = null
+        pendingCapture.set(null)
+    }
+
     DisposableEffect(controller, focusManager) {
-        controller.onHideToolbar = {
-            menuState = null
-            pendingCapture.set(null)
-        }
+        controller.onHideToolbar = { dismissMenus() }
         controller.onClearFocus = {
             runCatching { focusManager.clearFocus(force = true) }
         }
         onDispose {
             controller.onHideToolbar = null
             controller.onClearFocus = null
-            pendingCapture.set(null)
-            menuState = null
+            dismissMenus()
         }
     }
 
-    val triggerAskFromSelection: (SelectionMenuState) -> Unit = { active ->
-        val copyAction = active.onCopyRequested
-        if (copyAction != null) {
-            pendingCapture.set { captured ->
-                menuState = null
-                runCatching { focusManager.clearFocus(force = true) }
-                val clean = captured.trim()
-                if (clean.isNotEmpty()) {
-                    pageScope.launch {
-                        onAskAi(clean)
+    val invokeAskFromAction: (triggerCopy: (() -> Unit)?, closeMenu: () -> Unit) -> Unit =
+        { triggerCopy, closeMenu ->
+            if (triggerCopy != null) {
+                pendingCapture.set { captured ->
+                    closeMenu()
+                    runCatching { focusManager.clearFocus(force = true) }
+                    val clean = captured.trim()
+                    if (clean.isNotEmpty()) {
+                        pageScope.launch {
+                            onAskAi(clean)
+                        }
                     }
                 }
+                triggerCopy.invoke()
+                // Safety reset in case copy callback did not emit a clip entry
+                pageScope.launch {
+                    delay(280L)
+                    pendingCapture.getAndSet(null)
+                }
+            } else {
+                closeMenu()
             }
-            copyAction.invoke()
-            // Safety reset in case onCopyRequested did not emit a clip entry
-            pageScope.launch {
-                delay(280L)
-                pendingCapture.getAndSet(null)
-            }
-        } else {
-            menuState = null
         }
-    }
 
-    val triggerNormalCopy: (SelectionMenuState) -> Unit = { active ->
-        pendingCapture.set(null)
-        active.onCopyRequested?.invoke()
-        menuState = null
-        runCatching { focusManager.clearFocus(force = true) }
-        onCopiedHint?.invoke()
-    }
+    val invokeNormalCopy: (triggerCopy: (() -> Unit)?, closeMenu: () -> Unit) -> Unit =
+        { triggerCopy, closeMenu ->
+            pendingCapture.set(null)
+            triggerCopy?.invoke()
+            closeMenu()
+            runCatching { focusManager.clearFocus(force = true) }
+            onCopiedHint?.invoke()
+        }
 
     CompositionLocalProvider(
-        LocalTextToolbar provides customToolbar,
+        LocalTextContextMenuToolbarProvider provides customContextMenuProvider,
+        LocalTextToolbar provides customLegacyToolbar,
         LocalClipboard provides proxyClipboard,
         @Suppress("DEPRECATION")
         LocalClipboardManager provides proxyLegacyClipboard,
     ) {
-        Box {
+        Box(
+            modifier = Modifier.onGloballyPositioned { coords ->
+                hostCoordinates = coords
+            },
+        ) {
             content()
 
-            val activeMenu = menuState
-            if (activeMenu != null) {
+            // Resolve active selection rect (root/window coordinates) & copy action from whichever pipeline fired
+            val ctxSession = activeContextSession
+            val legMenu = legacyMenuState
+            val resolvedPopupTarget: Triple<Rect, (() -> Unit)?, () -> Unit>? = when {
+                ctxSession != null -> {
+                    val coords = hostCoordinates
+                    val rawBounds = if (coords != null && coords.isAttached) {
+                        runCatching {
+                            val localRect = ctxSession.dataProvider.contentBounds(coords)
+                            val rootOrigin = coords.positionInRoot()
+                            localRect.translate(rootOrigin.x, rootOrigin.y)
+                        }.getOrNull()
+                    } else {
+                        null
+                    }
+                    val copyItem = runCatching {
+                        ctxSession.dataProvider.data().components
+                            .filterIsInstance<TextContextMenuItem>()
+                            .firstOrNull { it.key == TextContextMenuKeys.CopyKey }
+                    }.getOrNull()
+                    val triggerCopy: (() -> Unit)? = copyItem?.let { item ->
+                        { item.onClick(ctxSession) }
+                    }
+                    if (rawBounds != null && rawBounds != Rect.Zero) {
+                        Triple(rawBounds, triggerCopy, { ctxSession.close() })
+                    } else {
+                        null
+                    }
+                }
+
+                legMenu != null -> {
+                    Triple(legMenu.rect, legMenu.onCopyRequested, { legacyMenuState = null })
+                }
+
+                else -> null
+            }
+
+            if (resolvedPopupTarget != null) {
+                val (targetRect, triggerCopy, closeMenu) = resolvedPopupTarget
                 val gapPx = with(density) { 10.dp.roundToPx() }
                 val edgeMarginPx = with(density) { 12.dp.roundToPx() }
                 val statusBarTopPx = WindowInsets.statusBars.getTop(density) +
                     with(density) { 8.dp.roundToPx() }
 
-                val positionProvider = remember(activeMenu.rect, gapPx, edgeMarginPx, statusBarTopPx) {
+                val positionProvider = remember(targetRect, gapPx, edgeMarginPx, statusBarTopPx) {
                     object : PopupPositionProvider {
                         override fun calculatePosition(
                             anchorBounds: IntRect,
@@ -260,13 +348,13 @@ fun OjoSelectionToolbarHost(
                             layoutDirection: LayoutDirection,
                             popupContentSize: IntSize,
                         ): IntOffset {
-                            val centerX = ((activeMenu.rect.left + activeMenu.rect.right) / 2f).roundToInt()
+                            val centerX = ((targetRect.left + targetRect.right) / 2f).roundToInt()
                             val maxX = (windowSize.width - popupContentSize.width - edgeMarginPx)
                                 .coerceAtLeast(edgeMarginPx)
                             val x = (centerX - popupContentSize.width / 2).coerceIn(edgeMarginPx, maxX)
 
-                            val aboveY = activeMenu.rect.top.roundToInt() - popupContentSize.height - gapPx
-                            val belowY = activeMenu.rect.bottom.roundToInt() + gapPx
+                            val aboveY = targetRect.top.roundToInt() - popupContentSize.height - gapPx
+                            val belowY = targetRect.bottom.roundToInt() + gapPx
                             val maxY = (windowSize.height - popupContentSize.height - edgeMarginPx)
                                 .coerceAtLeast(statusBarTopPx)
                             val y = if (aboveY >= statusBarTopPx) {
@@ -304,7 +392,7 @@ fun OjoSelectionToolbarHost(
                                 Row(
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(999.dp))
-                                        .clickable { triggerAskFromSelection(activeMenu) }
+                                        .clickable { invokeAskFromAction(triggerCopy, closeMenu) }
                                         .padding(horizontal = 10.dp, vertical = 6.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(5.dp),
@@ -319,7 +407,7 @@ fun OjoSelectionToolbarHost(
                                         )
                                     } else {
                                         OjoDangoAiIcon(
-                                            onClick = { triggerAskFromSelection(activeMenu) },
+                                            onClick = { invokeAskFromAction(triggerCopy, closeMenu) },
                                             iconSize = 17.dp,
                                             touchTargetSize = 18.dp,
                                         )
@@ -345,7 +433,7 @@ fun OjoSelectionToolbarHost(
                             Box(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(999.dp))
-                                    .clickable { triggerNormalCopy(activeMenu) }
+                                    .clickable { invokeNormalCopy(triggerCopy, closeMenu) }
                                     .padding(horizontal = 12.dp, vertical = 6.dp),
                                 contentAlignment = Alignment.Center,
                             ) {
@@ -368,7 +456,7 @@ fun OjoSelectionToolbarHost(
 
 private fun extractTextFromClipData(
     clipData: ClipData?,
-    context: android.content.Context,
+    context: Context,
 ): String {
     if (clipData == null || clipData.itemCount <= 0) return ""
     return buildString {

@@ -3,23 +3,36 @@ package com.ojo.app.ui.ai
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -36,17 +49,14 @@ import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -66,6 +76,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import com.ojo.app.data.ai.AiChatEngine
 import com.ojo.app.data.ai.AiChatRole
 import com.ojo.app.data.ai.AiHealthStatus
@@ -80,6 +91,7 @@ import com.ojo.app.ui.components.rememberDisplayCornerRadius
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -103,6 +115,7 @@ private data class AiUiMessage(
     val isUser: Boolean,
     val displayText: String,
     val wireText: String,
+    val contextTag: String? = null,
     val reasoningText: String = "",
     val isStreaming: Boolean = false,
     val errorText: String? = null,
@@ -110,16 +123,15 @@ private data class AiUiMessage(
 )
 
 /**
- * Custom OpenAI-compatible SSE streaming assistant ModalBottomSheet (Phase 4C).
+ * Bottom-anchored 4-rounded-corner floating SSE streaming AI dialog card (Phase 4C polish).
  *
- * Features:
- * - Dynamic physical screen R-corners, `skipPartiallyExpanded = true`, ~84% screen height
- * - In-sheet node switcher pill (temporary session override + instant regeneration)
- * - Collapsible `reasoning_content` block for thinking models (DeepSeek-R1 / Gemini thinking)
- * - Structured `【神评推荐】` extraction with one-tap「复制」and「填入评论」
- * - Horizontal quick-prompt capsules + free multi-turn follow-up + Stop (■) button
+ * Aligns with `InAppWebViewScreen`'s floating concentric R-corner aesthetic:
+ * - Full-screen translucent dark backdrop (`Color.Black.copy(alpha = 0.48f)`), tap outside or Back to close
+ * - Smooth slide-up / slide-down + fade transition
+ * - Strictly avoids top status bar / cutout, bottom navigation gesture bar, and soft keyboard
+ * - Concentric physical 4-corner radius (`(displayRadius - 10.dp).coerceAtLeast(24.dp)`) with strict clipping
+ * - Slim single-row top bar (node switcher pill + close `×`), context summary tag embedded inside first user bubble
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AiAssistantBottomSheet(
     session: AiSheetSession,
@@ -132,9 +144,13 @@ fun AiAssistantBottomSheet(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val displayCornerRadius = rememberDisplayCornerRadius()
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val displayRadius = rememberDisplayCornerRadius()
+    val cardRadius = (displayRadius - 10.dp).coerceAtLeast(24.dp)
+    val cardShape = RoundedCornerShape(cardRadius)
     val listState = rememberLazyListState()
+
+    var visible by remember(session.id) { mutableStateOf(false) }
+    var isClosing by remember(session.id) { mutableStateOf(false) }
 
     val messages = remember(session.id) { mutableStateListOf<AiUiMessage>() }
     var nextMsgId by remember(session.id) { mutableLongStateOf(1L) }
@@ -165,6 +181,22 @@ fun AiAssistantBottomSheet(
         }
     }
 
+    fun dismissAnimated(afterAction: (() -> Unit)? = null) {
+        if (isClosing) return
+        isClosing = true
+        stopStreaming()
+        visible = false
+        if (afterAction != null) {
+            onDismiss()
+            afterAction()
+        } else {
+            scope.launch {
+                delay(180L)
+                onDismiss()
+            }
+        }
+    }
+
     fun launchAssistantReplyForCurrentHistory(forcedOverrideNodeId: String? = overrideNodeId) {
         streamJob?.cancel()
         failoverNotice = null
@@ -183,7 +215,6 @@ fun AiAssistantBottomSheet(
         )
         isStreaming = true
 
-        // Build wire conversation history up to the last user message
         val historySnapshot = messages
             .filter { it.id != assistantId && it.errorText == null }
             .filter { it.isUser || it.wireText.isNotBlank() }
@@ -212,7 +243,6 @@ fun AiAssistantBottomSheet(
 
         streamJob = scope.launch {
             try {
-                // Ensure local image file is encoded to Base64 before sending (never Sina URL!)
                 if (!imagePrepared && session.imageFile != null) {
                     encodedImageDataUri = aiChatEngine.encodeImageFileToDataUri(session.imageFile)
                     imagePrepared = true
@@ -324,8 +354,7 @@ fun AiAssistantBottomSheet(
 
     fun sendFollowUp(displayLabel: String, wirePrompt: String) {
         val cleanWire = wirePrompt.trim()
-        if (cleanWire.isBlank()) return
-        if (isStreaming) return
+        if (cleanWire.isBlank() || isStreaming) return
         messages.add(
             AiUiMessage(
                 id = nextMsgId++,
@@ -340,7 +369,6 @@ fun AiAssistantBottomSheet(
 
     fun regenerateLatestReply(withNodeId: String? = overrideNodeId) {
         stopStreaming()
-        // Drop trailing assistant messages so we regenerate cleanly from the last user prompt
         while (messages.isNotEmpty() && !messages.last().isUser) {
             messages.removeAt(messages.lastIndex)
         }
@@ -348,7 +376,10 @@ fun AiAssistantBottomSheet(
         launchAssistantReplyForCurrentHistory(forcedOverrideNodeId = withNodeId)
     }
 
-    // Cancel active stream on dismissal
+    BackHandler(enabled = true) {
+        dismissAnimated()
+    }
+
     DisposableEffect(session.id) {
         onDispose {
             streamJob?.cancel()
@@ -356,8 +387,8 @@ fun AiAssistantBottomSheet(
         }
     }
 
-    // Trigger initial automatic analysis once per session
     LaunchedEffect(session.id) {
+        visible = true
         if (messages.isEmpty()) {
             messages.add(
                 AiUiMessage(
@@ -365,13 +396,13 @@ fun AiAssistantBottomSheet(
                     isUser = true,
                     displayText = session.initialDisplayLabel,
                     wireText = session.initialUserPrompt,
+                    contextTag = session.contextSummary.takeIf { it.isNotBlank() },
                 ),
             )
             launchAssistantReplyForCurrentHistory()
         }
     }
 
-    // Auto-scroll smoothly as new messages or tokens stream in
     LaunchedEffect(messages.size, messages.lastOrNull()?.displayText?.length, messages.lastOrNull()?.reasoningText?.length) {
         if (messages.isNotEmpty()) {
             val lastIdx = messages.lastIndex
@@ -381,353 +412,367 @@ fun AiAssistantBottomSheet(
         }
     }
 
-    ModalBottomSheet(
-        onDismissRequest = {
-            stopStreaming()
-            onDismiss()
-        },
-        sheetState = sheetState,
-        shape = RoundedCornerShape(
-            topStart = displayCornerRadius,
-            topEnd = displayCornerRadius,
-        ),
-        containerColor = MaterialTheme.colorScheme.surface,
-        dragHandle = null,
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .zIndex(24f),
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .fillMaxHeight(0.84f)
-                .navigationBarsPadding()
-                .imePadding(),
+        // Full-screen translucent dark backdrop (tap outside card to dismiss)
+        AnimatedVisibility(
+            visible = visible,
+            enter = fadeIn(tween(180)),
+            exit = fadeOut(tween(150)),
         ) {
-            // Subtle drag handle pill
             Box(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 10.dp, bottom = 4.dp),
-                contentAlignment = Alignment.Center,
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.48f))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = { dismissAnimated() },
+                    ),
+            )
+        }
+
+        // Bottom-anchored concentric 4-rounded-corner floating dialog card
+        AnimatedVisibility(
+            visible = visible,
+            enter = slideInVertically(
+                initialOffsetY = { it },
+                animationSpec = tween(durationMillis = 250, easing = FastOutSlowInEasing),
+            ) + fadeIn(tween(180)),
+            exit = slideOutVertically(
+                targetOffsetY = { it },
+                animationSpec = tween(durationMillis = 190, easing = FastOutSlowInEasing),
+            ) + fadeOut(tween(150)),
+            modifier = Modifier
+                .fillMaxSize()
+                .windowInsetsPadding(WindowInsets.statusBars)
+                .windowInsetsPadding(WindowInsets.navigationBars)
+                .imePadding()
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+        ) {
+            Box(
+                modifier = Modifier.fillMaxSize(),
+                contentAlignment = Alignment.BottomCenter,
             ) {
-                Box(
+                Surface(
+                    shape = cardShape,
+                    color = MaterialTheme.colorScheme.surface,
+                    shadowElevation = 12.dp,
+                    border = BorderStroke(
+                        width = 0.5.dp,
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
+                    ),
                     modifier = Modifier
-                        .size(width = 36.dp, height = 4.dp)
-                        .clip(RoundedCornerShape(999.dp))
-                        .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.28f)),
-                )
-            }
-
-            // Header: active node switcher pill + close button
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 18.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Box {
-                    val shownNode = activeNode
-                        ?: enabledNodes.firstOrNull { it.id == overrideNodeId }
-                        ?: enabledNodes.firstOrNull { !session.requiresVision || it.supportsVision }
-                        ?: enabledNodes.firstOrNull()
-                    val dotColor = Color(shownNode?.healthStatus?.colorHex ?: AiHealthStatus.UNTESTED.colorHex)
-                    val labelText = shownNode?.let { it.name.ifBlank { it.modelName } } ?: "未选择节点"
-
-                    Surface(
-                        shape = RoundedCornerShape(999.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        .fillMaxWidth()
+                        .fillMaxHeight(0.84f)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = {}, // Consume taps inside the card so backdrop doesn't dismiss
+                        ),
+                ) {
+                    Column(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(999.dp))
-                            .clickable(enabled = enabledNodes.isNotEmpty()) {
-                                showNodeMenu = true
-                            },
+                            .fillMaxSize()
+                            .clip(cardShape),
                     ) {
+                        // Slim single-row header: node switcher pill + optional failover text + close ×
                         Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(7.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(8.dp)
-                                    .clip(CircleShape)
-                                    .background(dotColor),
-                            )
-                            Text(
-                                text = labelText,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Text(
-                                text = "▾",
-                                fontSize = 11.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                    }
+                            Box {
+                                val shownNode = activeNode
+                                    ?: enabledNodes.firstOrNull { it.id == overrideNodeId }
+                                    ?: enabledNodes.firstOrNull { !session.requiresVision || it.supportsVision }
+                                    ?: enabledNodes.firstOrNull()
+                                val dotColor = Color(
+                                    shownNode?.healthStatus?.colorHex ?: AiHealthStatus.UNTESTED.colorHex,
+                                )
+                                val labelText = shownNode?.let { it.name.ifBlank { it.modelName } } ?: "未选择节点"
 
-                    DropdownMenu(
-                        expanded = showNodeMenu,
-                        onDismissRequest = { showNodeMenu = false },
-                    ) {
-                        enabledNodes.forEach { candidate ->
-                            val isSelected = candidate.id == (overrideNodeId ?: activeNode?.id)
-                            val nodeDot = Color(candidate.healthStatus.colorHex)
-                            val visionWarning = session.requiresVision && !candidate.supportsVision
-                            DropdownMenuItem(
-                                text = {
+                                Surface(
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .clickable(enabled = enabledNodes.isNotEmpty()) {
+                                            showNodeMenu = true
+                                        },
+                                ) {
                                     Row(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
                                         verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(7.dp),
                                     ) {
                                         Box(
                                             modifier = Modifier
                                                 .size(8.dp)
                                                 .clip(CircleShape)
-                                                .background(nodeDot),
+                                                .background(dotColor),
                                         )
-                                        Column(modifier = Modifier.weight(1f, fill = false)) {
-                                            Text(
-                                                text = candidate.name.ifBlank { candidate.modelName },
-                                                fontSize = 13.5.sp,
-                                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
-                                                color = if (isSelected) {
-                                                    MaterialTheme.colorScheme.primary
-                                                } else {
-                                                    MaterialTheme.colorScheme.onSurface
-                                                },
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
-                                            Text(
-                                                text = buildString {
-                                                    append(candidate.modelName)
-                                                    if (candidate.latencyMs != null) append(" · ${candidate.latencyMs}ms")
-                                                    if (visionWarning) append(" · 纯文字")
-                                                },
-                                                fontSize = 11.sp,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
-                                        }
                                         Text(
-                                            text = if (candidate.supportsVision) "🖼️" else "📝",
-                                            fontSize = 12.sp,
+                                            text = labelText,
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Text(
+                                            text = "▾",
+                                            fontSize = 11.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         )
                                     }
-                                },
-                                onClick = {
-                                    showNodeMenu = false
-                                    overrideNodeId = candidate.id
-                                    activeNode = candidate
-                                    regenerateLatestReply(withNodeId = candidate.id)
-                                },
-                            )
-                        }
-                    }
-                }
-
-                Spacer(modifier = Modifier.weight(1f))
-
-                IconButton(
-                    onClick = {
-                        stopStreaming()
-                        onDismiss()
-                    },
-                    modifier = Modifier.size(34.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Close,
-                        contentDescription = "关闭",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
-
-            // Context summary pill + optional failover notice
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 18.dp, vertical = 2.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Surface(
-                    shape = RoundedCornerShape(999.dp),
-                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f),
-                ) {
-                    Text(
-                        text = session.contextSummary,
-                        fontSize = 11.5.sp,
-                        color = MaterialTheme.colorScheme.primary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
-                    )
-                }
-                val notice = failoverNotice
-                if (!notice.isNullOrBlank()) {
-                    Text(
-                        text = notice,
-                        fontSize = 11.sp,
-                        color = Color(0xFFF59E0B),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-            }
-
-            Spacer(modifier = Modifier.height(6.dp))
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))
-
-            // Conversation stream
-            LazyColumn(
-                state = listState,
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth(),
-                contentPadding = PaddingValues(horizontal = 18.dp, vertical = 14.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
-            ) {
-                items(messages, key = { it.id }) { msg ->
-                    if (msg.isUser) {
-                        UserPromptBubble(text = msg.displayText)
-                    } else {
-                        val isLatestAssistant = msg.id == messages.lastOrNull { !it.isUser }?.id
-                        AssistantReplyBubble(
-                            message = msg,
-                            targetPost = session.targetPost,
-                            onCopyText = { text, label ->
-                                copyPlainText(context, label, text)
-                                onShowHint("已复制$label")
-                            },
-                            onFillComment = { commentText ->
-                                val post = session.targetPost
-                                if (post != null) {
-                                    stopStreaming()
-                                    onDismiss()
-                                    onFillComment(post, commentText)
                                 }
-                            },
-                            onRetry = if (isLatestAssistant && !isStreaming) {
-                                { regenerateLatestReply() }
-                            } else {
-                                null
-                            },
-                            onOpenSettings = if (msg.errorText?.contains("前往 AI") == true) {
-                                {
-                                    stopStreaming()
-                                    onDismiss()
-                                    onOpenAiSettings()
+
+                                DropdownMenu(
+                                    expanded = showNodeMenu,
+                                    onDismissRequest = { showNodeMenu = false },
+                                ) {
+                                    enabledNodes.forEach { candidate ->
+                                        val isSelected = candidate.id == (overrideNodeId ?: activeNode?.id)
+                                        val nodeDot = Color(candidate.healthStatus.colorHex)
+                                        val visionWarning = session.requiresVision && !candidate.supportsVision
+                                        DropdownMenuItem(
+                                            text = {
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                ) {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .size(8.dp)
+                                                            .clip(CircleShape)
+                                                            .background(nodeDot),
+                                                    )
+                                                    Column(modifier = Modifier.weight(1f, fill = false)) {
+                                                        Text(
+                                                            text = candidate.name.ifBlank { candidate.modelName },
+                                                            fontSize = 13.5.sp,
+                                                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                                                            color = if (isSelected) {
+                                                                MaterialTheme.colorScheme.primary
+                                                            } else {
+                                                                MaterialTheme.colorScheme.onSurface
+                                                            },
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis,
+                                                        )
+                                                        Text(
+                                                            text = buildString {
+                                                                append(candidate.modelName)
+                                                                if (candidate.latencyMs != null) append(" · ${candidate.latencyMs}ms")
+                                                                if (visionWarning) append(" · 纯文字")
+                                                            },
+                                                            fontSize = 11.sp,
+                                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis,
+                                                        )
+                                                    }
+                                                    Text(
+                                                        text = if (candidate.supportsVision) "🖼️" else "📝",
+                                                        fontSize = 12.sp,
+                                                    )
+                                                }
+                                            },
+                                            onClick = {
+                                                showNodeMenu = false
+                                                overrideNodeId = candidate.id
+                                                activeNode = candidate
+                                                regenerateLatestReply(withNodeId = candidate.id)
+                                            },
+                                        )
+                                    }
                                 }
+                            }
+
+                            val notice = failoverNotice
+                            if (!notice.isNullOrBlank()) {
+                                Text(
+                                    text = notice,
+                                    fontSize = 11.sp,
+                                    color = Color(0xFFF59E0B),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
                             } else {
-                                null
-                            },
-                        )
-                    }
-                }
-            }
+                                Spacer(modifier = Modifier.weight(1f))
+                            }
 
-            // Bottom quick-prompt capsule row + input bar
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))
-
-            val quickPrompts = aiPreferencesState.quickPrompts
-            if (quickPrompts.isNotEmpty()) {
-                LazyRow(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 8.dp),
-                    contentPadding = PaddingValues(horizontal = 16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    items(quickPrompts, key = { it.id }) { quick ->
-                        QuickPromptChip(
-                            prompt = quick,
-                            enabled = !isStreaming,
-                            onClick = {
-                                sendFollowUp(
-                                    displayLabel = quick.label,
-                                    wirePrompt = quick.prompt,
+                            IconButton(
+                                onClick = { dismissAnimated() },
+                                modifier = Modifier.size(34.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Close,
+                                    contentDescription = "关闭",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
-                            },
-                        )
-                    }
-                }
-            }
-
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                OutlinedTextField(
-                    value = inputText,
-                    onValueChange = { inputText = it },
-                    placeholder = {
-                        Text(
-                            text = "继续追问…",
-                            fontSize = 14.sp,
-                        )
-                    },
-                    maxLines = 3,
-                    shape = RoundedCornerShape(22.dp),
-                    modifier = Modifier.weight(1f),
-                )
-
-                if (isStreaming) {
-                    // Square stop button during active SSE generation
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = MaterialTheme.colorScheme.errorContainer,
-                        modifier = Modifier
-                            .size(46.dp)
-                            .clip(RoundedCornerShape(14.dp))
-                            .clickable(onClick = ::stopStreaming),
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.Rounded.Stop,
-                                contentDescription = "停止生成",
-                                tint = MaterialTheme.colorScheme.error,
-                                modifier = Modifier.size(22.dp),
-                            )
+                            }
                         }
-                    }
-                } else {
-                    val canSend = inputText.isNotBlank()
-                    Surface(
-                        shape = CircleShape,
-                        color = if (canSend) {
-                            MaterialTheme.colorScheme.primary
-                        } else {
-                            MaterialTheme.colorScheme.surfaceContainerHigh
-                        },
-                        modifier = Modifier
-                            .size(46.dp)
-                            .clip(CircleShape)
-                            .clickable(enabled = canSend) {
-                                sendFollowUp(
-                                    displayLabel = inputText,
-                                    wirePrompt = inputText,
-                                )
-                            },
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.Send,
-                                contentDescription = "发送",
-                                tint = if (canSend) {
-                                    MaterialTheme.colorScheme.onPrimary
+
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.28f))
+
+                        // Conversation stream
+                        LazyColumn(
+                            state = listState,
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth(),
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+                            verticalArrangement = Arrangement.spacedBy(14.dp),
+                        ) {
+                            items(messages, key = { it.id }) { msg ->
+                                if (msg.isUser) {
+                                    UserPromptBubble(
+                                        text = msg.displayText,
+                                        contextTag = msg.contextTag,
+                                    )
                                 } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+                                    val isLatestAssistant = msg.id == messages.lastOrNull { !it.isUser }?.id
+                                    AssistantReplyBubble(
+                                        message = msg,
+                                        targetPost = session.targetPost,
+                                        onCopyText = { text, label ->
+                                            copyPlainText(context, label, text)
+                                            onShowHint("已复制$label")
+                                        },
+                                        onFillComment = { commentText ->
+                                            val post = session.targetPost
+                                            if (post != null) {
+                                                dismissAnimated {
+                                                    onFillComment(post, commentText)
+                                                }
+                                            }
+                                        },
+                                        onRetry = if (isLatestAssistant && !isStreaming) {
+                                            { regenerateLatestReply() }
+                                        } else {
+                                            null
+                                        },
+                                        onOpenSettings = if (msg.errorText?.contains("前往 AI") == true) {
+                                            {
+                                                dismissAnimated {
+                                                    onOpenAiSettings()
+                                                }
+                                            }
+                                        } else {
+                                            null
+                                        },
+                                    )
+                                }
+                            }
+                        }
+
+                        // Bottom quick-prompt capsule row + input bar
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.28f))
+
+                        val quickPrompts = aiPreferencesState.quickPrompts
+                        if (quickPrompts.isNotEmpty()) {
+                            LazyRow(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 8.dp),
+                                contentPadding = PaddingValues(horizontal = 14.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                items(quickPrompts, key = { it.id }) { quick ->
+                                    QuickPromptChip(
+                                        prompt = quick,
+                                        enabled = !isStreaming,
+                                        onClick = {
+                                            sendFollowUp(
+                                                displayLabel = quick.label,
+                                                wirePrompt = quick.prompt,
+                                            )
+                                        },
+                                    )
+                                }
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            OutlinedTextField(
+                                value = inputText,
+                                onValueChange = { inputText = it },
+                                placeholder = {
+                                    Text(
+                                        text = "继续追问…",
+                                        fontSize = 14.sp,
+                                    )
                                 },
-                                modifier = Modifier.size(20.dp),
+                                maxLines = 3,
+                                shape = RoundedCornerShape(22.dp),
+                                modifier = Modifier.weight(1f),
                             )
+
+                            if (isStreaming) {
+                                Surface(
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = MaterialTheme.colorScheme.errorContainer,
+                                    modifier = Modifier
+                                        .size(46.dp)
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .clickable(onClick = ::stopStreaming),
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Stop,
+                                            contentDescription = "停止生成",
+                                            tint = MaterialTheme.colorScheme.error,
+                                            modifier = Modifier.size(22.dp),
+                                        )
+                                    }
+                                }
+                            } else {
+                                val canSend = inputText.isNotBlank()
+                                Surface(
+                                    shape = CircleShape,
+                                    color = if (canSend) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.surfaceContainerHigh
+                                    },
+                                    modifier = Modifier
+                                        .size(46.dp)
+                                        .clip(CircleShape)
+                                        .clickable(enabled = canSend) {
+                                            sendFollowUp(
+                                                displayLabel = inputText,
+                                                wirePrompt = inputText,
+                                            )
+                                        },
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Rounded.Send,
+                                            contentDescription = "发送",
+                                            tint = if (canSend) {
+                                                MaterialTheme.colorScheme.onPrimary
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+                                            },
+                                            modifier = Modifier.size(20.dp),
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -737,7 +782,10 @@ fun AiAssistantBottomSheet(
 }
 
 @Composable
-private fun UserPromptBubble(text: String) {
+private fun UserPromptBubble(
+    text: String,
+    contextTag: String? = null,
+) {
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.End,
@@ -747,13 +795,32 @@ private fun UserPromptBubble(text: String) {
             color = MaterialTheme.colorScheme.primaryContainer,
             modifier = Modifier.fillMaxWidth(0.84f),
         ) {
-            Text(
-                text = text,
-                fontSize = 13.5.sp,
-                lineHeight = 19.sp,
-                color = MaterialTheme.colorScheme.onPrimaryContainer,
+            Column(
                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-            )
+                verticalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                Text(
+                    text = text,
+                    fontSize = 13.5.sp,
+                    lineHeight = 19.sp,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                )
+                if (!contextTag.isNullOrBlank()) {
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.45f),
+                    ) {
+                        Text(
+                            text = contextTag,
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.82f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                        )
+                    }
+                }
+            }
         }
     }
 }
@@ -776,7 +843,6 @@ private fun AssistantReplyBubble(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        // Collapsible reasoning_content section for thinking models
         if (message.reasoningText.isNotBlank()) {
             val thinkingNow = message.isStreaming && message.displayText.isBlank()
             Surface(
@@ -826,7 +892,6 @@ private fun AssistantReplyBubble(
             }
         }
 
-        // Loading indicator before first byte arrives
         if (message.isStreaming && message.displayText.isBlank() && message.reasoningText.isBlank()) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -846,7 +911,6 @@ private fun AssistantReplyBubble(
             }
         }
 
-        // Main markdown body
         if (parsed.bodyText.isNotBlank()) {
             OjoMarkdownText(
                 markdown = parsed.bodyText,
@@ -854,7 +918,6 @@ private fun AssistantReplyBubble(
             )
         }
 
-        // Structured recommended comment candidates with Copy & Fill Comment pills
         if (parsed.recommendedComments.isNotEmpty()) {
             Surface(
                 shape = RoundedCornerShape(16.dp),
@@ -928,7 +991,6 @@ private fun AssistantReplyBubble(
             }
         }
 
-        // Error card
         val err = message.errorText
         if (!err.isNullOrBlank()) {
             Surface(
@@ -958,7 +1020,6 @@ private fun AssistantReplyBubble(
             }
         }
 
-        // Footer actions (Copy & Retry)
         if (!message.isStreaming && (message.displayText.isNotBlank() || onRetry != null)) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,

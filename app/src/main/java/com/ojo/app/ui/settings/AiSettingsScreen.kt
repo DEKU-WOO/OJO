@@ -1076,7 +1076,6 @@ private fun AiNodeCard(
                     Row(
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
                         Text(
                             text = if (node.supportsVision) "🖼️ 多模态" else "📝 纯文字",
@@ -1090,15 +1089,6 @@ private fun AiNodeCard(
                             maxLines = 1,
                             softWrap = false,
                         )
-                        if (node.visionManuallySet) {
-                            Text(
-                                text = "· 手动",
-                                fontSize = 10.5.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                softWrap = false,
-                            )
-                        }
                     }
                 }
 

@@ -2649,25 +2649,35 @@ fun OjoHomeScreen(
 
     val currentAiSession = activeAiSession
     if (currentAiSession != null) {
-        AiAssistantBottomSheet(
-            session = currentAiSession,
-            aiPreferencesState = aiPreferencesState,
-            aiChatEngine = aiChatEngine,
-            onFillComment = { targetPost, commentText ->
-                val activeTopRoute = navStack.lastOrNull()?.route
-                if (activeTopRoute is HomeSubRoute.Detail && activeTopRoute.postId == targetPost.id) {
-                    pendingDetailCommentPrefill = DetailCommentPrefillRequest(
-                        postId = targetPost.id,
-                        text = commentText,
-                    )
-                } else {
-                    quickCommentRequest = targetPost to commentText
-                }
-            },
-            onShowHint = showHint,
-            onOpenAiSettings = openAiSettingsDirect,
-            onDismiss = { activeAiSession = null },
-        )
+        Dialog(
+            onDismissRequest = { activeAiSession = null },
+            properties = DialogProperties(
+                usePlatformDefaultWidth = false,
+                decorFitsSystemWindows = false,
+                dismissOnBackPress = false,
+                dismissOnClickOutside = false,
+            ),
+        ) {
+            AiAssistantBottomSheet(
+                session = currentAiSession,
+                aiPreferencesState = aiPreferencesState,
+                aiChatEngine = aiChatEngine,
+                onFillComment = { targetPost, commentText ->
+                    val activeTopRoute = navStack.lastOrNull()?.route
+                    if (activeTopRoute is HomeSubRoute.Detail && activeTopRoute.postId == targetPost.id) {
+                        pendingDetailCommentPrefill = DetailCommentPrefillRequest(
+                            postId = targetPost.id,
+                            text = commentText,
+                        )
+                    } else {
+                        quickCommentRequest = targetPost to commentText
+                    }
+                },
+                onShowHint = showHint,
+                onOpenAiSettings = openAiSettingsDirect,
+                onDismiss = { activeAiSession = null },
+            )
+        }
     }
 
     val quickCommentPair = quickCommentRequest
