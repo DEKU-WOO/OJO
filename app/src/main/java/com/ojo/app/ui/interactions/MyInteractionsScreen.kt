@@ -2,7 +2,6 @@ package com.ojo.app.ui.interactions
 
 import android.content.Intent
 import android.net.Uri
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -107,8 +106,6 @@ fun MyInteractionsScreen(
         pageCount = { InteractionTabs.size },
     )
 
-    BackHandler(enabled = isTopVisible, onBack = onBack)
-
     LaunchedEffect(pagerState.currentPage, isTopVisible) {
         if (!isTopVisible) return@LaunchedEffect
         val sub = when (pagerState.currentPage) {
@@ -127,7 +124,9 @@ fun MyInteractionsScreen(
     }
 
     Scaffold(
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background),
         containerColor = MaterialTheme.colorScheme.background,
         snackbarHost = {
             OjoSnackbarHost(hostState = snackbarHostState)

@@ -6,6 +6,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.BoundsTransform
+import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionLayout
@@ -464,15 +465,19 @@ fun OjoHomeScreen(
     var activeImageViewer by remember { mutableStateOf<ImageViewerRequest?>(null) }
     var activeVideoPlayer by remember { mutableStateOf<VideoPlayerRequest?>(null) }
     var activeInlineVideoPostId by remember { mutableStateOf<String?>(null) }
+    // Unified back interception for sub-route stack & My Interactions overlay (zero dead zone)
     BackHandler(
-        enabled = navStack.isNotEmpty() &&
+        enabled = (navStack.isNotEmpty() || activeInteractionsTab != null) &&
             !showSettings &&
-            activeInteractionsTab == null &&
             shareLongImagePost == null &&
             activeImageViewer == null &&
             activeVideoPlayer == null,
     ) {
-        popRoute("system_back")
+        if (navStack.isNotEmpty()) {
+            popRoute("system_back")
+        } else {
+            activeInteractionsTab = null
+        }
     }
     var selectedTabIndex by rememberSaveable { mutableIntStateOf(0) }
     val latestSelectedTabIndex by rememberUpdatedState(selectedTabIndex)
@@ -1571,12 +1576,28 @@ fun OjoHomeScreen(
                 targetState = navStack.lastOrNull(),
                 contentKey = { entry -> entry?.id ?: -1L },
                 transitionSpec = {
+                    val targetDetailHasShared = (targetState?.route as? HomeSubRoute.Detail)?.sharedBoundsKey != null
+                    val initialDetailHasShared = (initialState?.route as? HomeSubRoute.Detail)?.sharedBoundsKey != null
                     if (targetState != null) {
-                        fadeIn(tween(durationMillis = 320, easing = FastOutSlowInEasing)) togetherWith
-                            ExitTransition.KeepUntilTransitionsFinished
+                        if (targetDetailHasShared) {
+                            fadeIn(tween(durationMillis = 280, easing = FastOutSlowInEasing)) togetherWith
+                                ExitTransition.KeepUntilTransitionsFinished
+                        } else {
+                            slideInHorizontally(
+                                initialOffsetX = { it },
+                                animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing),
+                            ) togetherWith ExitTransition.KeepUntilTransitionsFinished
+                        }
                     } else {
-                        fadeIn(tween(durationMillis = 120, easing = FastOutSlowInEasing)) togetherWith
-                            fadeOut(tween(durationMillis = 320, easing = FastOutSlowInEasing))
+                        if (initialDetailHasShared) {
+                            fadeIn(tween(durationMillis = 120, easing = FastOutSlowInEasing)) togetherWith
+                                fadeOut(tween(durationMillis = 280, easing = FastOutSlowInEasing))
+                        } else {
+                            EnterTransition.None togetherWith slideOutHorizontally(
+                                targetOffsetX = { it },
+                                animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
+                            )
+                        }
                     }
                 },
                 label = "homeDetailTransition",
@@ -2301,8 +2322,14 @@ fun OjoHomeScreen(
 
         AnimatedVisibility(
             visible = activeInteractionsTab != null,
-            enter = slideInHorizontally(initialOffsetX = { it / 3 }) + fadeIn(),
-            exit = slideOutHorizontally(targetOffsetX = { it / 3 }) + fadeOut(),
+            enter = slideInHorizontally(
+                initialOffsetX = { it },
+                animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing),
+            ),
+            exit = slideOutHorizontally(
+                targetOffsetX = { it },
+                animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
+            ),
             modifier = Modifier.zIndex(if (navStack.isEmpty()) 10f else 0f),
         ) {
             val initialTab = activeInteractionsTab ?: 0
@@ -2328,8 +2355,14 @@ fun OjoHomeScreen(
 
         AnimatedVisibility(
             visible = showSettings,
-            enter = slideInHorizontally(initialOffsetX = { it / 3 }) + fadeIn(),
-            exit = slideOutHorizontally(targetOffsetX = { it / 3 }) + fadeOut(),
+            enter = slideInHorizontally(
+                initialOffsetX = { it },
+                animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing),
+            ),
+            exit = slideOutHorizontally(
+                targetOffsetX = { it },
+                animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
+            ),
             modifier = Modifier.zIndex(20f),
         ) {
             OjoSettingsScreen(
