@@ -1567,43 +1567,21 @@ fun OjoHomeScreen(
             }
         }
 
+        val isSharedDetailTop = (navStack.lastOrNull()?.route as? HomeSubRoute.Detail)?.sharedBoundsKey != null
+
         SharedTransitionLayout(
-            modifier = Modifier
-                .fillMaxSize()
-                .zIndex(if (navStack.isNotEmpty()) 15f else 0f),
+            modifier = Modifier.fillMaxSize(),
         ) {
-            AnimatedContent(
-                targetState = navStack.lastOrNull(),
-                contentKey = { entry -> entry?.id ?: -1L },
-                transitionSpec = {
-                    val targetDetailHasShared = (targetState?.route as? HomeSubRoute.Detail)?.sharedBoundsKey != null
-                    val initialDetailHasShared = (initialState?.route as? HomeSubRoute.Detail)?.sharedBoundsKey != null
-                    if (targetState != null) {
-                        if (targetDetailHasShared) {
-                            fadeIn(tween(durationMillis = 280, easing = FastOutSlowInEasing)) togetherWith
-                                ExitTransition.KeepUntilTransitionsFinished
-                        } else {
-                            slideInHorizontally(
-                                initialOffsetX = { it },
-                                animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing),
-                            ) togetherWith ExitTransition.KeepUntilTransitionsFinished
-                        }
-                    } else {
-                        if (initialDetailHasShared) {
-                            fadeIn(tween(durationMillis = 120, easing = FastOutSlowInEasing)) togetherWith
-                                fadeOut(tween(durationMillis = 280, easing = FastOutSlowInEasing))
-                        } else {
-                            EnterTransition.None togetherWith slideOutHorizontally(
-                                targetOffsetX = { it },
-                                animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
-                            )
-                        }
-                    }
-                },
-                label = "homeDetailTransition",
-            ) { activeEntry ->
-                val activeRoute = activeEntry?.route
-                if (activeEntry == null || activeRoute == null) {
+            Box(modifier = Modifier.fillMaxSize()) {
+                // Layer 1 (bottommost): Home main screen (keeps SharedTransition bounds with Layer 3)
+                AnimatedVisibility(
+                    visible = !isSharedDetailTop,
+                    enter = fadeIn(tween(durationMillis = 120, easing = FastOutSlowInEasing)),
+                    exit = ExitTransition.KeepUntilTransitionsFinished,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .zIndex(0f),
+                ) {
                     OjoParallaxDrawerLayout(
                         drawerState = drawerState,
                         gesturesEnabled = !showSettings && activeInteractionsTab == null && navStack.isEmpty(),
@@ -1722,7 +1700,7 @@ fun OjoHomeScreen(
                                                             sharedContentState = rememberSharedContentState(
                                                                 key = "post_${post.id}",
                                                             ),
-                                                            animatedVisibilityScope = this@AnimatedContent,
+                                                            animatedVisibilityScope = this@AnimatedVisibility,
                                                             boundsTransform = detailBoundsTransform,
                                                         ),
                                                         onPostClick = {
@@ -2141,8 +2119,81 @@ fun OjoHomeScreen(
                 }
             }
         }
-                } else {
-                    when (activeRoute) {
+                }
+
+                // Layer 2 (middle): My Interactions overlay — strictly visible iff activeInteractionsTab != null
+                AnimatedVisibility(
+                    visible = activeInteractionsTab != null,
+                    enter = slideInHorizontally(
+                        initialOffsetX = { it },
+                        animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing),
+                    ),
+                    exit = slideOutHorizontally(
+                        targetOffsetX = { it },
+                        animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
+                    ),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .zIndex(1f),
+                ) {
+                    val initialTab = activeInteractionsTab ?: 0
+                    MyInteractionsScreen(
+                        initialTabIndex = initialTab,
+                        userProfile = session.userProfile,
+                        feedRepository = feedRepository,
+                        onBack = { activeInteractionsTab = null },
+                        isTopVisible = navStack.isEmpty(),
+                        onPostClick = { post ->
+                            pushDetailRoute(
+                                HomeSubRoute.Detail(
+                                    postId = post.id,
+                                    initialTab = DetailTab.COMMENTS,
+                                    sharedBoundsKey = null,
+                                ),
+                            )
+                        },
+                        onOpenImageViewer = openImageViewer,
+                        onDownloadImage = saveSingleImage,
+                    )
+                }
+
+                // Layer 3 (topmost): Secondary route stack strictly above Layer 1 & Layer 2
+                AnimatedContent(
+                    targetState = navStack.lastOrNull(),
+                    contentKey = { entry -> entry?.id ?: -1L },
+                    transitionSpec = {
+                        val targetDetailHasShared = (targetState?.route as? HomeSubRoute.Detail)?.sharedBoundsKey != null
+                        val initialDetailHasShared = (initialState?.route as? HomeSubRoute.Detail)?.sharedBoundsKey != null
+                        if (targetState != null) {
+                            if (targetDetailHasShared) {
+                                fadeIn(tween(durationMillis = 280, easing = FastOutSlowInEasing)) togetherWith
+                                    ExitTransition.KeepUntilTransitionsFinished
+                            } else {
+                                slideInHorizontally(
+                                    initialOffsetX = { it },
+                                    animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing),
+                                ) togetherWith ExitTransition.KeepUntilTransitionsFinished
+                            }
+                        } else {
+                            if (initialDetailHasShared) {
+                                EnterTransition.None togetherWith
+                                    fadeOut(tween(durationMillis = 280, easing = FastOutSlowInEasing))
+                            } else {
+                                EnterTransition.None togetherWith slideOutHorizontally(
+                                    targetOffsetX = { it },
+                                    animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
+                                )
+                            }
+                        }
+                    },
+                    label = "homeDetailTransition",
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .zIndex(2f),
+                ) { activeEntry ->
+                    val activeRoute = activeEntry?.route
+                    if (activeEntry != null && activeRoute != null) {
+                        when (activeRoute) {
                         is HomeSubRoute.Detail -> {
                             val detailVm: PostDetailViewModel = viewModel(
                                 key = "detail_${activeRoute.postId}_${activeEntry.id}",
@@ -2318,39 +2369,7 @@ fun OjoHomeScreen(
                     }
                 }
             }
-        }
-
-        AnimatedVisibility(
-            visible = activeInteractionsTab != null,
-            enter = slideInHorizontally(
-                initialOffsetX = { it },
-                animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing),
-            ),
-            exit = slideOutHorizontally(
-                targetOffsetX = { it },
-                animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
-            ),
-            modifier = Modifier.zIndex(if (navStack.isEmpty()) 10f else 0f),
-        ) {
-            val initialTab = activeInteractionsTab ?: 0
-            MyInteractionsScreen(
-                initialTabIndex = initialTab,
-                userProfile = session.userProfile,
-                feedRepository = feedRepository,
-                onBack = { activeInteractionsTab = null },
-                isTopVisible = navStack.isEmpty(),
-                onPostClick = { post ->
-                    pushDetailRoute(
-                        HomeSubRoute.Detail(
-                            postId = post.id,
-                            initialTab = DetailTab.COMMENTS,
-                            sharedBoundsKey = null,
-                        ),
-                    )
-                },
-                onOpenImageViewer = openImageViewer,
-                onDownloadImage = saveSingleImage,
-            )
+            }
         }
 
         AnimatedVisibility(
