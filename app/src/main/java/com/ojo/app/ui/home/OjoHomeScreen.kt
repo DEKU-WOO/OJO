@@ -114,6 +114,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.Velocity
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -2121,17 +2122,13 @@ fun OjoHomeScreen(
         }
                 }
 
+                val slideSpec = tween<IntOffset>(durationMillis = 260, easing = FastOutSlowInEasing)
+
                 // Layer 2 (middle): My Interactions overlay — strictly visible iff activeInteractionsTab != null
                 AnimatedVisibility(
                     visible = activeInteractionsTab != null,
-                    enter = slideInHorizontally(
-                        initialOffsetX = { it },
-                        animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing),
-                    ),
-                    exit = slideOutHorizontally(
-                        targetOffsetX = { it },
-                        animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
-                    ),
+                    enter = slideInHorizontally(animationSpec = slideSpec) { it },
+                    exit = slideOutHorizontally(animationSpec = slideSpec) { it },
                     modifier = Modifier
                         .fillMaxSize()
                         .zIndex(1f),
@@ -2164,25 +2161,29 @@ fun OjoHomeScreen(
                     transitionSpec = {
                         val targetDetailHasShared = (targetState?.route as? HomeSubRoute.Detail)?.sharedBoundsKey != null
                         val initialDetailHasShared = (initialState?.route as? HomeSubRoute.Detail)?.sharedBoundsKey != null
-                        if (targetState != null) {
+                        val targetId = targetState?.id ?: -1L
+                        val initialId = initialState?.id ?: -1L
+                        val isPush = targetId > initialId
+
+                        if (isPush) {
                             if (targetDetailHasShared) {
-                                fadeIn(tween(durationMillis = 280, easing = FastOutSlowInEasing)) togetherWith
-                                    ExitTransition.KeepUntilTransitionsFinished
+                                (fadeIn(tween(durationMillis = 280, easing = FastOutSlowInEasing)) togetherWith
+                                    ExitTransition.KeepUntilTransitionsFinished) using null
                             } else {
-                                slideInHorizontally(
-                                    initialOffsetX = { it },
-                                    animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing),
-                                ) togetherWith ExitTransition.KeepUntilTransitionsFinished
+                                ((slideInHorizontally(slideSpec) { it } togetherWith
+                                    slideOutHorizontally(slideSpec) { -it / 5 }) using null).apply {
+                                    targetContentZIndex = 1f
+                                }
                             }
                         } else {
-                            if (initialDetailHasShared) {
-                                EnterTransition.None togetherWith
-                                    fadeOut(tween(durationMillis = 280, easing = FastOutSlowInEasing))
+                            if (initialDetailHasShared && targetState == null) {
+                                (EnterTransition.None togetherWith
+                                    fadeOut(tween(durationMillis = 280, easing = FastOutSlowInEasing))) using null
                             } else {
-                                EnterTransition.None togetherWith slideOutHorizontally(
-                                    targetOffsetX = { it },
-                                    animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
-                                )
+                                ((EnterTransition.None togetherWith
+                                    slideOutHorizontally(slideSpec) { it }) using null).apply {
+                                    targetContentZIndex = -1f
+                                }
                             }
                         }
                     },
@@ -2192,7 +2193,9 @@ fun OjoHomeScreen(
                         .zIndex(2f),
                 ) { activeEntry ->
                     val activeRoute = activeEntry?.route
-                    if (activeEntry != null && activeRoute != null) {
+                    if (activeEntry == null || activeRoute == null) {
+                        Spacer(modifier = Modifier.fillMaxSize())
+                    } else {
                         when (activeRoute) {
                         is HomeSubRoute.Detail -> {
                             val detailVm: PostDetailViewModel = viewModel(
@@ -2372,16 +2375,11 @@ fun OjoHomeScreen(
             }
         }
 
+        val settingsSlideSpec = tween<IntOffset>(durationMillis = 260, easing = FastOutSlowInEasing)
         AnimatedVisibility(
             visible = showSettings,
-            enter = slideInHorizontally(
-                initialOffsetX = { it },
-                animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing),
-            ),
-            exit = slideOutHorizontally(
-                targetOffsetX = { it },
-                animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
-            ),
+            enter = slideInHorizontally(animationSpec = settingsSlideSpec) { it },
+            exit = slideOutHorizontally(animationSpec = settingsSlideSpec) { it },
             modifier = Modifier.zIndex(20f),
         ) {
             OjoSettingsScreen(
