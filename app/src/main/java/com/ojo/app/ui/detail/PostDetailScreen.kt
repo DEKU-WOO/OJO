@@ -1232,7 +1232,7 @@ private fun DetailPostHeaderBody(
                         .height(galleryHeight),
                     contentPadding = PaddingValues(horizontal = 20.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                    verticalAlignment = Alignment.Bottom,
                 ) {
                     itemsIndexed(
                         items = imageItems,

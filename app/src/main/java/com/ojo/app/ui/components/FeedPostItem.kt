@@ -411,7 +411,7 @@ fun FeedPostItem(
                         .height(galleryHeight),
                     contentPadding = PaddingValues(start = 70.dp, end = 20.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                    verticalAlignment = Alignment.Bottom,
                 ) {
                     itemsIndexed(
                         items = imageItems,
@@ -779,7 +779,7 @@ internal fun RepostBlock(
                             .fillMaxWidth()
                             .height(galleryHeight),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                        verticalAlignment = Alignment.Bottom,
                     ) {
                         itemsIndexed(
                             items = repostImages,
