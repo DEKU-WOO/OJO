@@ -9,10 +9,6 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.AnimatedVisibilityScope
-import androidx.compose.animation.BoundsTransform
-import androidx.compose.animation.ExperimentalSharedTransitionApi
-import androidx.compose.animation.SharedTransitionScope
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -193,7 +189,7 @@ private val DetailJson = Json {
 
 private const val DUAL_MODE_LONG_PRESS_MS = 280L
 
-@OptIn(ExperimentalSharedTransitionApi::class, ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PostDetailScreen(
     postId: String,
@@ -207,10 +203,6 @@ fun PostDetailScreen(
     aiEngineMode: AiEngineMode = AiEngineMode.SYSTEM_AI,
     pendingCommentPrefill: DetailCommentPrefillRequest? = null,
     onConsumeCommentPrefill: (() -> Unit)? = null,
-    sharedTransitionScope: SharedTransitionScope? = null,
-    animatedVisibilityScope: AnimatedVisibilityScope? = null,
-    sharedBoundsKey: String? = null,
-    boundsTransform: BoundsTransform? = null,
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
@@ -433,28 +425,7 @@ fun PostDetailScreen(
         }
     }
 
-    val containerModifier = if (
-        sharedTransitionScope != null &&
-        animatedVisibilityScope != null &&
-        sharedBoundsKey != null
-    ) {
-        with(sharedTransitionScope) {
-            if (boundsTransform != null) {
-                Modifier.sharedBounds(
-                    sharedContentState = rememberSharedContentState(key = sharedBoundsKey),
-                    animatedVisibilityScope = animatedVisibilityScope,
-                    boundsTransform = boundsTransform,
-                )
-            } else {
-                Modifier.sharedBounds(
-                    sharedContentState = rememberSharedContentState(key = sharedBoundsKey),
-                    animatedVisibilityScope = animatedVisibilityScope,
-                )
-            }
-        }
-    } else {
-        Modifier
-    }
+    val containerModifier = Modifier
 
     // Keep viewport anchored at the 5-button action row (index 1) when switching tab/sort below body
     val switchTabPreservingAnchor: (DetailTab) -> Unit = { tab ->

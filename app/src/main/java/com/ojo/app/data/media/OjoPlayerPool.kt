@@ -490,6 +490,7 @@ object OjoPlayerPool {
         muted: Boolean,
         fallbackWidth: Int = 0,
         fallbackHeight: Int = 0,
+        restartIfEnded: Boolean = false,
     ): ExoPlayer {
         val player = ensurePlayer(context)
         val current = _state.value
@@ -545,7 +546,15 @@ object OjoPlayerPool {
             if (player.playbackState == Player.STATE_IDLE && !current.isRefreshingStream && activeUrl.isNotBlank()) {
                 player.prepare()
             }
-            if (!player.isPlaying && player.playbackState != Player.STATE_ENDED && !current.isRefreshingStream) {
+            val dur = player.duration.takeIf { it > 0L } ?: 0L
+            val reachedEnd = player.playbackState == Player.STATE_ENDED ||
+                (dur > 0L && player.currentPosition >= dur - 300L)
+            if (restartIfEnded && reachedEnd && !current.isRefreshingStream) {
+                player.seekTo(0L)
+                player.playWhenReady = true
+                player.play()
+                _state.value = _state.value.copy(isEnded = false)
+            } else if (!player.isPlaying && player.playbackState != Player.STATE_ENDED && !current.isRefreshingStream) {
                 player.playWhenReady = true
             }
             return player

@@ -19,13 +19,11 @@ import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
 import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
-import com.ojo.app.ui.theme.OjoMotion
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import com.ojo.app.ui.theme.OjoMotion
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -258,6 +256,7 @@ fun FullscreenVideoPlayer(
                 muted = false,
                 fallbackWidth = request.media.width,
                 fallbackHeight = request.media.height,
+                restartIfEnded = true,
             )
         } else {
             OjoPlayerPool.triggerRefreshForMissingStream(
@@ -512,7 +511,32 @@ fun FullscreenVideoPlayer(
         }
     }
 
-    // Manage system bars, cutout mode & restore portrait orientation + system bars on exit
+    // Saved system bar & orientation state so dismissal can restore immediately before window closes
+    var savedPrevLightStatus by remember { mutableStateOf(false) }
+    var savedPrevLightNav by remember { mutableStateOf(false) }
+    var savedPrevBehavior by remember { mutableIntStateOf(WindowInsetsControllerCompat.BEHAVIOR_DEFAULT) }
+    var savedPrevOrientation by remember { mutableIntStateOf(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED) }
+
+    val restoreSystemBarsImmediately: () -> Unit = {
+        val dialogWindow = (view.parent as? DialogWindowProvider)?.window
+        val activityWindow = activity?.window
+        val targetWindow = dialogWindow ?: activityWindow
+        val controller = targetWindow?.let { WindowCompat.getInsetsController(it, view) }
+        val activityController = activityWindow?.let { win ->
+            WindowCompat.getInsetsController(win, win.decorView)
+        }
+        activity?.requestedOrientation = savedPrevOrientation
+        controller?.systemBarsBehavior = savedPrevBehavior
+        controller?.show(WindowInsetsCompat.Type.systemBars())
+        controller?.isAppearanceLightStatusBars = savedPrevLightStatus
+        controller?.isAppearanceLightNavigationBars = savedPrevLightNav
+        activityController?.systemBarsBehavior = savedPrevBehavior
+        activityController?.show(WindowInsetsCompat.Type.systemBars())
+        activityController?.isAppearanceLightStatusBars = savedPrevLightStatus
+        activityController?.isAppearanceLightNavigationBars = savedPrevLightNav
+    }
+
+    // Manage system bars, cutout mode & restore portrait orientation + system bars on exit (safety fallback)
     DisposableEffect(view, activity) {
         val dialogWindow = (view.parent as? DialogWindowProvider)?.window
         val activityWindow = activity?.window
@@ -521,18 +545,18 @@ fun FullscreenVideoPlayer(
         val activityController = activityWindow?.let { win ->
             WindowCompat.getInsetsController(win, win.decorView)
         }
-        val prevLightStatus = activityController?.isAppearanceLightStatusBars
+        savedPrevLightStatus = activityController?.isAppearanceLightStatusBars
             ?: controller?.isAppearanceLightStatusBars ?: false
-        val prevLightNav = activityController?.isAppearanceLightNavigationBars
+        savedPrevLightNav = activityController?.isAppearanceLightNavigationBars
             ?: controller?.isAppearanceLightNavigationBars ?: false
-        val prevBehavior = activityController?.systemBarsBehavior
+        savedPrevBehavior = activityController?.systemBarsBehavior
             ?: controller?.systemBarsBehavior
             ?: WindowInsetsControllerCompat.BEHAVIOR_DEFAULT
-        val prevOrientation = activity?.requestedOrientation ?: ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        savedPrevOrientation = activity?.requestedOrientation ?: ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
 
         dialogWindow?.let { win ->
             WindowCompat.setDecorFitsSystemWindows(win, false)
-            win.setBackgroundDrawable(ColorDrawable(AndroidColor.TRANSPARENT))
+            win.setBackgroundDrawable(ColorDrawable(AndroidColor.BLACK))
             win.setDimAmount(0f)
             win.setLayout(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -556,16 +580,8 @@ fun FullscreenVideoPlayer(
         activityController?.hide(WindowInsetsCompat.Type.systemBars())
 
         onDispose {
-            activity?.requestedOrientation = prevOrientation
             OjoPlayerPool.setMuted(true)
-            controller?.systemBarsBehavior = prevBehavior
-            controller?.show(WindowInsetsCompat.Type.systemBars())
-            controller?.isAppearanceLightStatusBars = prevLightStatus
-            controller?.isAppearanceLightNavigationBars = prevLightNav
-            activityController?.systemBarsBehavior = prevBehavior
-            activityController?.show(WindowInsetsCompat.Type.systemBars())
-            activityController?.isAppearanceLightStatusBars = prevLightStatus
-            activityController?.isAppearanceLightNavigationBars = prevLightNav
+            restoreSystemBarsImmediately()
         }
     }
 
@@ -604,27 +620,14 @@ fun FullscreenVideoPlayer(
         resolvedVideoWidth > 0 && resolvedVideoHeight > 0 && resolvedVideoWidth > resolvedVideoHeight
     }
 
-    var playerVisible by remember { mutableStateOf(false) }
     var isClosingPlayer by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) { playerVisible = true }
-    val playerRootAlpha by animateFloatAsState(
-        targetValue = if (playerVisible) 1f else 0f,
-        animationSpec = if (playerVisible) OjoMotion.sheetEnterFadeSpec() else OjoMotion.sheetExitFadeSpec(),
-        label = "videoPlayerRootAlpha",
-    )
-    val playerRootScale by animateFloatAsState(
-        targetValue = if (playerVisible) 1f else 0.96f,
-        animationSpec = if (playerVisible) OjoMotion.sheetEnterFloatSpec() else OjoMotion.sheetExitFloatSpec(),
-        label = "videoPlayerRootScale",
-    )
-    val dismissAnimated: () -> Unit = {
+    val dismissImmediately: () -> Unit = {
         if (!isClosingPlayer) {
             isClosingPlayer = true
-            playerVisible = false
-            scope.launch {
-                delay(OjoMotion.SheetExitMs.toLong())
-                onDismiss()
-            }
+            // Restore system bars & icon contrast synchronously before closing to avoid top-bar jump
+            restoreSystemBarsImmediately()
+            OjoPlayerPool.setMuted(true)
+            onDismiss()
         }
     }
 
@@ -639,7 +642,7 @@ fun FullscreenVideoPlayer(
             isLandscapeMode = false
             activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
         } else {
-            dismissAnimated()
+            dismissImmediately()
         }
     }
 
@@ -718,12 +721,7 @@ fun FullscreenVideoPlayer(
     BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
-            .background(PlayerBgBlack.copy(alpha = playerRootAlpha))
-            .graphicsLayer {
-                alpha = playerRootAlpha
-                scaleX = playerRootScale
-                scaleY = playerRootScale
-            }
+            .background(PlayerBgBlack)
             .onSizeChanged { rootSizePx = it },
     ) {
         // Video surface seamlessly reusing ExoPlayer from OjoPlayerPool
@@ -952,8 +950,28 @@ fun FullscreenVideoPlayer(
             )
         }
 
-        // Ended state centered replay button
+        // Ended state cover backdrop + centered replay button (never show bare black screen)
         if (playerState.isEnded) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(PlayerBgBlack),
+            ) {
+                val endedCoverUrl = previewCoverUrl.ifBlank { request.media.largeUrl }
+                if (endedCoverUrl.isNotBlank()) {
+                    AsyncImage(
+                        model = endedCoverUrl,
+                        contentDescription = null,
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black.copy(alpha = 0.35f)),
+                )
+            }
             Surface(
                 shape = CircleShape,
                 color = PlayerGlassBg,

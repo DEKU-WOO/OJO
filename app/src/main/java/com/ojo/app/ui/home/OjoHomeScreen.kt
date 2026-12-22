@@ -6,9 +6,6 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
-import androidx.compose.animation.ExitTransition
-import androidx.compose.animation.ExperimentalSharedTransitionApi
-import androidx.compose.animation.SharedTransitionLayout
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
@@ -266,7 +263,6 @@ private sealed interface HomeSubRoute {
     data class Detail(
         val postId: String,
         val initialTab: DetailTab = DetailTab.COMMENTS,
-        val sharedBoundsKey: String? = null,
     ) : HomeSubRoute
 
     data class Profile(
@@ -307,7 +303,7 @@ private fun HomeSubRoute.logLabel(): String = when (this) {
     is HomeSubRoute.DirectMessage -> "dm(${peerUid})"
 }
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalSharedTransitionApi::class)
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun OjoHomeScreen(
     session: WeiboSession,
@@ -1514,9 +1510,6 @@ fun OjoHomeScreen(
     val feedTopPadding = if (headerHeightPx > 0f) headerHeightDp else statusBarTopDp + 104.dp
     val feedBottomPadding = if (bottomBarHeightPx > 0f) bottomBarHeightDp + 12.dp else 88.dp
 
-    @OptIn(ExperimentalSharedTransitionApi::class)
-    val detailBoundsTransform = OjoMotion.SharedBoundsTransform
-
     val preferBmiddleFeedImages = MediaQualityManager.preferBmiddleForFeed(
         config = mediaQualityConfig,
         networkType = currentNetworkType,
@@ -1582,21 +1575,13 @@ fun OjoHomeScreen(
             }
         }
 
-        val isSharedDetailTop = (navStack.lastOrNull()?.route as? HomeSubRoute.Detail)?.sharedBoundsKey != null
-
-        SharedTransitionLayout(
-            modifier = Modifier.fillMaxSize(),
-        ) {
-            Box(modifier = Modifier.fillMaxSize()) {
-                // Layer 1 (bottommost): Home main screen (keeps SharedTransition bounds with Layer 3)
-                AnimatedVisibility(
-                    visible = !isSharedDetailTop,
-                    enter = fadeIn(OjoMotion.microEnterFadeSpec()),
-                    exit = fadeOut(OjoMotion.sharedBoundsExitSpec()),
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .zIndex(0f),
-                ) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            // Layer 1 (bottommost): Home main screen (always mounted & opaque for zero-ghosting slide transitions)
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .zIndex(0f),
+            ) {
                     OjoParallaxDrawerLayout(
                         drawerState = drawerState,
                         gesturesEnabled = !showSettings && activeInteractionsTab == null && navStack.isEmpty(),
@@ -1711,19 +1696,11 @@ fun OjoHomeScreen(
                                                 } else {
                                                     FeedPostItem(
                                                         post = post,
-                                                        modifier = Modifier.sharedBounds(
-                                                            sharedContentState = rememberSharedContentState(
-                                                                key = "post_${post.id}",
-                                                            ),
-                                                            animatedVisibilityScope = this@AnimatedVisibility,
-                                                            boundsTransform = detailBoundsTransform,
-                                                        ),
                                                         onPostClick = {
                                                             pushDetailRoute(
                                                                 HomeSubRoute.Detail(
                                                                     postId = post.id,
                                                                     initialTab = DetailTab.COMMENTS,
-                                                                    sharedBoundsKey = "post_${post.id}",
                                                                 ),
                                                             )
                                                         },
@@ -1732,7 +1709,6 @@ fun OjoHomeScreen(
                                                                 HomeSubRoute.Detail(
                                                                     postId = post.id,
                                                                     initialTab = DetailTab.COMMENTS,
-                                                                    sharedBoundsKey = "post_${post.id}",
                                                                 ),
                                                             )
                                                         },
@@ -1741,7 +1717,6 @@ fun OjoHomeScreen(
                                                                 HomeSubRoute.Detail(
                                                                     postId = post.id,
                                                                     initialTab = DetailTab.REPOSTS,
-                                                                    sharedBoundsKey = "post_${post.id}",
                                                                 ),
                                                             )
                                                         },
@@ -1751,7 +1726,6 @@ fun OjoHomeScreen(
                                                                     HomeSubRoute.Detail(
                                                                         postId = rt.id,
                                                                         initialTab = DetailTab.COMMENTS,
-                                                                        sharedBoundsKey = null,
                                                                     ),
                                                                 )
                                                             }
@@ -1921,7 +1895,6 @@ fun OjoHomeScreen(
                                             HomeSubRoute.Detail(
                                                 postId = postId,
                                                 initialTab = initialTab,
-                                                sharedBoundsKey = null,
                                             ),
                                         )
                                     },
@@ -2162,7 +2135,6 @@ fun OjoHomeScreen(
                                 HomeSubRoute.Detail(
                                     postId = post.id,
                                     initialTab = DetailTab.COMMENTS,
-                                    sharedBoundsKey = null,
                                 ),
                             )
                         },
@@ -2176,31 +2148,19 @@ fun OjoHomeScreen(
                     targetState = navStack.lastOrNull(),
                     contentKey = { entry -> entry?.id ?: -1L },
                     transitionSpec = {
-                        val targetDetailHasShared = (targetState?.route as? HomeSubRoute.Detail)?.sharedBoundsKey != null
-                        val initialDetailHasShared = (initialState?.route as? HomeSubRoute.Detail)?.sharedBoundsKey != null
                         val targetId = targetState?.id ?: -1L
                         val initialId = initialState?.id ?: -1L
                         val isPush = targetId > initialId
 
                         if (isPush) {
-                            if (targetDetailHasShared) {
-                                (fadeIn(OjoMotion.pageEnterFadeSpec()) togetherWith
-                                    ExitTransition.KeepUntilTransitionsFinished) using null
-                            } else {
-                                ((slideInHorizontally(pageEnterSlideSpec) { it } togetherWith
-                                    slideOutHorizontally(pageEnterSlideSpec) { -it / 5 }) using null).apply {
-                                    targetContentZIndex = 1f
-                                }
+                            ((slideInHorizontally(pageEnterSlideSpec) { it } togetherWith
+                                slideOutHorizontally(pageEnterSlideSpec) { -it / 5 }) using null).apply {
+                                targetContentZIndex = 1f
                             }
                         } else {
-                            if (initialDetailHasShared && targetState == null) {
-                                (EnterTransition.None togetherWith
-                                    fadeOut(OjoMotion.sharedBoundsExitSpec())) using null
-                            } else {
-                                ((EnterTransition.None togetherWith
-                                    slideOutHorizontally(pageExitSlideSpec) { it }) using null).apply {
-                                    targetContentZIndex = -1f
-                                }
+                            ((EnterTransition.None togetherWith
+                                slideOutHorizontally(pageExitSlideSpec) { it }) using null).apply {
+                                targetContentZIndex = -1f
                             }
                         }
                     },
@@ -2233,7 +2193,6 @@ fun OjoHomeScreen(
                                         HomeSubRoute.Detail(
                                             postId = nestedPostId,
                                             initialTab = DetailTab.COMMENTS,
-                                            sharedBoundsKey = null,
                                         ),
                                         "detail_nested_post",
                                     )
@@ -2251,10 +2210,6 @@ fun OjoHomeScreen(
                                 aiEngineMode = aiPreferencesState.aiEngineMode,
                                 pendingCommentPrefill = pendingDetailCommentPrefill,
                                 onConsumeCommentPrefill = { pendingDetailCommentPrefill = null },
-                                sharedTransitionScope = this@SharedTransitionLayout,
-                                animatedVisibilityScope = this@AnimatedContent,
-                                sharedBoundsKey = activeRoute.sharedBoundsKey,
-                                boundsTransform = detailBoundsTransform,
                             )
                         }
 
@@ -2276,7 +2231,6 @@ fun OjoHomeScreen(
                                         HomeSubRoute.Detail(
                                             postId = postId,
                                             initialTab = initialTab,
-                                            sharedBoundsKey = null,
                                         ),
                                         "profile_post",
                                     )
@@ -2336,7 +2290,6 @@ fun OjoHomeScreen(
                                         HomeSubRoute.Detail(
                                             postId = postId,
                                             initialTab = initialTab,
-                                            sharedBoundsKey = null,
                                         ),
                                         "search_post",
                                     )
@@ -2388,7 +2341,6 @@ fun OjoHomeScreen(
                         }
                     }
                 }
-            }
             }
         }
 

@@ -234,7 +234,30 @@ fun FullscreenImageViewer(
         }
     }
 
-    // Manage system bars visibility & icon contrast, restoring 100% on exit
+    // Saved system bar state so closing immediately restores bars & icon contrast without flicker
+    var savedPrevLightStatus by remember { mutableStateOf(false) }
+    var savedPrevLightNav by remember { mutableStateOf(false) }
+    var savedPrevBehavior by remember { mutableStateOf(WindowInsetsControllerCompat.BEHAVIOR_DEFAULT) }
+
+    val restoreSystemBarsImmediately: () -> Unit = {
+        val dialogWindow = (view.parent as? DialogWindowProvider)?.window
+        val activityWindow = view.context.findActivity()?.window
+        val targetWindow = dialogWindow ?: activityWindow
+        val controller = targetWindow?.let { WindowCompat.getInsetsController(it, view) }
+        val activityController = activityWindow?.let { win ->
+            WindowCompat.getInsetsController(win, win.decorView)
+        }
+        controller?.systemBarsBehavior = savedPrevBehavior
+        controller?.show(WindowInsetsCompat.Type.systemBars())
+        controller?.isAppearanceLightStatusBars = savedPrevLightStatus
+        controller?.isAppearanceLightNavigationBars = savedPrevLightNav
+        activityController?.systemBarsBehavior = savedPrevBehavior
+        activityController?.show(WindowInsetsCompat.Type.systemBars())
+        activityController?.isAppearanceLightStatusBars = savedPrevLightStatus
+        activityController?.isAppearanceLightNavigationBars = savedPrevLightNav
+    }
+
+    // Manage system bars visibility & icon contrast, restoring 100% on exit (safety fallback)
     DisposableEffect(view) {
         val dialogWindow = (view.parent as? DialogWindowProvider)?.window
         val activityWindow = view.context.findActivity()?.window
@@ -243,17 +266,17 @@ fun FullscreenImageViewer(
         val activityController = activityWindow?.let { win ->
             WindowCompat.getInsetsController(win, win.decorView)
         }
-        val prevLightStatus = activityController?.isAppearanceLightStatusBars
+        savedPrevLightStatus = activityController?.isAppearanceLightStatusBars
             ?: controller?.isAppearanceLightStatusBars ?: false
-        val prevLightNav = activityController?.isAppearanceLightNavigationBars
+        savedPrevLightNav = activityController?.isAppearanceLightNavigationBars
             ?: controller?.isAppearanceLightNavigationBars ?: false
-        val prevBehavior = activityController?.systemBarsBehavior
+        savedPrevBehavior = activityController?.systemBarsBehavior
             ?: controller?.systemBarsBehavior
             ?: WindowInsetsControllerCompat.BEHAVIOR_DEFAULT
 
         dialogWindow?.let { win ->
             WindowCompat.setDecorFitsSystemWindows(win, false)
-            win.setBackgroundDrawable(ColorDrawable(AndroidColor.TRANSPARENT))
+            win.setBackgroundDrawable(ColorDrawable(AndroidColor.BLACK))
             win.setDimAmount(0f)
             win.setLayout(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -274,14 +297,7 @@ fun FullscreenImageViewer(
         activityController?.isAppearanceLightNavigationBars = false
 
         onDispose {
-            controller?.systemBarsBehavior = prevBehavior
-            controller?.show(WindowInsetsCompat.Type.systemBars())
-            controller?.isAppearanceLightStatusBars = prevLightStatus
-            controller?.isAppearanceLightNavigationBars = prevLightNav
-            activityController?.systemBarsBehavior = prevBehavior
-            activityController?.show(WindowInsetsCompat.Type.systemBars())
-            activityController?.isAppearanceLightStatusBars = prevLightStatus
-            activityController?.isAppearanceLightNavigationBars = prevLightNav
+            restoreSystemBarsImmediately()
         }
     }
 
@@ -306,44 +322,29 @@ fun FullscreenImageViewer(
         }
     }
 
-    // Smooth enter/exit transition following OjoMotion medium tier
-    var viewerVisible by remember { mutableStateOf(false) }
     var isClosing by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) { viewerVisible = true }
-    val viewerAlpha by animateFloatAsState(
-        targetValue = if (viewerVisible) 1f else 0f,
-        animationSpec = if (viewerVisible) OjoMotion.sheetEnterFadeSpec() else OjoMotion.sheetExitFadeSpec(),
-        label = "imageViewerRootAlpha",
-    )
-    val viewerScale by animateFloatAsState(
-        targetValue = if (viewerVisible) 1f else 0.96f,
-        animationSpec = if (viewerVisible) OjoMotion.sheetEnterFloatSpec() else OjoMotion.sheetExitFloatSpec(),
-        label = "imageViewerRootScale",
-    )
-    val dismissAnimated: () -> Unit = {
+    val dismissImmediately: () -> Unit = {
         if (!isClosing) {
             isClosing = true
             activeLivePlayPage = null
-            viewerVisible = false
-            scope.launch {
-                kotlinx.coroutines.delay(OjoMotion.SheetExitMs.toLong())
-                onDismiss()
-            }
+            // Restore system bars & icon contrast synchronously before closing to avoid top-bar jump
+            restoreSystemBarsImmediately()
+            onDismiss()
         }
     }
 
-    // System edge swipe / back button closes viewer
+    // System edge swipe / back button closes viewer crisply with zero ghosting
     BackHandler(enabled = true) {
-        dismissAnimated()
+        dismissImmediately()
     }
 
     val currentOffsetY = dragOffsetY.value.coerceAtLeast(0f)
-    val bgAlpha = (1f - (currentOffsetY / (dismissThresholdPx * 4.2f))).coerceIn(0.22f, 1f) * viewerAlpha
-    val contentScale = (1f - (currentOffsetY / (dismissThresholdPx * 8.5f))).coerceIn(0.72f, 1f) * viewerScale
-    val chromeAlphaByDrag = (1f - (currentOffsetY / (dismissThresholdPx * 1.4f))).coerceIn(0f, 1f) * viewerAlpha
+    val bgAlpha = (1f - (currentOffsetY / (dismissThresholdPx * 4.2f))).coerceIn(0.22f, 1f)
+    val contentScale = (1f - (currentOffsetY / (dismissThresholdPx * 8.5f))).coerceIn(0.72f, 1f)
+    val chromeAlphaByDrag = (1f - (currentOffsetY / (dismissThresholdPx * 1.4f))).coerceIn(0f, 1f)
 
     val latestCanDismiss by rememberUpdatedState(currentPageCanDismissDown)
-    val latestDismissAnimated by rememberUpdatedState(dismissAnimated)
+    val latestDismissAnimated by rememberUpdatedState(dismissImmediately)
 
     val currentMedia = images[pagerState.currentPage]
     val hasLivePhoto = currentMedia.type == MediaType.LIVE_PHOTO &&
@@ -442,7 +443,6 @@ fun FullscreenImageViewer(
             modifier = Modifier
                 .fillMaxSize()
                 .graphicsLayer {
-                    alpha = viewerAlpha
                     translationY = currentOffsetY
                     scaleX = contentScale
                     scaleY = contentScale
