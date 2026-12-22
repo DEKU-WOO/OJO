@@ -1180,7 +1180,7 @@ internal fun InlineVideoCard(
         if (!showVideoSurface && video.resolvedFeedUrl().isNotBlank()) {
             FallbackMediaAsyncImage(
                 media = video,
-                contentDescription = null,
+                contentDescription = "视频封面",
                 modifier = Modifier.fillMaxSize(),
             )
         }
