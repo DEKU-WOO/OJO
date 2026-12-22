@@ -116,6 +116,7 @@ class MessageUiStateHolder {
     var currentTabIndex by mutableIntStateOf(0)
     val notifBuckets = mutableStateMapOf<MessageCategory, NotificationTabBucket>()
     var dmBucket by mutableStateOf(DmTabBucket())
+    var lastHandledDoubleTapTick by mutableIntStateOf(0)
     private val notifListStates = mutableMapOf<MessageCategory, LazyListState>()
     val dmListState = LazyListState()
 
@@ -334,7 +335,8 @@ fun MessageScreen(
     }
 
     LaunchedEffect(doubleTapRefreshTick) {
-        if (doubleTapRefreshTick == 0) return@LaunchedEffect
+        if (doubleTapRefreshTick <= stateHolder.lastHandledDoubleTapTick) return@LaunchedEffect
+        stateHolder.lastHandledDoubleTapTick = doubleTapRefreshTick
         val category = categories[pagerState.currentPage]
         if (category == MessageCategory.DM) {
             stateHolder.dmListState.smoothScrollToTop()

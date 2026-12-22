@@ -901,16 +901,36 @@ fun PostDetailScreen(
     val floorSheet = uiState.activeFloorSheet
     if (floorSheet != null) {
         val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        var isDismissingFloorSheet by remember(floorSheet.rootComment.id) { mutableStateOf(false) }
         val floorInlineComposer = uiState.inlineComposer?.takeIf { it.target.inFloorSheet }
+
+        fun dismissSubCommentSheet(afterDismiss: (() -> Unit)? = null) {
+            if (isDismissingFloorSheet) return
+            isDismissingFloorSheet = true
+            scope.launch {
+                try {
+                    sheetState.hide()
+                } finally {
+                    isDismissingFloorSheet = false
+                    viewModel.dismissFloorThread()
+                    afterDismiss?.invoke()
+                }
+            }
+        }
+
         ModalBottomSheet(
-            onDismissRequest = viewModel::dismissFloorThread,
+            onDismissRequest = { dismissSubCommentSheet() },
             sheetState = sheetState,
             shape = RoundedCornerShape(topStart = displayCornerRadius, topEnd = displayCornerRadius),
             containerColor = MaterialTheme.colorScheme.surface,
         ) {
-            BackHandler(enabled = floorInlineComposer != null) {
-                keyboardController?.hide()
-                viewModel.dismissInlineComposer(saveDraft = true)
+            BackHandler(enabled = true) {
+                if (floorInlineComposer != null) {
+                    keyboardController?.hide()
+                    viewModel.dismissInlineComposer(saveDraft = true)
+                } else {
+                    dismissSubCommentSheet()
+                }
             }
             FloorThreadSheetContent(
                 state = floorSheet,
@@ -918,10 +938,12 @@ fun PostDetailScreen(
                 sourcePost = uiState.post,
                 aiEngineMode = aiEngineMode,
                 inlineComposer = floorInlineComposer,
+                onCloseClick = { dismissSubCommentSheet() },
                 onDeleteClick = viewModel::requestDeleteComment,
                 onOpenUserProfile = { targetUid ->
-                    viewModel.dismissFloorThread()
-                    onOpenUserProfile(targetUid)
+                    dismissSubCommentSheet {
+                        onOpenUserProfile(targetUid)
+                    }
                 },
                 onLongPressReply = { target ->
                     viewModel.openReplyComposer(
@@ -2292,6 +2314,7 @@ private fun FloorThreadSheetContent(
     sourcePost: PostEntity?,
     aiEngineMode: AiEngineMode,
     inlineComposer: InlineComposerState?,
+    onCloseClick: () -> Unit,
     onDeleteClick: (WeiboCommentItem) -> Unit,
     onOpenUserProfile: (String) -> Unit,
     onLongPressReply: (WeiboCommentItem) -> Unit,
@@ -2353,8 +2376,9 @@ private fun FloorThreadSheetContent(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 20.dp, vertical = 10.dp),
+                .padding(start = 20.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Text(
                 text = "评论回复 (${maxOf(state.rootComment.totalReplyCount, state.replies.size)})",
@@ -2362,6 +2386,14 @@ private fun FloorThreadSheetContent(
                 fontWeight = FontWeight.SemiBold,
                 color = MaterialTheme.colorScheme.onSurface,
             )
+            IconButton(onClick = onCloseClick) {
+                Icon(
+                    imageVector = Icons.Outlined.Close,
+                    contentDescription = "关闭评论回复",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
         }
 
         LazyColumn(

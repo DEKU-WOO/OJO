@@ -229,6 +229,15 @@ object OjoAppLogger {
             _lastCrash.value = null
             return
         }
+        val outdatedVersionCode = OjoCrashHandler.deleteIfOutdated(crashFile)
+        if (outdatedVersionCode != null) {
+            _lastCrash.value = null
+            i(
+                "CrashHandler",
+                "已自动清理旧版本崩溃记录 (oldVersionCode=$outdatedVersionCode, currentVersionCode=${BuildConfig.VERSION_CODE})",
+            )
+            return
+        }
         runCatching {
             val content = redact(crashFile.readText(Charsets.UTF_8).trim())
             if (content.isBlank()) {

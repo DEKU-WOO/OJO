@@ -62,6 +62,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -79,7 +80,9 @@ import com.ojo.app.diagnostics.OjoAppLogger
 import com.ojo.app.ui.components.OjoDialogTokens
 import com.ojo.app.ui.components.ojoDropdownMenuBorder
 import com.ojo.app.ui.components.rememberDisplayCornerRadius
+import com.ojo.app.ui.theme.OjoMotion
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 /**
  * Floating 4-rounded-corner in-app browser popup with a bottom action bar.
@@ -98,7 +101,9 @@ fun InAppWebViewScreen(
     val context = LocalContext.current
     val initialUrl = remember(url) { WeiboWebLinkHelper.resolveTargetUrl(url).ifBlank { url.trim() } }
 
+    val scope = rememberCoroutineScope()
     var visible by remember { mutableStateOf(false) }
+    var isClosing by remember { mutableStateOf(false) }
     var currentUrl by remember(initialUrl) { mutableStateOf(initialUrl) }
     var pageTitle by remember(initialUrl) { mutableStateOf("正在加载…") }
     var loadProgress by remember(initialUrl) { mutableIntStateOf(0) }
@@ -139,12 +144,23 @@ fun InAppWebViewScreen(
         }
     }
 
+    val dismissAnimated: () -> Unit = {
+        if (!isClosing) {
+            isClosing = true
+            visible = false
+            scope.launch {
+                delay(OjoMotion.SheetExitMs.toLong())
+                onDismiss()
+            }
+        }
+    }
+
     BackHandler(enabled = true) {
         val wv = webViewRef
         if (wv != null && wv.canGoBack()) {
             wv.goBack()
         } else {
-            onDismiss()
+            dismissAnimated()
         }
     }
 
@@ -171,8 +187,8 @@ fun InAppWebViewScreen(
         // Full-screen translucent dark backdrop (tap outside card to dismiss)
         AnimatedVisibility(
             visible = visible,
-            enter = fadeIn(tween(180)),
-            exit = fadeOut(tween(150)),
+            enter = fadeIn(OjoMotion.sheetEnterFadeSpec()),
+            exit = fadeOut(OjoMotion.sheetExitFadeSpec()),
         ) {
             Box(
                 modifier = Modifier
@@ -181,7 +197,7 @@ fun InAppWebViewScreen(
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
-                        onClick = onDismiss,
+                        onClick = dismissAnimated,
                     ),
             )
         }
@@ -189,12 +205,12 @@ fun InAppWebViewScreen(
         // Concentric 4-rounded-corner floating dialog card
         AnimatedVisibility(
             visible = visible,
-            enter = fadeIn(tween(190)) +
-                scaleIn(initialScale = 0.96f, animationSpec = tween(220)) +
-                slideInVertically(initialOffsetY = { it / 20 }, animationSpec = tween(220)),
-            exit = fadeOut(tween(150)) +
-                scaleOut(targetScale = 0.96f, animationSpec = tween(160)) +
-                slideOutVertically(targetOffsetY = { it / 20 }, animationSpec = tween(160)),
+            enter = fadeIn(OjoMotion.sheetEnterFadeSpec()) +
+                scaleIn(initialScale = 0.96f, animationSpec = OjoMotion.sheetEnterFloatSpec()) +
+                slideInVertically(initialOffsetY = { it / 20 }, animationSpec = OjoMotion.sheetEnterIntOffsetSpec()),
+            exit = fadeOut(OjoMotion.sheetExitFadeSpec()) +
+                scaleOut(targetScale = 0.96f, animationSpec = OjoMotion.sheetExitFloatSpec()) +
+                slideOutVertically(targetOffsetY = { it / 20 }, animationSpec = OjoMotion.sheetExitIntOffsetSpec()),
             modifier = Modifier.fillMaxSize(),
         ) {
             Surface(
@@ -247,8 +263,8 @@ fun InAppWebViewScreen(
                         val activeToast = toastMessage
                         androidx.compose.animation.AnimatedVisibility(
                             visible = activeToast != null,
-                            enter = fadeIn(tween(140)),
-                            exit = fadeOut(tween(160)),
+                            enter = fadeIn(OjoMotion.microEnterFadeSpec()),
+                            exit = fadeOut(OjoMotion.microExitFadeSpec()),
                             modifier = Modifier
                                 .align(Alignment.BottomCenter)
                                 .padding(bottom = 14.dp),
@@ -290,7 +306,7 @@ fun InAppWebViewScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        IconButton(onClick = onDismiss) {
+                        IconButton(onClick = dismissAnimated) {
                             Icon(
                                 imageVector = Icons.Rounded.Close,
                                 contentDescription = "关闭网页",

@@ -36,8 +36,8 @@ private sealed interface MarkdownBlock {
 
 /**
  * Lightweight zero-dependency Compose Markdown renderer tailored for Dreamy Purple dialogs.
- * Supports headings (#..####), unordered/ordered hanging-indent lists, inline `code` highlights,
- * and **bold** spans without leaking raw Markdown symbols.
+ * Renders headings as purple semi-bold section labels with generous breathing space, and lists
+ * with Dreamy Purple bullets, hanging indents, and airy Chinese line height.
  */
 @Composable
 fun OjoMarkdownText(
@@ -53,24 +53,22 @@ fun OjoMarkdownText(
 
     Column(
         modifier = modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
+        verticalArrangement = Arrangement.spacedBy(5.dp),
     ) {
         blocks.forEachIndexed { index, block ->
             when (block) {
                 is MarkdownBlock.Heading -> {
                     if (index > 0) {
-                        Spacer(modifier = Modifier.height(6.dp))
+                        Spacer(modifier = Modifier.height(10.dp))
                     }
                     val fontSize = when (block.level) {
-                        1 -> 17.sp
-                        2 -> 16.sp
-                        3 -> 15.5.sp
-                        else -> 15.sp
+                        1 -> 15.5.sp
+                        2, 3 -> 14.sp
+                        else -> 13.5.sp
                     }
                     val lineHeight = when (block.level) {
-                        1 -> 23.sp
-                        2 -> 22.sp
-                        else -> 21.sp
+                        1 -> 22.sp
+                        else -> 20.sp
                     }
                     Text(
                         text = remember(block.content, primaryColor, codeBgColor) {
@@ -79,8 +77,8 @@ fun OjoMarkdownText(
                         fontSize = fontSize,
                         lineHeight = lineHeight,
                         fontWeight = FontWeight.SemiBold,
-                        color = textColor,
-                        modifier = Modifier.padding(bottom = 2.dp),
+                        color = primaryColor,
+                        modifier = Modifier.padding(bottom = 1.dp),
                     )
                 }
 
@@ -88,24 +86,24 @@ fun OjoMarkdownText(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(start = 2.dp, bottom = 2.dp),
+                            .padding(start = 2.dp),
                         verticalAlignment = Alignment.Top,
                     ) {
                         Text(
                             text = block.marker,
                             fontSize = 13.5.sp,
-                            lineHeight = 20.sp,
+                            lineHeight = 21.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = primaryColor,
                         )
-                        Spacer(modifier = Modifier.width(6.dp))
+                        Spacer(modifier = Modifier.width(7.dp))
                         Text(
                             text = remember(block.content, primaryColor, codeBgColor) {
                                 parseInlineMarkdown(block.content, primaryColor, codeBgColor)
                             },
                             fontSize = 13.5.sp,
-                            lineHeight = 20.sp,
-                            color = mutedColor,
+                            lineHeight = 21.sp,
+                            color = textColor.copy(alpha = 0.90f),
                             modifier = Modifier.weight(1f),
                         )
                     }
@@ -117,7 +115,7 @@ fun OjoMarkdownText(
                             parseInlineMarkdown(block.content, primaryColor, codeBgColor)
                         },
                         fontSize = 13.5.sp,
-                        lineHeight = 20.sp,
+                        lineHeight = 21.sp,
                         color = mutedColor,
                     )
                 }
@@ -183,7 +181,7 @@ private fun parseInlineMarkdown(
                 pushStyle(
                     SpanStyle(
                         fontFamily = FontFamily.Monospace,
-                        fontSize = 12.5.sp,
+                        fontSize = 12.sp,
                         color = primaryColor,
                         background = codeBgColor,
                     ),
@@ -193,7 +191,7 @@ private fun parseInlineMarkdown(
             }
 
             boldGroup != null -> {
-                pushStyle(SpanStyle(fontWeight = FontWeight.Bold))
+                pushStyle(SpanStyle(fontWeight = FontWeight.SemiBold))
                 append(boldGroup)
                 pop()
             }

@@ -30,7 +30,7 @@
 ### 4. 开发、版本命名与云端构建工作流
 
 * **本地 CLI 编码 + GitHub Actions 无 JDK 云端编译：** 在 Windows PowerShell 终端使用 Antigravity CLI 在 `D:\Code\OJO` 按 `AGENTS.md` 约束单线程迭代开发，严禁本地执行 Gradle/JDK 编译；推送至 GitHub 后由 Actions 云端编译出 APK 并通过非阻塞 `gh run` 轮询验证与自愈，下载至小米澎湃OS 真机完成 120Hz 实测回归。
-* **`vx.y.z-raaa` 动态版本号、GitHub Releases 自动发布与无痛覆盖安装：** 仓库根目录维护 `version.properties`（`MAJOR`、`PHASE`、`PHASE_RUN_OFFSET`），Gradle 结合 `GITHUB_RUN_NUMBER` 动态计算 `versionCode = runNumber` 与 `versionName = v{MAJOR}.{PHASE}.{z}-r{aaa}`，并将输出 APK 自动命名为 `OJO-${versionName}-debug.apk`；工程内置固定自用签名密钥库 `keystore/ojo-debug.jks` 绑定至 `debug` / `release` 构建，彻底解决云端临时 Runner 每次随机签名导致真机无法直接覆盖安装的问题。CI 绿勾后自动创建对应版本号的 GitHub Release（附带最近 Commit 更新日志与 APK 附件，同时保留 `OJO-debug-apk` Artifact），客户端内置国内镜像加速更新引擎（`GHFast` / `GH-Proxy` / `GHProxy-Net` / 自定义源，故障自动回退直连），支持冷启动静默检测与 `FileProvider` 直拉系统安装器无缝覆盖升级。
+* **`vx.y.z-raaa` 动态版本号、GitHub Releases 自动发布与无痛覆盖安装：** 仓库根目录维护 `version.properties`（`MAJOR`、`PHASE`、`PHASE_RUN_OFFSET`），Gradle 结合 `GITHUB_RUN_NUMBER` 动态计算 `versionCode = runNumber` 与 `versionName = v{MAJOR}.{PHASE}.{z}-r{aaa}`，并将输出 APK 自动命名为 `OJO-${versionName}-debug.apk`；工程内置固定自用签名密钥库 `keystore/ojo-debug.jks` 绑定至 `debug` / `release` 构建，彻底解决云端临时 Runner 每次随机签名导致真机无法直接覆盖安装的问题。CI 绿勾后自动创建对应版本号的 GitHub Release（优先读取根目录权威中文更新日志 `RELEASE_NOTES.md`，仅在缺失或为空时回退至最近 Commit 列表，同时保留 `OJO-debug-apk` Artifact），客户端内置国内镜像加速更新引擎（`GHFast` / `GH-Proxy` / `GHProxy-Net` / 自定义源，故障自动回退直连），支持冷启动静默检测、梦幻紫圆角更新/版本说明统一弹窗（支持实时进度与取消下载）及 `FileProvider` 直拉系统安装器无缝覆盖升级。
 
 ---
 
@@ -67,9 +67,13 @@
 * **Piko 版 X 沉浸滚动与居中极简顶栏（轻量半透明紫调）：** 开启 `enableEdgeToEdge()` 透明状态栏，主页 `LazyColumn` 全屏铺底，通过 `contentPadding` 避让上下栏初始高度；主页顶栏采用居中布局（56.dp 固定高度，正中显示 `OJO`，左侧头像按钮唤起侧边栏，不设右上角搜索图标，搜索统一收口至底部「发现」Tab）；**上下两栏统一采用无边线 `surface.copy(alpha = 0.96f)` 半透明紫调表面**，不引入高开销实时模糊，保证 120Hz 满帧且全程零闪烁；**整个顶部栏（`statusBarsPadding()` + 56.dp 居中 `OJO` 行 + 横向分组切换栏）作为唯一刚性整体，仅通过 `graphicsLayer { translationY }` 随信息流 1:1 整体上推与同步归位**，杜绝多段式错位；底部导航栏采用 `16.dp` 方向累计阈值 + `180ms` 平滑 `graphicsLayer { translationY }` 显隐；屏幕最顶部（`y = 0` 起，高度精准贴合 `WindowInsets.statusBars`）常驻纯 `Brush.verticalGradient` 柔和渐变遮罩（`0.0f` 为 `background.copy(alpha = 0.92f)`、`0.35f` 为 `background.copy(alpha = 0.68f)`、`0.70f` 为 `background.copy(alpha = 0.36f)`、`1.0f` 为 `Color.Transparent`），顶栏推走后下边缘精准止于状态栏底边不压内容、无实心额头与硬切线；上滑（`dy < 0`）零拦截直达 `LazyColumn` 实现第一像素 1:1 跟手滚动。
 * **双层视差推拉侧边栏与 Read You 一二级设置菜单：** 替代默认覆盖式抽屉，在主页非横向滚动画廊区域右滑或点击左上角头像时，主界面整体向右平移至屏幕约 `82%～84%` 处（右侧保留 `16%～18%` 暴露区，带动态屏幕 R 角裁切与轻阴影，点击或左滑关闭）；底层侧边菜单栏固定铺底，随展开进度从 `95%` 平滑放大至 `100%` 并伴随轻微透明渐显；侧边栏精简为顶部个人资料头 + 核心导航项 + 左右对称内缩 `24.dp` 分割线 + 左下角固定「设置」入口与右下角底部对齐的版本号（`BuildConfig.VERSION_NAME`）；点击「设置」进入 Read You 宽松呼吸感一二级设置菜单（大号标题 `30.sp` + 宽间距图标/主副标题无右侧箭头），一级菜单收敛为 **「外观与主题」「关注分组管理」「备份与恢复」「开发者选项」「帮助与关于」** 五大分类（其中「帮助与关于」集成应用内镜像源更新与系统「默认打开微博链接」直达入口），支持系统侧滑与返回键逐级回退。
 
-### 4. 流体物理动效规范
+### 4. 流体物理动效规范（`OjoMotion.kt` 统一收口）
 
-* **MD3 一镜到底容器变换：** 使用官方 `SharedTransitionLayout`，实现全宽不透明信息流微博卡片原地放大为详情页（`sharedBounds`，配合 `dampingRatio = 0.90f`、`stiffness = 280f` 柔缓弹簧曲线，全屏不透明画布底色仅作用于最底层页面容器确保深色模式 `#15111C` 纯净无泛白；主页底部导航栏以顶层 `zIndex` 悬浮于信息流上方，显隐进度直接绑定 `navStack.isNotEmpty()` 避免过渡态丢失，仅在进入/退出详情页或用户主页等子页面时同步下移渐隐/滑回渐显）、缩略图原地放大为全屏看图器（`sharedElement`），返回精确缩回原位。
+* **统一三档重量级与直觉曲率：** 全应用禁止各页面散落过短硬编码动画时长，统一引用 `ui/theme/OjoMotion.kt`（进场 `EnterEasing = CubicBezierEasing(0.05f, 0.7f, 0.1f, 1.0f)`，退场 `ExitEasing = CubicBezierEasing(0.25f, 0.0f, 0.2f, 1.0f)`）：
+  * **重型（整页空间变换）：** 层级横滑 `320ms / 270ms`（硬保底 `>= 240ms`）；一镜到底（`SharedTransitionLayout` `boundsTransform`）采用柔和 `340ms` 进场与 `280ms`（硬保底 `>= 260ms`）退场曲线，保持 `navStack` 退至 `null` 时的 `using null` 与满屏占位不变。
+  * **中型（局部浮层 / 抽屉 / 全屏媒体）：** `290ms / 240ms`（硬保底 `>= 220ms`），全面覆盖楼中楼弹窗（关闭时先 `sheetState.hide()` 播完向下滑出动画再置空状态）、AI 四圆角悬浮窗、内置 WebView、全屏看图器与全屏视频播放器；侧边栏与全屏看图器手势松手归位强制 `.coerceAtLeast(220)` ms，杜绝猛甩瞬移。
+  * **轻型（栏位 / Tab / 菜单 / 提示胶囊）：** `190ms / 170ms`（硬保底 `>= 160ms`）。
+* **MD3 一镜到底容器变换：** 使用官方 `SharedTransitionLayout`，实现全宽不透明信息流微博卡片原地放大为详情页（`sharedBounds`，全屏不透明画布底色仅作用于最底层页面容器确保深色模式纯净无泛白；主页底部导航栏以顶层 `zIndex` 悬浮于信息流上方，显隐进度直接绑定 `navStack.isNotEmpty()` 避免过渡态丢失；返回详情页时重置残余双击/下拉状态，防止误触发回顶与刷新）、缩略图原地放大为全屏看图器（`sharedElement`），返回精确缩回原位。
 * **吸收 liquid-glass 交互编排：**
   * **浮层原地生长：** 视频倍速/分辨率长按气泡、底部「更多 ⋮」菜单均从触发按钮边缘配合弹簧曲线原地撑开。
   * **状态对称接力（无底托 4 团子连续行波加载指示器）：** 全应用统一使用原创无底托 `OjoDangoWaveLoadingIndicator`（4 只透明镂空双竖线眼梦幻紫团子直接悬浮，绝不使用圆形托盘或背景卡片，按正弦行波公式 `offsetY_i = amplitude * sin(phase - i * 1.45f)` 周期 `1100ms` 连成平滑 S 型连续波浪并随切线轻微俯仰）；顶栏下沿建立 `clipToBounds()` 裁切轨道，下拉时列表跟手阻尼下移（上限 `96.dp`）并随拉动进度联动 4 团子波浪，未松手绝不提前触发请求；松手后列表弹性回弹，刷新完成并执行原地锚定后，4 团子指示器先向上原路缩回顶栏后方（`160ms`），紧接着增量提示胶囊从顶栏下沿滑出至同一悬浮位（`200ms`），停留 `2000ms` 后原路向上滑回顶栏后方消失（`180ms`）。
@@ -191,7 +195,7 @@
   * **Media3 视频缓存键去参（`OjoPlayerPool.kt`）：** `CacheDataSource.Factory` 挂载自定义 `CacheKeyFactory`，自动剥离微博视频 CDN 链接中的动态签名参数（`Expires`、`ssig`、`KID`、`template` 等），仅保留规范化 `host + path` 作为缓存键，避免签名刷新后重复缓存占满磁盘。
   * **详细统计与手动清理：** 开发者选项实时展示总占用/总上限进度条、Room 数据库条数与体积、图片/视频磁盘缓存占用与文件数、待清理临时文件数（已涵盖 `share` / `long_share_tmp` / `updates`）、**上次自动清理时间与淘汰统计**以及本次运行内存/磁盘缓存命中与网络加载计数，提供「清空媒体缓存」与「清空时间线缓存」双按钮。
 * **全局崩溃捕获与 500 条滚动运行日志排障（开发者选项）：**
-  * **崩溃捕获（`OjoCrashHandler`）：** 在 `OjoApplication.onCreate()` 最早期挂载 `Thread.setDefaultUncaughtExceptionHandler`（链式保留默认处理器），闪退前同步阻塞写入版本、设备、当前路由与完整堆栈至 `filesDir/logs/last_crash.txt`。
+  * **崩溃捕获（`OjoCrashHandler`）：** 在 `OjoApplication.onCreate()` 最早期挂载 `Thread.setDefaultUncaughtExceptionHandler`（链式保留默认处理器），闪退前同步阻塞写入版本、设备、当前路由与完整堆栈至 `filesDir/logs/last_crash.txt`；启动挂载与读取记录时自动校验 `versionCode`，若严格低于当前 `BuildConfig.VERSION_CODE` 则自动删除过期崩溃文件并记录 `[I/CrashHandler] 已自动清理旧版本崩溃记录`（同版本崩溃保持置顶直至手动清空或升级）。
   * **运行日志（`OjoAppLogger`）：** 毫秒级时间戳（`MM-dd HH:mm:ss.SSS`）、线程安全 **500 条**内存环形缓冲（最新置顶展示）、单线程异步滚动落盘至 `filesDir/logs/ojo_current.log` + `ojo_prev.log`（单文件 `1 MB` 自动轮转，总上限约 `2 MB`）并在写入入口统一执行敏感字段正则脱敏（`Cookie`、`SUB`、`SUBP`、`WBPSESS`、`XSRF-TOKEN`、`st`、`Bearer`、`sk-`、`api_key` 等替换为 `***`）；HTTP 非 2xx 及 HTTP 200 下 `ok != 1` / `result == false` 自动附加脱敏后单行前 `300` 字符响应摘要；开发者选项提供屏幕内轻量筛选胶囊（`全部 / 异常(E+W) / 网络(HTTP) / 路由(Route) / 业务`）、**「复制最近 200 条」**（时间正序完整上下文，不受筛选影响）与 **「导出完整日志 (.txt)」**（系统 SAF `CreateDocument` 合并导出 `ojo_prev.log` + `ojo_current.log`）。
 
 ---

@@ -5,17 +5,13 @@ import android.os.SystemClock
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.BoundsTransform
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionLayout
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -114,7 +110,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.Velocity
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -226,6 +221,7 @@ import com.ojo.app.ui.profile.UserProfileViewModel
 import com.ojo.app.ui.search.SearchMode
 import com.ojo.app.ui.search.SearchScreen
 import com.ojo.app.ui.settings.OjoSettingsScreen
+import com.ojo.app.ui.theme.OjoMotion
 import com.ojo.app.ui.web.InAppWebViewScreen
 import kotlinx.serialization.json.Json
 import okhttp3.OkHttpClient
@@ -483,7 +479,6 @@ fun OjoHomeScreen(
     var selectedTabIndex by rememberSaveable { mutableIntStateOf(0) }
     val latestSelectedTabIndex by rememberUpdatedState(selectedTabIndex)
     var lastBottomTabTapTimeMs by remember { mutableLongStateOf(0L) }
-    var homeDoubleTapTick by remember { mutableIntStateOf(0) }
     var discoverDoubleTapTick by remember { mutableIntStateOf(0) }
     var messageDoubleTapTick by remember { mutableIntStateOf(0) }
     var selectedGroupId by rememberSaveable { mutableStateOf(PostEntity.GROUP_ALL_FOLLOWING) }
@@ -622,6 +617,7 @@ fun OjoHomeScreen(
         if (cachedPosts.isEmpty() && !isRefreshing) {
             pendingSwitchAutoRefreshGroupId = null
             isRefreshing = true
+            OjoAppLogger.i("Feed", "触发刷新 groupId=$selectedGroupId, reason=initial_empty")
             runCatching { feedRepository.refreshGroupFeed(selectedGroupId) }
                 .onFailure { t ->
                     OjoAppLogger.w("Feed", "首次拉取分组($selectedGroupId)失败: ${t.message}")
@@ -664,6 +660,7 @@ fun OjoHomeScreen(
             relayAnimationJob?.cancel()
             relayAnimationJob = scope.launch {
                 isRefreshing = true
+                OjoAppLogger.i("Feed", "触发刷新 groupId=$targetGroup, reason=group_switch")
                 val outcome = runCatching { feedRepository.refreshGroupFeed(targetGroup) }
                 isRefreshing = false
                 if (selectedGroupId != targetGroup) return@launch
@@ -691,19 +688,19 @@ fun OjoHomeScreen(
                     capsuleSlideAnimatable.snapTo(capsuleHiddenOffsetPx)
                     capsuleAlphaAnimatable.snapTo(0f)
                     launch {
-                        capsuleAlphaAnimatable.animateTo(1f, tween(durationMillis = 200))
+                        capsuleAlphaAnimatable.animateTo(1f, OjoMotion.microEnterFadeSpec())
                     }
                     capsuleSlideAnimatable.animateTo(
                         targetValue = 0f,
-                        animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing),
+                        animationSpec = OjoMotion.microEnterFloatSpec(),
                     )
                     delay(2_000L)
                     launch {
-                        capsuleAlphaAnimatable.animateTo(0f, tween(durationMillis = 180))
+                        capsuleAlphaAnimatable.animateTo(0f, OjoMotion.microExitFadeSpec())
                     }
                     capsuleSlideAnimatable.animateTo(
                         targetValue = capsuleHiddenOffsetPx,
-                        animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
+                        animationSpec = OjoMotion.microExitFloatSpec(),
                     )
                     refreshBannerText = null
                     relayPhase = RefreshRelayPhase.IDLE
@@ -821,8 +818,8 @@ fun OjoHomeScreen(
     val bottomBarTranslationY by animateFloatAsState(
         targetValue = if (bottomBarVisible) 0f else bottomBarHeightPx,
         animationSpec = tween(
-            durationMillis = 180,
-            easing = FastOutSlowInEasing,
+            durationMillis = if (bottomBarVisible) OjoMotion.MicroEnterMs else OjoMotion.MicroExitMs,
+            easing = if (bottomBarVisible) OjoMotion.EnterEasing else OjoMotion.ExitEasing,
         ),
         label = "bottomBarTranslationY",
     )
@@ -1303,7 +1300,7 @@ fun OjoHomeScreen(
         }
     }
 
-    val triggerAnchoredRefresh: () -> Unit = {
+    val triggerAnchoredRefresh: (String) -> Unit = { reason ->
         if (!isRefreshing) {
             relayAnimationJob?.cancel()
             isRefreshing = true
@@ -1319,20 +1316,21 @@ fun OjoHomeScreen(
                 launch {
                     pullOffsetAnimatable.animateTo(
                         targetValue = 0f,
-                        animationSpec = spring(
-                            dampingRatio = Spring.DampingRatioNoBouncy,
-                            stiffness = Spring.StiffnessMediumLow,
+                        animationSpec = tween(
+                            durationMillis = OjoMotion.GestureSettleMinMs,
+                            easing = OjoMotion.EnterEasing,
                         ),
                     )
                 }
                 indicatorSlideAnimatable.animateTo(
                     targetValue = 0f,
-                    animationSpec = tween(durationMillis = 150, easing = FastOutSlowInEasing),
+                    animationSpec = tween(durationMillis = OjoMotion.MicroEnterMs, easing = OjoMotion.EnterEasing),
                 )
                 capsuleSlideAnimatable.snapTo(capsuleHiddenOffsetPx)
                 capsuleAlphaAnimatable.snapTo(0f)
 
                 val refreshGroup = selectedGroupId
+                OjoAppLogger.i("Feed", "触发刷新 groupId=$refreshGroup, reason=$reason")
                 val outcome = runCatching {
                     feedRepository.refreshGroupFeed(refreshGroup)
                 }
@@ -1362,35 +1360,35 @@ fun OjoHomeScreen(
                     showHint(throwable.message ?: "刷新失败，请检查网络")
                 }
 
-                // Step 1 of symmetric relay: retract M3 Expressive indicator straight back behind top bar (160ms)
+                // Step 1 of symmetric relay: retract indicator straight back behind top bar
                 relayPhase = RefreshRelayPhase.INDICATOR_EXITING
                 indicatorSlideAnimatable.animateTo(
                     targetValue = indicatorHiddenOffsetPx,
-                    animationSpec = tween(durationMillis = 160, easing = FastOutSlowInEasing),
+                    animationSpec = tween(durationMillis = OjoMotion.MicroExitMs, easing = OjoMotion.ExitEasing),
                 )
 
-                // Step 2 of symmetric relay: slide result capsule down from behind top bar (200ms), hold 2s, retract up (180ms)
+                // Step 2 of symmetric relay: slide result capsule down from behind top bar, hold 2s, retract up
                 if (bannerMessage != null) {
                     refreshBannerText = bannerMessage
                     relayPhase = RefreshRelayPhase.CAPSULE_VISIBLE
                     capsuleSlideAnimatable.snapTo(capsuleHiddenOffsetPx)
                     capsuleAlphaAnimatable.snapTo(0f)
                     launch {
-                        capsuleAlphaAnimatable.animateTo(1f, tween(durationMillis = 200))
+                        capsuleAlphaAnimatable.animateTo(1f, OjoMotion.microEnterFadeSpec())
                     }
                     capsuleSlideAnimatable.animateTo(
                         targetValue = 0f,
-                        animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing),
+                        animationSpec = OjoMotion.microEnterFloatSpec(),
                     )
 
                     delay(2_000L)
 
                     launch {
-                        capsuleAlphaAnimatable.animateTo(0f, tween(durationMillis = 180))
+                        capsuleAlphaAnimatable.animateTo(0f, OjoMotion.microExitFadeSpec())
                     }
                     capsuleSlideAnimatable.animateTo(
                         targetValue = capsuleHiddenOffsetPx,
-                        animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
+                        animationSpec = OjoMotion.microExitFloatSpec(),
                     )
                     refreshBannerText = null
                 }
@@ -1408,6 +1406,7 @@ fun OjoHomeScreen(
     val pullRefreshScrollConnection = remember(maxPullOffsetPx, triggerThresholdPx, indicatorHiddenOffsetPx) {
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (latestNavStack.isNotEmpty()) return Offset.Zero
                 if (source == NestedScrollSource.UserInput &&
                     relayPhase == RefreshRelayPhase.PULLING &&
                     available.y < 0f &&
@@ -1441,6 +1440,7 @@ fun OjoHomeScreen(
                 available: Offset,
                 source: NestedScrollSource,
             ): Offset {
+                if (latestNavStack.isNotEmpty()) return Offset.Zero
                 if (source == NestedScrollSource.UserInput &&
                     available.y > 0f &&
                     (relayPhase == RefreshRelayPhase.IDLE || relayPhase == RefreshRelayPhase.PULLING) &&
@@ -1469,25 +1469,33 @@ fun OjoHomeScreen(
             }
 
             override suspend fun onPreFling(available: Velocity): Velocity {
+                if (latestNavStack.isNotEmpty()) {
+                    rawPullAccumulatorPx = 0f
+                    thresholdHapticFired = false
+                    if (relayPhase == RefreshRelayPhase.PULLING) {
+                        relayPhase = RefreshRelayPhase.IDLE
+                    }
+                    return Velocity.Zero
+                }
                 if (relayPhase == RefreshRelayPhase.PULLING && pullOffsetAnimatable.value > 0f) {
                     val shouldTrigger = pullOffsetAnimatable.value >= triggerThresholdPx
                     rawPullAccumulatorPx = 0f
                     thresholdHapticFired = false
                     if (shouldTrigger) {
-                        triggerAnchoredRefresh()
+                        triggerAnchoredRefresh("pull_to_refresh")
                     } else {
                         scope.launch {
                             launch {
                                 indicatorSlideAnimatable.animateTo(
                                     targetValue = indicatorHiddenOffsetPx,
-                                    animationSpec = tween(durationMillis = 160, easing = FastOutSlowInEasing),
+                                    animationSpec = OjoMotion.microExitFloatSpec(),
                                 )
                             }
                             pullOffsetAnimatable.animateTo(
                                 targetValue = 0f,
-                                animationSpec = spring(
-                                    dampingRatio = Spring.DampingRatioNoBouncy,
-                                    stiffness = Spring.StiffnessMediumLow,
+                                animationSpec = tween(
+                                    durationMillis = OjoMotion.GestureSettleMinMs,
+                                    easing = OjoMotion.EnterEasing,
                                 ),
                             )
                             relayPhase = RefreshRelayPhase.IDLE
@@ -1507,14 +1515,7 @@ fun OjoHomeScreen(
     val feedBottomPadding = if (bottomBarHeightPx > 0f) bottomBarHeightDp + 12.dp else 88.dp
 
     @OptIn(ExperimentalSharedTransitionApi::class)
-    val detailBoundsTransform = remember {
-        BoundsTransform { _, _ ->
-            spring(
-                dampingRatio = 0.90f,
-                stiffness = 280f,
-            )
-        }
-    }
+    val detailBoundsTransform = OjoMotion.SharedBoundsTransform
 
     val preferBmiddleFeedImages = MediaQualityManager.preferBmiddleForFeed(
         config = mediaQualityConfig,
@@ -1559,10 +1560,23 @@ fun OjoHomeScreen(
         val isSubRouteOpen = navStack.isNotEmpty()
         val detailBarHideProgress by animateFloatAsState(
             targetValue = if (isSubRouteOpen) 1f else 0f,
-            animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing),
+            animationSpec = tween(
+                durationMillis = if (isSubRouteOpen) OjoMotion.PageEnterMs else OjoMotion.PageExitMs,
+                easing = if (isSubRouteOpen) OjoMotion.EnterEasing else OjoMotion.ExitEasing,
+            ),
             label = "detailBottomBarRelay",
         )
+        // Always clear residual tap/pull state when entering or leaving a sub-route so returning
+        // from Detail silently preserves reading position and never misfires scroll-to-top/refresh.
         LaunchedEffect(isSubRouteOpen) {
+            lastBottomTabTapTimeMs = 0L
+            if (relayPhase == RefreshRelayPhase.PULLING) {
+                rawPullAccumulatorPx = 0f
+                thresholdHapticFired = false
+                pullOffsetAnimatable.snapTo(0f)
+                indicatorSlideAnimatable.snapTo(indicatorHiddenOffsetPx)
+                relayPhase = RefreshRelayPhase.IDLE
+            }
             if (!isSubRouteOpen) {
                 bottomBarVisible = true
             }
@@ -1577,8 +1591,8 @@ fun OjoHomeScreen(
                 // Layer 1 (bottommost): Home main screen (keeps SharedTransition bounds with Layer 3)
                 AnimatedVisibility(
                     visible = !isSharedDetailTop,
-                    enter = fadeIn(tween(durationMillis = 120, easing = FastOutSlowInEasing)),
-                    exit = fadeOut(tween(durationMillis = 280, easing = FastOutSlowInEasing)),
+                    enter = fadeIn(OjoMotion.microEnterFadeSpec()),
+                    exit = fadeOut(OjoMotion.sharedBoundsExitSpec()),
                     modifier = Modifier
                         .fillMaxSize()
                         .zIndex(0f),
@@ -1657,7 +1671,7 @@ fun OjoHomeScreen(
                                         EmptyFeedPlaceholder(
                                             topPadding = feedTopPadding,
                                             bottomPadding = feedBottomPadding,
-                                            onRetry = triggerAnchoredRefresh,
+                                            onRetry = { triggerAnchoredRefresh("manual") },
                                         )
                                     } else {
                                         LazyColumn(
@@ -1853,7 +1867,7 @@ fun OjoHomeScreen(
                                                     .clickable {
                                                         relayAnimationJob?.cancel()
                                                         scope.launch {
-                                                            capsuleAlphaAnimatable.animateTo(0f, tween(140))
+                                                            capsuleAlphaAnimatable.animateTo(0f, OjoMotion.microExitFadeSpec())
                                                             capsuleSlideAnimatable.snapTo(capsuleHiddenOffsetPx)
                                                             refreshBannerText = null
                                                             relayPhase = RefreshRelayPhase.IDLE
@@ -2063,17 +2077,6 @@ fun OjoHomeScreen(
                         modifier = Modifier.align(Alignment.TopCenter),
                     )
 
-                    // Handle "关注" tab double-tap: expand bars -> smooth scroll to current top -> anchored refresh
-                    LaunchedEffect(homeDoubleTapTick) {
-                        if (homeDoubleTapTick == 0) return@LaunchedEffect
-                        headerOffsetPx = 0f
-                        bottomBarVisible = true
-                        listState.smoothScrollToTop()
-                        if (!isRefreshing) {
-                            triggerAnchoredRefresh()
-                        }
-                    }
-
                     // Unified translucent bottom navigation bar (top-most layer above feed & synced with detail transition)
                     val fallbackBottomBarHeightPx = with(density) { 80.dp.toPx() }
                     OjoBottomNavigationBar(
@@ -2086,11 +2089,24 @@ fun OjoHomeScreen(
                                 headerOffsetPx = 0f
                                 bottomBarVisible = true
                             } else {
+                                if (latestNavStack.isNotEmpty() || showSettings || activeInteractionsTab != null) {
+                                    lastBottomTabTapTimeMs = 0L
+                                    return@OjoBottomNavigationBar
+                                }
                                 val now = SystemClock.elapsedRealtime()
                                 if (now - lastBottomTabTapTimeMs <= 350L) {
                                     lastBottomTabTapTimeMs = 0L
                                     when (HomeNavTab.entries[index]) {
-                                        HomeNavTab.FEED -> homeDoubleTapTick++
+                                        HomeNavTab.FEED -> {
+                                            headerOffsetPx = 0f
+                                            bottomBarVisible = true
+                                            scope.launch {
+                                                listState.smoothScrollToTop()
+                                                if (!isRefreshing) {
+                                                    triggerAnchoredRefresh("tab_double_tap")
+                                                }
+                                            }
+                                        }
                                         HomeNavTab.DISCOVER -> discoverDoubleTapTick++
                                         HomeNavTab.MESSAGES -> messageDoubleTapTick++
                                     }
@@ -2122,13 +2138,14 @@ fun OjoHomeScreen(
         }
                 }
 
-                val slideSpec = tween<IntOffset>(durationMillis = 260, easing = FastOutSlowInEasing)
+                val pageEnterSlideSpec = OjoMotion.pageEnterIntOffsetSpec()
+                val pageExitSlideSpec = OjoMotion.pageExitIntOffsetSpec()
 
                 // Layer 2 (middle): My Interactions overlay — strictly visible iff activeInteractionsTab != null
                 AnimatedVisibility(
                     visible = activeInteractionsTab != null,
-                    enter = slideInHorizontally(animationSpec = slideSpec) { it },
-                    exit = slideOutHorizontally(animationSpec = slideSpec) { it },
+                    enter = slideInHorizontally(animationSpec = pageEnterSlideSpec) { it },
+                    exit = slideOutHorizontally(animationSpec = pageExitSlideSpec) { it },
                     modifier = Modifier
                         .fillMaxSize()
                         .zIndex(1f),
@@ -2167,21 +2184,21 @@ fun OjoHomeScreen(
 
                         if (isPush) {
                             if (targetDetailHasShared) {
-                                (fadeIn(tween(durationMillis = 280, easing = FastOutSlowInEasing)) togetherWith
+                                (fadeIn(OjoMotion.pageEnterFadeSpec()) togetherWith
                                     ExitTransition.KeepUntilTransitionsFinished) using null
                             } else {
-                                ((slideInHorizontally(slideSpec) { it } togetherWith
-                                    slideOutHorizontally(slideSpec) { -it / 5 }) using null).apply {
+                                ((slideInHorizontally(pageEnterSlideSpec) { it } togetherWith
+                                    slideOutHorizontally(pageEnterSlideSpec) { -it / 5 }) using null).apply {
                                     targetContentZIndex = 1f
                                 }
                             }
                         } else {
                             if (initialDetailHasShared && targetState == null) {
                                 (EnterTransition.None togetherWith
-                                    fadeOut(tween(durationMillis = 280, easing = FastOutSlowInEasing))) using null
+                                    fadeOut(OjoMotion.sharedBoundsExitSpec())) using null
                             } else {
                                 ((EnterTransition.None togetherWith
-                                    slideOutHorizontally(slideSpec) { it }) using null).apply {
+                                    slideOutHorizontally(pageExitSlideSpec) { it }) using null).apply {
                                     targetContentZIndex = -1f
                                 }
                             }
@@ -2375,11 +2392,10 @@ fun OjoHomeScreen(
             }
         }
 
-        val settingsSlideSpec = tween<IntOffset>(durationMillis = 260, easing = FastOutSlowInEasing)
         AnimatedVisibility(
             visible = showSettings,
-            enter = slideInHorizontally(animationSpec = settingsSlideSpec) { it },
-            exit = slideOutHorizontally(animationSpec = settingsSlideSpec) { it },
+            enter = slideInHorizontally(animationSpec = OjoMotion.pageEnterIntOffsetSpec()) { it },
+            exit = slideOutHorizontally(animationSpec = OjoMotion.pageExitIntOffsetSpec()) { it },
             modifier = Modifier.zIndex(20f),
         ) {
             OjoSettingsScreen(
@@ -2422,12 +2438,12 @@ fun OjoHomeScreen(
             visible = activeMessageBanner != null,
             enter = slideInVertically(
                 initialOffsetY = { -it },
-                animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
-            ) + fadeIn(tween(durationMillis = 180)),
+                animationSpec = OjoMotion.microEnterIntOffsetSpec(),
+            ) + fadeIn(OjoMotion.microEnterFadeSpec()),
             exit = slideOutVertically(
                 targetOffsetY = { -it },
-                animationSpec = tween(durationMillis = 190, easing = FastOutSlowInEasing),
-            ) + fadeOut(tween(durationMillis = 160)),
+                animationSpec = OjoMotion.microExitIntOffsetSpec(),
+            ) + fadeOut(OjoMotion.microExitFadeSpec()),
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .zIndex(12f)

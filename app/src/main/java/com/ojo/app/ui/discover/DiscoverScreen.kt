@@ -37,6 +37,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -87,6 +88,7 @@ class DiscoverUiStateHolder {
     var activeCategory by mutableStateOf(HotSearchCategory.REALTIME)
     val buckets = mutableStateMapOf<HotSearchCategory, HotBoardBucket>()
     val categoryListState = LazyListState()
+    var lastHandledDoubleTapTick by mutableIntStateOf(0)
     private val boardListStates = mutableMapOf<HotSearchCategory, LazyListState>()
 
     fun listStateFor(category: HotSearchCategory): LazyListState =
@@ -169,7 +171,8 @@ fun DiscoverScreen(
     }
 
     LaunchedEffect(doubleTapRefreshTick) {
-        if (doubleTapRefreshTick == 0) return@LaunchedEffect
+        if (doubleTapRefreshTick <= stateHolder.lastHandledDoubleTapTick) return@LaunchedEffect
+        stateHolder.lastHandledDoubleTapTick = doubleTapRefreshTick
         val category = stateHolder.activeCategory
         stateHolder.listStateFor(category).smoothScrollToTop()
         loadCategory(category, fromPullRefresh = true)

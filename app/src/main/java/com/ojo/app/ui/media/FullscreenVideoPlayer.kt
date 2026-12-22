@@ -19,7 +19,9 @@ import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import com.ojo.app.ui.theme.OjoMotion
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
@@ -602,6 +604,30 @@ fun FullscreenVideoPlayer(
         resolvedVideoWidth > 0 && resolvedVideoHeight > 0 && resolvedVideoWidth > resolvedVideoHeight
     }
 
+    var playerVisible by remember { mutableStateOf(false) }
+    var isClosingPlayer by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { playerVisible = true }
+    val playerRootAlpha by animateFloatAsState(
+        targetValue = if (playerVisible) 1f else 0f,
+        animationSpec = if (playerVisible) OjoMotion.sheetEnterFadeSpec() else OjoMotion.sheetExitFadeSpec(),
+        label = "videoPlayerRootAlpha",
+    )
+    val playerRootScale by animateFloatAsState(
+        targetValue = if (playerVisible) 1f else 0.96f,
+        animationSpec = if (playerVisible) OjoMotion.sheetEnterFloatSpec() else OjoMotion.sheetExitFloatSpec(),
+        label = "videoPlayerRootScale",
+    )
+    val dismissAnimated: () -> Unit = {
+        if (!isClosingPlayer) {
+            isClosingPlayer = true
+            playerVisible = false
+            scope.launch {
+                delay(OjoMotion.SheetExitMs.toLong())
+                onDismiss()
+            }
+        }
+    }
+
     BackHandler(enabled = true) {
         if (activeBubble != ActiveBubbleType.NONE) {
             activeBubble = ActiveBubbleType.NONE
@@ -613,7 +639,7 @@ fun FullscreenVideoPlayer(
             isLandscapeMode = false
             activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
         } else {
-            onDismiss()
+            dismissAnimated()
         }
     }
 
@@ -692,7 +718,12 @@ fun FullscreenVideoPlayer(
     BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
-            .background(PlayerBgBlack)
+            .background(PlayerBgBlack.copy(alpha = playerRootAlpha))
+            .graphicsLayer {
+                alpha = playerRootAlpha
+                scaleX = playerRootScale
+                scaleY = playerRootScale
+            }
             .onSizeChanged { rootSizePx = it },
     ) {
         // Video surface seamlessly reusing ExoPlayer from OjoPlayerPool
@@ -970,8 +1001,8 @@ fun FullscreenVideoPlayer(
         val activeHud = hudText
         androidx.compose.animation.AnimatedVisibility(
             visible = activeHud != null && !isScrubbing,
-            enter = fadeIn(tween(120)),
-            exit = fadeOut(tween(180)),
+            enter = fadeIn(OjoMotion.microEnterFadeSpec()),
+            exit = fadeOut(OjoMotion.microExitFadeSpec()),
             modifier = Modifier
                 .align(Alignment.Center)
                 .offset(y = (-64).dp)
@@ -1023,8 +1054,8 @@ fun FullscreenVideoPlayer(
         val activeToast = toastMessage
         androidx.compose.animation.AnimatedVisibility(
             visible = activeToast != null,
-            enter = fadeIn(tween(140)),
-            exit = fadeOut(tween(180)),
+            enter = fadeIn(OjoMotion.microEnterFadeSpec()),
+            exit = fadeOut(OjoMotion.microExitFadeSpec()),
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .statusBarsPadding()
@@ -1050,8 +1081,8 @@ fun FullscreenVideoPlayer(
         // Minimalist bottom track displayed transiently while blind-swiping with controls hidden
         androidx.compose.animation.AnimatedVisibility(
             visible = isBlindScrubbing && !controlsVisible,
-            enter = fadeIn(tween(100)),
-            exit = fadeOut(tween(140)),
+            enter = fadeIn(OjoMotion.microEnterFadeSpec()),
+            exit = fadeOut(OjoMotion.microExitFadeSpec()),
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
@@ -1077,8 +1108,8 @@ fun FullscreenVideoPlayer(
         // Bottom control bar (bubble pickers decoupled to root overlay so Row baseline never shifts)
         androidx.compose.animation.AnimatedVisibility(
             visible = controlsVisible || playerState.isEnded,
-            enter = fadeIn(tween(180)),
-            exit = fadeOut(tween(200)),
+            enter = fadeIn(OjoMotion.microEnterFadeSpec()),
+            exit = fadeOut(OjoMotion.microExitFadeSpec()),
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
@@ -1566,12 +1597,14 @@ fun FullscreenVideoPlayer(
             ) {
                 androidx.compose.animation.AnimatedVisibility(
                     visible = activeBubble != ActiveBubbleType.NONE,
-                    enter = fadeIn(tween(110)) + scaleIn(
+                    enter = fadeIn(OjoMotion.microEnterFadeSpec()) + scaleIn(
                         initialScale = 0.88f,
+                        animationSpec = OjoMotion.microEnterFloatSpec(),
                         transformOrigin = TransformOrigin(0.5f, 1f),
                     ),
-                    exit = fadeOut(tween(100)) + scaleOut(
+                    exit = fadeOut(OjoMotion.microExitFadeSpec()) + scaleOut(
                         targetScale = 0.88f,
+                        animationSpec = OjoMotion.microExitFloatSpec(),
                         transformOrigin = TransformOrigin(0.5f, 1f),
                     ),
                 ) {

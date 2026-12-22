@@ -49,6 +49,8 @@ class OjoCrashHandler private constructor(
     }
 
     companion object {
+        private val VERSION_CODE_REGEX = Regex("versionCode=(\\d+)")
+
         @Volatile
         private var installed = false
 
@@ -60,6 +62,48 @@ class OjoCrashHandler private constructor(
                 OjoCrashHandler(appContext.applicationContext, previous),
             )
             OjoAppLogger.i("CrashHandler", "全局崩溃捕获钩子已挂载")
+            cleanupOutdatedCrashIfNeeded(appContext.applicationContext)
+        }
+
+        /**
+         * Deletes `filesDir/logs/last_crash.txt` automatically if its recorded `versionCode`
+         * is strictly lower than [BuildConfig.VERSION_CODE]. Same-version crashes remain intact.
+         */
+        fun cleanupOutdatedCrashIfNeeded(appContext: Context): Boolean {
+            val crashFile = File(File(appContext.filesDir, "logs"), "last_crash.txt")
+            val deletedOldVersion = deleteIfOutdated(crashFile) ?: return false
+            OjoAppLogger.i(
+                "CrashHandler",
+                "已自动清理旧版本崩溃记录 (oldVersionCode=$deletedOldVersion, currentVersionCode=${BuildConfig.VERSION_CODE})",
+            )
+            return true
+        }
+
+        /**
+         * Checks [crashFile] and deletes it when its recorded `versionCode` is strictly lower than
+         * [BuildConfig.VERSION_CODE]. Returns the deleted old versionCode, or `null` if kept.
+         */
+        internal fun deleteIfOutdated(crashFile: File): Int? {
+            if (!crashFile.exists()) return null
+            val recordedVersionCode = runCatching {
+                val head = crashFile.bufferedReader(Charsets.UTF_8).use { reader ->
+                    buildString {
+                        repeat(6) {
+                            val line = reader.readLine() ?: return@repeat
+                            appendLine(line)
+                        }
+                    }
+                }
+                VERSION_CODE_REGEX.find(head)?.groupValues?.getOrNull(1)?.toIntOrNull()
+            }.getOrNull() ?: return null
+
+            if (recordedVersionCode < BuildConfig.VERSION_CODE) {
+                val deleted = runCatching { crashFile.delete() }.getOrDefault(false)
+                if (deleted || !crashFile.exists()) {
+                    return recordedVersionCode
+                }
+            }
+            return null
         }
     }
 }

@@ -56,16 +56,20 @@ jobs:
           echo "apk_file=$APK_FILE" >> "$GITHUB_OUTPUT"
           echo "version_name=$VERSION_NAME" >> "$GITHUB_OUTPUT"
 
-          {
-            echo "### OJO（大眼仔）$VERSION_NAME"
-            echo ""
-            echo "#### 最近更新内容"
-            git log -n 6 --pretty=format:"- %s (\`%h\`)"
-            echo ""
-            echo ""
-            echo "- 构建编号: #${{ github.run_number }}"
-            echo "- 安装包: \`$APK_FILE\`（固定自用签名，支持直接覆盖安装）"
-          } > release_notes.md
+          if [ -s RELEASE_NOTES.md ] && [ -n "$(tr -d '[:space:]' < RELEASE_NOTES.md)" ]; then
+            cp RELEASE_NOTES.md release_notes.md
+          else
+            {
+              echo "### OJO（大眼仔）$VERSION_NAME"
+              echo ""
+              echo "#### 最近更新内容"
+              git log -n 6 --pretty=format:"- %s (\`%h\`)"
+              echo ""
+              echo ""
+              echo "- 构建编号: #${{ github.run_number }}"
+              echo "- 安装包: \`$APK_FILE\`（固定自用签名，支持直接覆盖安装）"
+            } > release_notes.md
+          fi
 
       - name: Upload Debug APK Artifact
         uses: actions/upload-artifact@v4

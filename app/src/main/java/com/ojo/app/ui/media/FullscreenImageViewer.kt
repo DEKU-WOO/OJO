@@ -71,6 +71,8 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.input.pointer.util.VelocityTracker
+import com.ojo.app.ui.theme.OjoMotion
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -304,19 +306,44 @@ fun FullscreenImageViewer(
         }
     }
 
+    // Smooth enter/exit transition following OjoMotion medium tier
+    var viewerVisible by remember { mutableStateOf(false) }
+    var isClosing by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { viewerVisible = true }
+    val viewerAlpha by animateFloatAsState(
+        targetValue = if (viewerVisible) 1f else 0f,
+        animationSpec = if (viewerVisible) OjoMotion.sheetEnterFadeSpec() else OjoMotion.sheetExitFadeSpec(),
+        label = "imageViewerRootAlpha",
+    )
+    val viewerScale by animateFloatAsState(
+        targetValue = if (viewerVisible) 1f else 0.96f,
+        animationSpec = if (viewerVisible) OjoMotion.sheetEnterFloatSpec() else OjoMotion.sheetExitFloatSpec(),
+        label = "imageViewerRootScale",
+    )
+    val dismissAnimated: () -> Unit = {
+        if (!isClosing) {
+            isClosing = true
+            activeLivePlayPage = null
+            viewerVisible = false
+            scope.launch {
+                kotlinx.coroutines.delay(OjoMotion.SheetExitMs.toLong())
+                onDismiss()
+            }
+        }
+    }
+
     // System edge swipe / back button closes viewer
     BackHandler(enabled = true) {
-        activeLivePlayPage = null
-        onDismiss()
+        dismissAnimated()
     }
 
     val currentOffsetY = dragOffsetY.value.coerceAtLeast(0f)
-    val bgAlpha = (1f - (currentOffsetY / (dismissThresholdPx * 4.2f))).coerceIn(0.22f, 1f)
-    val contentScale = (1f - (currentOffsetY / (dismissThresholdPx * 8.5f))).coerceIn(0.72f, 1f)
-    val chromeAlphaByDrag = (1f - (currentOffsetY / (dismissThresholdPx * 1.4f))).coerceIn(0f, 1f)
+    val bgAlpha = (1f - (currentOffsetY / (dismissThresholdPx * 4.2f))).coerceIn(0.22f, 1f) * viewerAlpha
+    val contentScale = (1f - (currentOffsetY / (dismissThresholdPx * 8.5f))).coerceIn(0.72f, 1f) * viewerScale
+    val chromeAlphaByDrag = (1f - (currentOffsetY / (dismissThresholdPx * 1.4f))).coerceIn(0f, 1f) * viewerAlpha
 
     val latestCanDismiss by rememberUpdatedState(currentPageCanDismissDown)
-    val latestOnDismiss by rememberUpdatedState(onDismiss)
+    val latestDismissAnimated by rememberUpdatedState(dismissAnimated)
 
     val currentMedia = images[pagerState.currentPage]
     val hasLivePhoto = currentMedia.type == MediaType.LIVE_PHOTO &&
@@ -333,18 +360,23 @@ fun FullscreenImageViewer(
                     var draggingVertical = false
                     var totalDy = 0f
                     var totalDx = 0f
+                    val velocityTracker = VelocityTracker()
+                    velocityTracker.addPosition(down.uptimeMillis, down.position)
 
                     while (true) {
                         val event = awaitPointerEvent()
                         if (event.changes.size > 1) {
-                            // Multi-touch pinch zoom: abort dismiss drag immediately
+                            // Multi-touch pinch zoom: abort dismiss drag immediately with minimum settle floor
                             if (draggingVertical) {
                                 draggingVertical = false
                                 isDraggingDown = false
+                                val fraction = (dragOffsetY.value / dismissThresholdPx).coerceIn(0f, 1f)
+                                val settleMs = OjoMotion.gestureSettleDurationMs(fraction, 0f)
+                                    .coerceAtLeast(OjoMotion.GestureSettleMinMs)
                                 scope.launch {
                                     dragOffsetY.animateTo(
                                         0f,
-                                        spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMedium),
+                                        tween(durationMillis = settleMs, easing = OjoMotion.EnterEasing),
                                     )
                                 }
                             }
@@ -355,14 +387,17 @@ fun FullscreenImageViewer(
                         if (!change.pressed) {
                             if (draggingVertical) {
                                 isDraggingDown = false
+                                val velocityY = velocityTracker.calculateVelocity().y
                                 if (dragOffsetY.value >= dismissThresholdPx) {
-                                    activeLivePlayPage = null
-                                    latestOnDismiss()
+                                    latestDismissAnimated()
                                 } else {
+                                    val fraction = (dragOffsetY.value / dismissThresholdPx).coerceIn(0f, 1f)
+                                    val settleMs = OjoMotion.gestureSettleDurationMs(fraction, velocityY)
+                                        .coerceAtLeast(OjoMotion.GestureSettleMinMs)
                                     scope.launch {
                                         dragOffsetY.animateTo(
                                             0f,
-                                            spring(dampingRatio = 0.86f, stiffness = Spring.StiffnessMediumLow),
+                                            tween(durationMillis = settleMs, easing = OjoMotion.EnterEasing),
                                         )
                                     }
                                 }
@@ -375,6 +410,7 @@ fun FullscreenImageViewer(
                         }
 
                         val delta = change.positionChange()
+                        velocityTracker.addPosition(change.uptimeMillis, change.position)
                         totalDx += delta.x
                         totalDy += delta.y
 
@@ -406,6 +442,7 @@ fun FullscreenImageViewer(
             modifier = Modifier
                 .fillMaxSize()
                 .graphicsLayer {
+                    alpha = viewerAlpha
                     translationY = currentOffsetY
                     scaleX = contentScale
                     scaleY = contentScale
@@ -450,8 +487,8 @@ fun FullscreenImageViewer(
         // Bottom control area: LIVE badge, mini thumbnail strip (multi-image), Download All pill & single download button
         androidx.compose.animation.AnimatedVisibility(
             visible = chromeVisible,
-            enter = fadeIn(tween(180)),
-            exit = fadeOut(tween(180)),
+            enter = fadeIn(OjoMotion.microEnterFadeSpec()),
+            exit = fadeOut(OjoMotion.microExitFadeSpec()),
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
@@ -747,8 +784,8 @@ fun FullscreenImageViewer(
         val activeToast = toastMessage
         androidx.compose.animation.AnimatedVisibility(
             visible = activeToast != null,
-            enter = fadeIn(tween(160)),
-            exit = fadeOut(tween(180)),
+            enter = fadeIn(OjoMotion.microEnterFadeSpec()),
+            exit = fadeOut(OjoMotion.microExitFadeSpec()),
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .statusBarsPadding()

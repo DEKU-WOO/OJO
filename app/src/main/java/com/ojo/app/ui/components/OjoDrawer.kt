@@ -2,8 +2,8 @@ package com.ojo.app.ui.components
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import com.ojo.app.ui.theme.OjoMotion
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -87,22 +87,32 @@ class OjoParallaxDrawerState(initialProgress: Float = 0f) {
     val isOpen: Boolean
         get() = progress > 0.01f
 
-    suspend fun open() {
+    suspend fun open(velocityX: Float = 0f) {
+        val remaining = (1f - progress).coerceIn(0f, 1f)
+        val durationMs = OjoMotion.gestureSettleDurationMs(
+            distanceFraction = remaining,
+            velocityPxPerSec = velocityX,
+        ).coerceAtLeast(OjoMotion.GestureSettleMinMs)
         progressAnimatable.animateTo(
             targetValue = 1f,
-            animationSpec = spring(
-                dampingRatio = Spring.DampingRatioNoBouncy,
-                stiffness = Spring.StiffnessMediumLow,
+            animationSpec = tween(
+                durationMillis = durationMs,
+                easing = OjoMotion.EnterEasing,
             ),
         )
     }
 
-    suspend fun close() {
+    suspend fun close(velocityX: Float = 0f) {
+        val remaining = progress.coerceIn(0f, 1f)
+        val durationMs = OjoMotion.gestureSettleDurationMs(
+            distanceFraction = remaining,
+            velocityPxPerSec = velocityX,
+        ).coerceAtLeast(OjoMotion.GestureSettleMinMs)
         progressAnimatable.animateTo(
             targetValue = 0f,
-            animationSpec = spring(
-                dampingRatio = Spring.DampingRatioNoBouncy,
-                stiffness = Spring.StiffnessMediumLow,
+            animationSpec = tween(
+                durationMillis = durationMs,
+                easing = OjoMotion.ExitEasing,
             ),
         )
     }
@@ -113,10 +123,10 @@ class OjoParallaxDrawerState(initialProgress: Float = 0f) {
 
     suspend fun settle(velocityX: Float) {
         when {
-            velocityX > 420f -> open()
-            velocityX < -420f -> close()
-            progress >= 0.35f -> open()
-            else -> close()
+            velocityX > 420f -> open(velocityX)
+            velocityX < -420f -> close(velocityX)
+            progress >= 0.35f -> open(velocityX)
+            else -> close(velocityX)
         }
     }
 }

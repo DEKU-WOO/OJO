@@ -5,8 +5,6 @@ import android.content.ClipboardManager
 import android.content.Context
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
@@ -90,6 +88,7 @@ import com.ojo.app.ui.components.OjoDialogTokens
 import com.ojo.app.ui.components.ojoDropdownMenuBorder
 import com.ojo.app.ui.components.OjoMarkdownText
 import com.ojo.app.ui.components.rememberDisplayCornerRadius
+import com.ojo.app.ui.theme.OjoMotion
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -194,7 +193,7 @@ fun AiAssistantBottomSheet(
             afterAction()
         } else {
             scope.launch {
-                delay(180L)
+                delay(OjoMotion.SheetExitMs.toLong())
                 onDismiss()
             }
         }
@@ -431,8 +430,8 @@ fun AiAssistantBottomSheet(
         // Full-screen translucent dark backdrop (tap outside card to dismiss)
         AnimatedVisibility(
             visible = visible,
-            enter = fadeIn(tween(180)),
-            exit = fadeOut(tween(150)),
+            enter = fadeIn(OjoMotion.sheetEnterFadeSpec()),
+            exit = fadeOut(OjoMotion.sheetExitFadeSpec()),
         ) {
             Box(
                 modifier = Modifier
@@ -451,12 +450,12 @@ fun AiAssistantBottomSheet(
             visible = visible,
             enter = slideInVertically(
                 initialOffsetY = { it },
-                animationSpec = tween(durationMillis = 250, easing = FastOutSlowInEasing),
-            ) + fadeIn(tween(180)),
+                animationSpec = OjoMotion.sheetEnterIntOffsetSpec(),
+            ) + fadeIn(OjoMotion.sheetEnterFadeSpec()),
             exit = slideOutVertically(
                 targetOffsetY = { it },
-                animationSpec = tween(durationMillis = 190, easing = FastOutSlowInEasing),
-            ) + fadeOut(tween(150)),
+                animationSpec = OjoMotion.sheetExitIntOffsetSpec(),
+            ) + fadeOut(OjoMotion.sheetExitFadeSpec()),
             modifier = Modifier
                 .fillMaxSize()
                 .windowInsetsPadding(WindowInsets.statusBars)

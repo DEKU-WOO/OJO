@@ -14,7 +14,6 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
@@ -65,7 +64,7 @@ import com.ojo.app.data.update.UpdateMirrorOption
 import com.ojo.app.ui.components.AppUpdateDialog
 import com.ojo.app.ui.components.OjoDangoWaveLoadingIndicator
 import com.ojo.app.ui.components.OjoDialogTokens
-import com.ojo.app.ui.components.OjoMarkdownText
+import com.ojo.app.ui.components.VersionNotesDialog
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -236,38 +235,21 @@ fun AboutAndHelpScreen(
     if (showVersionNotesDialog) {
         val currentVersionMarkdown = remember {
             """
-            ### 构建信息
-            - 当前版本：`${BuildConfig.VERSION_NAME}`（构建号 `#${BuildConfig.VERSION_CODE}`）
-            #### 核心特性
-            - **登录与安全**：双域名 WebView 登录与 Android Keystore `AES-GCM` 加密会话、全局风控滑块协调器。
-            - **顺序阅读闭环**：记住上次关注分组与横向分组栏自动露头、切分组自动原地锚定刷新、M3 Expressive 下拉刷新对称接力与长文四道安全阀预加载。
-            - **卡片与互动**：五等分操作栏接通真实微博收藏闭环、月饼花边大 V 徽章、团子 AI 矢量图标、转发大图画廊与视频/外链卡片。
-            - **自动更新**：支持 GitHub Releases 自动发布、国内镜像源加速下载与无缝覆盖安装。
+            ### 核心亮点
+            - 梦幻紫双色板与统一动效系统，整页跳转、浮层抽屉与轻提示节奏自然顺滑
+            - 原地锚定关注流刷新、时间断层补齐与长文后台静默预加载，顺序阅读不跳顶
+            - 全屏分块超长图、实况动态照片封装与四区盲操视频播放器，支持一键保存原画质
+            - 双引擎 AI 悬浮助手，支持超级小爱图文直达、自定义接口多模态对话与划词提问
+            ### 更新与安全
+            - 双域名加密会话与全局风控滑块自动协调，数据本地保存与会话解耦
+            - 支持国内镜像加速检查与下载更新，覆盖安装保留全部阅读进度
             """.trimIndent()
         }
-        AlertDialog(
-            onDismissRequest = { showVersionNotesDialog = false },
-            shape = OjoDialogTokens.DialogShape,
-            tonalElevation = OjoDialogTokens.DialogTonalElevation,
-            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-            titleContentColor = MaterialTheme.colorScheme.onSurface,
-            textContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-            title = { Text("大眼仔 OJO ${BuildConfig.VERSION_NAME}") },
-            text = {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = 260.dp)
-                        .verticalScroll(rememberScrollState()),
-                ) {
-                    OjoMarkdownText(markdown = currentVersionMarkdown)
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { showVersionNotesDialog = false }) {
-                    Text("知道了")
-                }
-            },
+        VersionNotesDialog(
+            versionName = BuildConfig.VERSION_NAME,
+            versionCode = BuildConfig.VERSION_CODE,
+            markdown = currentVersionMarkdown,
+            onDismiss = { showVersionNotesDialog = false },
         )
     }
 

@@ -6,7 +6,11 @@ import android.os.SystemClock
 import androidx.core.content.FileProvider
 import com.ojo.app.BuildConfig
 import com.ojo.app.diagnostics.OjoAppLogger
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.job
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -140,49 +144,60 @@ class AppUpdateManager(
                         .header("User-Agent", "OJO-Android/${BuildConfig.VERSION_NAME}")
                         .build()
 
-                    okHttpClient.newCall(req).execute().use { resp ->
-                        if (!resp.isSuccessful) {
-                            throw IOException("HTTP ${resp.code}")
+                    val call = okHttpClient.newCall(req)
+                    val cancelHandle = currentCoroutineContext().job.invokeOnCompletion { cause ->
+                        if (cause is CancellationException) {
+                            call.cancel()
                         }
-                        val body = resp.body ?: throw IOException("空响应体")
-                        val totalBytes = body.contentLength().takeIf { it > 0L } ?: release.apkSizeBytes
-
-                        body.byteStream().use { input ->
-                            FileOutputStream(tempFile).use { output ->
-                                val buffer = ByteArray(16 * 1024)
-                                var downloaded = 0L
-                                var lastEmitMs = 0L
-                                while (true) {
-                                    val read = input.read(buffer)
-                                    if (read == -1) break
-                                    output.write(buffer, 0, read)
-                                    downloaded += read
-                                    val now = SystemClock.elapsedRealtime()
-                                    if (now - lastEmitMs >= 100L || downloaded == totalBytes) {
-                                        lastEmitMs = now
-                                        onProgress(
-                                            DownloadProgress(
-                                                downloadedBytes = downloaded,
-                                                totalBytes = totalBytes,
-                                                sourceLabel = label,
-                                            ),
-                                        )
-                                    }
-                                }
-                                output.flush()
+                    }
+                    try {
+                        call.execute().use { resp ->
+                            if (!resp.isSuccessful) {
+                                throw IOException("HTTP ${resp.code}")
                             }
-                        }
+                            val body = resp.body ?: throw IOException("空响应体")
+                            val totalBytes = body.contentLength().takeIf { it > 0L } ?: release.apkSizeBytes
 
-                        if (!tempFile.exists() || tempFile.length() < 1024L * 100L) {
-                            throw IOException("下载文件不完整 (${tempFile.length()} bytes)")
+                            body.byteStream().use { input ->
+                                FileOutputStream(tempFile).use { output ->
+                                    val buffer = ByteArray(16 * 1024)
+                                    var downloaded = 0L
+                                    var lastEmitMs = 0L
+                                    while (true) {
+                                        currentCoroutineContext().ensureActive()
+                                        val read = input.read(buffer)
+                                        if (read == -1) break
+                                        output.write(buffer, 0, read)
+                                        downloaded += read
+                                        val now = SystemClock.elapsedRealtime()
+                                        if (now - lastEmitMs >= 100L || downloaded == totalBytes) {
+                                            lastEmitMs = now
+                                            onProgress(
+                                                DownloadProgress(
+                                                    downloadedBytes = downloaded,
+                                                    totalBytes = totalBytes,
+                                                    sourceLabel = label,
+                                                ),
+                                            )
+                                        }
+                                    }
+                                    output.flush()
+                                }
+                            }
+
+                            if (!tempFile.exists() || tempFile.length() < 1024L * 100L) {
+                                throw IOException("下载文件不完整 (${tempFile.length()} bytes)")
+                            }
+                            if (targetFile.exists()) targetFile.delete()
+                            if (!tempFile.renameTo(targetFile)) {
+                                tempFile.copyTo(targetFile, overwrite = true)
+                                tempFile.delete()
+                            }
+                            OjoAppLogger.i("Update", "安装包下载完成 ($label): ${targetFile.name} (${targetFile.length()} bytes)")
+                            targetFile
                         }
-                        if (targetFile.exists()) targetFile.delete()
-                        if (!tempFile.renameTo(targetFile)) {
-                            tempFile.copyTo(targetFile, overwrite = true)
-                            tempFile.delete()
-                        }
-                        OjoAppLogger.i("Update", "安装包下载完成 ($label): ${targetFile.name} (${targetFile.length()} bytes)")
-                        targetFile
+                    } finally {
+                        cancelHandle.dispose()
                     }
                 }
 
@@ -190,7 +205,11 @@ class AppUpdateManager(
                     return@runCatching attempt.getOrThrow()
                 } else {
                     tempFile.delete()
-                    lastError = attempt.exceptionOrNull()
+                    val err = attempt.exceptionOrNull()
+                    if (err is CancellationException || !currentCoroutineContext().job.isActive) {
+                        throw (err as? CancellationException) ?: CancellationException("下载已取消")
+                    }
+                    lastError = err
                     OjoAppLogger.w("Update", "下载通道失败 ($label)，准备回退下一通道: ${lastError?.message}")
                 }
             }

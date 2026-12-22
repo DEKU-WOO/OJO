@@ -1598,7 +1598,7 @@ private fun WeiboBodyText(
                     appendStyledChunk(text.substring(cursor, loc.start))
                 }
                 val linkStart = length
-                appendInlineContent(id = INLINE_LINK_ICON_ID)
+                appendInlineContent(id = INLINE_LINK_ICON_ID, alternateText = " ".ifEmpty { " " })
                 val textStart = length
                 append(loc.link.label)
                 addStyle(
@@ -1718,7 +1718,7 @@ internal fun highlightWeiboText(
                 appendStyledChunk(text.substring(cursor, loc.start))
             }
             val linkStart = length
-            appendInlineContent(id = INLINE_LINK_ICON_ID)
+            appendInlineContent(id = INLINE_LINK_ICON_ID, alternateText = " ".ifEmpty { " " })
             append(loc.link.label)
             addLink(
                 url = LinkAnnotation.Url(

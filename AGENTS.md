@@ -35,6 +35,7 @@
    - 所有编译、Kotlin 语法检查、R8 与 APK 打包统一交由推送后的 **GitHub Actions** 云端验证。
 2. **静态核对与 Git 提交**
    - 代码修改完成后，先做人工/静态核对（import、包名、资源引用、Gradle 依赖坐标、Compose 签名），并运行 `git diff --check` 确认无空白符或格式错误。
+   - **更新日志源（硬性要求）：** 每一轮任务在 `git commit` 前，**必须**同步用面向用户的简明中文覆写根目录 `RELEASE_NOTES.md`（仅保留当次发版要点，按需使用 `### ✨ 新增`、`### ⚡ 优化`、`### 🐛 修复` 分组，每条 1 句简明中文，严禁出现英文 commit 前缀、文件名或哈希值）。GitHub Actions 发布 Release 时自动优先读取该文件。
    - 随后执行 `git add .`、`git commit -m "<type>(<scope>): <concise summary>"`（遵循 Conventional Commits，如 `build(init): ...` / `feat(feed): ...` / `fix(ci): ...`）以及 `git push origin main`。
 3. **非阻塞云端 CI 轮询与自动自愈**
    - 推送后，**严禁运行会阻塞超时的 `gh run watch`**。
@@ -69,7 +70,7 @@
    - **固定桌面图标（Adaptive Icon，母版见 `docs/icon_master.png`）：**
      - 背景层为极浅薰衣草白纯色底板（`#F7F2FA`）；前景图形为原创「水墨晕染紫调团子 + 四角星芒」（对齐 `OjoDangoAiIcon` 造型，圆润饱满团子穹顶 + 水平居中对称圆角短竖线眼睛完全透明镂空透出底板 + 右上角内凹四角星芒，严格落在 `66%` 安全区内接圆内），主体与星芒填充深浅交织的梦幻紫宣纸水墨晕染纹理（`#7E60C4` → `#6750A4` → `#4A3185`）。
      - **严禁配置** Android 13+ `<monochrome>` 桌面壁纸取色图层，浅色与深色模式共用同一套图标。
-   - **排版与动效：** Read You 无边框大留白排版 + Piko X 滑动隐藏上下栏；信息流高速滚动时**严禁**添加卡片入场动画，保证澎湃OS 120Hz 满帧（耗时去重/排序放 `Dispatchers.Default`）。
+   - **排版与动效：** Read You 无边框大留白排版 + Piko X 滑动隐藏上下栏；全应用动效统一收口至 `OjoMotion.kt`（直觉双曲线 `EnterEasing` / `ExitEasing`、三档重量级：重型整页 `320/270ms` 与一镜到底 `340/280ms`、中型浮层抽屉/全屏媒体 `290/240ms` 与手势松手归位硬保底 `>= 220ms`、轻型栏位菜单胶囊 `190/170ms`，严禁各页面散落过短时长或跳过退场动画）；信息流高速滚动时**严禁**添加卡片入场动画，保证澎湃OS 120Hz 满帧（耗时去重/排序放 `Dispatchers.Default`）。
 4. **核心业务边界**
    - **零匿名浏览：** 启动有有效 Keystore Cookie 直接进主页，无会话/过期直跳内置 WebView 登录页（自动收割 `m.weibo.cn` + `weibo.com` 双域名 Cookie 与令牌 `st`，保留右上角手动粘贴兜底）。
    - **数据与会话解耦：** 微博与阅读锚点存本地 Room，Cookie 过期重登不丢失阅读位置；下拉刷新采用“原地锚定”不跳顶 + 断层加载（Gap Loading）。
