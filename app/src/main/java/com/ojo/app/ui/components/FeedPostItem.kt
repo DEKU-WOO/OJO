@@ -94,6 +94,7 @@ import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
@@ -1022,7 +1023,14 @@ internal fun InlineVideoCard(
         preferredVariant != null
 
     val isBoundToThisPost = postId.isNotBlank() && playerState.activePostId == postId
-    val showVideoSurface = isThisActiveInline && isBoundToThisPost && playerState.isFirstFrameRendered
+    val isEndedHere = isBoundToThisPost && playerState.isEnded
+    // Reset local surface-rendered flag whenever returning from fullscreen or entering ended state
+    // so an un-rendered SurfaceView never flashes a black box over the cover image.
+    var inlineSurfaceRendered by remember(postId, fullscreenVideoActive, isThisActiveInline, isEndedHere) {
+        mutableStateOf(false)
+    }
+    val shouldMountPlayerView = isThisActiveInline && isBoundToThisPost && !isEndedHere
+    val showVideoSurface = shouldMountPlayerView && inlineSurfaceRendered
 
     LaunchedEffect(isThisActiveInline, postId, preferredVariant?.url) {
         if (isThisActiveInline && preferredVariant != null) {
@@ -1040,6 +1048,36 @@ internal fun InlineVideoCard(
                 fallbackWidth = video.width,
                 fallbackHeight = video.height,
             )
+        }
+    }
+
+    val activePlayerForListener = if (shouldMountPlayerView) OjoPlayerPool.currentPlayer else null
+    DisposableEffect(activePlayerForListener, postId, fullscreenVideoActive, shouldMountPlayerView) {
+        val player = activePlayerForListener
+        if (player == null) {
+            onDispose {}
+        } else {
+            val listener = object : Player.Listener {
+                override fun onRenderedFirstFrame() {
+                    inlineSurfaceRendered = true
+                }
+            }
+            player.addListener(listener)
+            onDispose {
+                player.removeListener(listener)
+            }
+        }
+    }
+
+    // Fallback: if player is already playing & ready after returning from fullscreen without re-emitting
+    // onRenderedFirstFrame, reveal the live surface shortly after Surface attachment.
+    LaunchedEffect(activePlayerForListener, shouldMountPlayerView, playerState.isPlaying, inlineSurfaceRendered) {
+        val player = activePlayerForListener ?: return@LaunchedEffect
+        if (shouldMountPlayerView && playerState.isPlaying && !inlineSurfaceRendered) {
+            delay(180L)
+            if (player.isPlaying && player.playbackState == Player.STATE_READY) {
+                inlineSurfaceRendered = true
+            }
         }
     }
 
@@ -1073,13 +1111,7 @@ internal fun InlineVideoCard(
         val secs = total % 60L
         String.format(Locale.US, "%02d:%02d", mins, secs)
     }
-    val videoAlpha by animateFloatAsState(
-        targetValue = if (showVideoSurface) 1f else 0f,
-        animationSpec = tween(durationMillis = 180),
-        label = "inlineVideoAlpha",
-    )
     val isMutedDisplay = if (isBoundToThisPost) playerState.isMuted else true
-    val isEndedHere = isBoundToThisPost && playerState.isEnded
     val displayRatio = remember(video.width, video.height) {
         resolveInlineVideoAspectRatio(video.width, video.height)
     }
@@ -1103,7 +1135,7 @@ internal fun InlineVideoCard(
                 }
             },
     ) {
-        // Cover image underneath for zero-flicker loading & idle state
+        // Permanent cover image underneath for idle & ended states (never pure black)
         if (video.resolvedFeedUrl().isNotBlank()) {
             FallbackMediaAsyncImage(
                 media = video,
@@ -1112,8 +1144,9 @@ internal fun InlineVideoCard(
             )
         }
 
-        // Attached ExoPlayer surface only for the single active visible inline card
-        if (isThisActiveInline && isBoundToThisPost) {
+        // Attached ExoPlayer surface ONLY while actively playing & not ended;
+        // completely unmounted in STATE_ENDED so SurfaceView can never paint a black box.
+        if (shouldMountPlayerView) {
             val activePlayer = OjoPlayerPool.currentPlayer
             if (activePlayer != null) {
                 AndroidView(
@@ -1138,16 +1171,18 @@ internal fun InlineVideoCard(
                             pv.player = activePlayer
                         }
                     },
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .graphicsLayer { alpha = videoAlpha },
+                    modifier = Modifier.fillMaxSize(),
                 )
             }
-            DisposableEffect(postId) {
-                onDispose {
-                    // Only detach implicitly; OjoPlayerPool retains player if transitioning to fullscreen
-                }
-            }
+        }
+
+        // Cover veil above SurfaceView until the newly attached inline surface renders its first frame
+        if (!showVideoSurface && video.resolvedFeedUrl().isNotBlank()) {
+            FallbackMediaAsyncImage(
+                media = video,
+                contentDescription = null,
+                modifier = Modifier.fillMaxSize(),
+            )
         }
 
         // Center borderless play/replay icon with subtle drop shadow when idle or ended

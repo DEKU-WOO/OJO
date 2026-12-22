@@ -127,6 +127,7 @@ import com.ojo.app.data.media.MediaSaveResult
 import com.ojo.app.data.media.OjoMediaSaveManager
 import com.ojo.app.data.media.OjoPlayerPool
 import com.ojo.app.ui.components.OjoDangoWaveLoadingIndicator
+import com.ojo.app.ui.components.stableStatusBarsPadding
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
@@ -215,6 +216,7 @@ fun FullscreenVideoPlayer(
     request: VideoPlayerRequest,
     okHttpClient: OkHttpClient,
     onDismiss: () -> Unit,
+    onFullscreenSystemBarStateChange: (active: Boolean, barsHidden: Boolean) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -244,9 +246,15 @@ fun FullscreenVideoPlayer(
         ) ?: requestDedupedVariants.firstOrNull()
     }
 
+    // Local authoritative ended state: always starts false on fullscreen entry so an ended
+    // inline video immediately restarts from 00:00 without flashing the replay overlay.
+    var isPlaybackEnded by remember(request.postId) { mutableStateOf(false) }
+    var initialBindReady by remember(request.postId) { mutableStateOf(false) }
+
     // Hand off the exact same ExoPlayer instance seamlessly (unmuting automatically in fullscreen).
-    // Automatically triggers silent single-shot refresh if URL is expired or quality list is missing.
+    // Automatically restarts from 00:00 if the shared player already reached STATE_ENDED or near end.
     LaunchedEffect(request.postId, preferredVariant?.url) {
+        isPlaybackEnded = false
         val target = preferredVariant
         if (target != null) {
             OjoPlayerPool.prepareOrReuse(
@@ -267,6 +275,27 @@ fun FullscreenVideoPlayer(
                 fallbackWidth = request.media.width,
                 fallbackHeight = request.media.height,
             )
+        }
+        val player = OjoPlayerPool.currentPlayer
+        if (player != null) {
+            val dur = player.duration.takeIf { it > 0L } ?: OjoPlayerPool.state.value.durationMs
+            if (player.playbackState == Player.STATE_ENDED ||
+                OjoPlayerPool.state.value.isEnded ||
+                (dur > 0L && player.currentPosition >= dur - 300L)
+            ) {
+                isPlaybackEnded = false
+                OjoPlayerPool.markNotEnded()
+                player.seekTo(0L)
+                player.playWhenReady = true
+                player.play()
+            }
+        }
+        initialBindReady = true
+    }
+
+    LaunchedEffect(initialBindReady, playerState.isEnded) {
+        if (initialBindReady) {
+            isPlaybackEnded = playerState.isEnded
         }
     }
 
@@ -487,23 +516,29 @@ fun FullscreenVideoPlayer(
     }
 
     // Auto-hide controls after 3 seconds of inactivity (paused during scrubbing or bubble drag)
-    LaunchedEffect(controlsVisible, interactionTick, isScrubbing, activeBubble, playerState.isEnded) {
-        if (controlsVisible && !isScrubbing && activeBubble == ActiveBubbleType.NONE && !playerState.isEnded) {
+    LaunchedEffect(controlsVisible, interactionTick, isScrubbing, activeBubble, isPlaybackEnded) {
+        if (controlsVisible && !isScrubbing && activeBubble == ActiveBubbleType.NONE && !isPlaybackEnded) {
             delay(3_000L)
             controlsVisible = false
         }
     }
 
     // Poll playback position & buffered progress smoothly (main player stays playing during scrub)
-    LaunchedEffect(request.postId, playerState.isPlaying, playerState.isEnded) {
+    LaunchedEffect(request.postId, initialBindReady, playerState.isPlaying, isPlaybackEnded) {
         while (true) {
             val player = OjoPlayerPool.currentPlayer
             if (player != null) {
-                val pos = player.currentPosition.coerceAtLeast(0L)
-                val buf = player.bufferedPosition.coerceAtLeast(0L)
                 val dur = player.duration.takeIf { it > 0L }
                     ?: playerState.durationMs.takeIf { it > 0L }
                     ?: (request.media.videoDurationSeconds * 1000L).coerceAtLeast(0L)
+                val pos = if (!initialBindReady && (player.playbackState == Player.STATE_ENDED ||
+                        (dur > 0L && player.currentPosition >= dur - 300L))
+                ) {
+                    0L
+                } else {
+                    player.currentPosition.coerceAtLeast(0L)
+                }
+                val buf = player.bufferedPosition.coerceAtLeast(0L)
                 currentPosMs = pos
                 bufferedPosMs = buf
                 totalDurationMs = dur
@@ -512,94 +547,23 @@ fun FullscreenVideoPlayer(
         }
     }
 
-    // Saved system bar & orientation state so dismissal can restore immediately before window closes
-    var savedPrevLightStatus by remember { mutableStateOf(false) }
-    var savedPrevLightNav by remember { mutableStateOf(false) }
-    var savedPrevBehavior by remember { mutableIntStateOf(WindowInsetsControllerCompat.BEHAVIOR_DEFAULT) }
     var savedPrevOrientation by remember { mutableIntStateOf(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED) }
+    var isClosingPlayer by remember { mutableStateOf(false) }
 
-    val restoreSystemBarsImmediately: () -> Unit = {
-        val dialogWindow = (view.parent as? DialogWindowProvider)?.window
-        val activityWindow = activity?.window
-        val targetWindow = dialogWindow ?: activityWindow
-        val controller = targetWindow?.let { WindowCompat.getInsetsController(it, view) }
-        val activityController = activityWindow?.let { win ->
-            WindowCompat.getInsetsController(win, win.decorView)
-        }
-        activity?.requestedOrientation = savedPrevOrientation
-        controller?.systemBarsBehavior = savedPrevBehavior
-        controller?.show(WindowInsetsCompat.Type.systemBars())
-        controller?.isAppearanceLightStatusBars = savedPrevLightStatus
-        controller?.isAppearanceLightNavigationBars = savedPrevLightNav
-        activityController?.systemBarsBehavior = savedPrevBehavior
-        activityController?.show(WindowInsetsCompat.Type.systemBars())
-        activityController?.isAppearanceLightStatusBars = savedPrevLightStatus
-        activityController?.isAppearanceLightNavigationBars = savedPrevLightNav
-    }
-
-    // Manage system bars, cutout mode & restore portrait orientation + system bars on exit (safety fallback)
-    DisposableEffect(view, activity) {
-        val dialogWindow = (view.parent as? DialogWindowProvider)?.window
-        val activityWindow = activity?.window
-        val targetWindow = dialogWindow ?: activityWindow
-        val controller = targetWindow?.let { WindowCompat.getInsetsController(it, view) }
-        val activityController = activityWindow?.let { win ->
-            WindowCompat.getInsetsController(win, win.decorView)
-        }
-        savedPrevLightStatus = activityController?.isAppearanceLightStatusBars
-            ?: controller?.isAppearanceLightStatusBars ?: false
-        savedPrevLightNav = activityController?.isAppearanceLightNavigationBars
-            ?: controller?.isAppearanceLightNavigationBars ?: false
-        savedPrevBehavior = activityController?.systemBarsBehavior
-            ?: controller?.systemBarsBehavior
-            ?: WindowInsetsControllerCompat.BEHAVIOR_DEFAULT
+    // Single authoritative system bar synchronization delegated to MainActivity (zero multi-writer races)
+    DisposableEffect(activity) {
         savedPrevOrientation = activity?.requestedOrientation ?: ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-
-        dialogWindow?.let { win ->
-            WindowCompat.setDecorFitsSystemWindows(win, false)
-            win.setBackgroundDrawable(ColorDrawable(AndroidColor.BLACK))
-            win.setDimAmount(0f)
-            win.setLayout(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT,
-            )
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                win.attributes = win.attributes.apply {
-                    layoutInDisplayCutoutMode =
-                        WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
-                }
-            }
-        }
-
-        controller?.systemBarsBehavior =
-            WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-        controller?.isAppearanceLightStatusBars = false
-        controller?.isAppearanceLightNavigationBars = false
-        activityController?.isAppearanceLightStatusBars = false
-        activityController?.isAppearanceLightNavigationBars = false
-        controller?.hide(WindowInsetsCompat.Type.systemBars())
-        activityController?.hide(WindowInsetsCompat.Type.systemBars())
-
+        onFullscreenSystemBarStateChange(true, !controlsVisible)
         onDispose {
+            activity?.requestedOrientation = savedPrevOrientation
             OjoPlayerPool.setMuted(true)
-            restoreSystemBarsImmediately()
+            onFullscreenSystemBarStateChange(false, false)
         }
     }
 
-    LaunchedEffect(controlsVisible, view, activity) {
-        val dialogWindow = (view.parent as? DialogWindowProvider)?.window
-        val activityWindow = activity?.window
-        val targetWindow = dialogWindow ?: activityWindow ?: return@LaunchedEffect
-        val controller = WindowCompat.getInsetsController(targetWindow, view)
-        val activityController = activityWindow?.let { win ->
-            WindowCompat.getInsetsController(win, win.decorView)
-        }
-        if (controlsVisible) {
-            controller.show(WindowInsetsCompat.Type.systemBars())
-            activityController?.show(WindowInsetsCompat.Type.systemBars())
-        } else {
-            controller.hide(WindowInsetsCompat.Type.systemBars())
-            activityController?.hide(WindowInsetsCompat.Type.systemBars())
+    LaunchedEffect(controlsVisible, isClosingPlayer) {
+        if (!isClosingPlayer) {
+            onFullscreenSystemBarStateChange(true, !controlsVisible)
         }
     }
 
@@ -621,13 +585,13 @@ fun FullscreenVideoPlayer(
         resolvedVideoWidth > 0 && resolvedVideoHeight > 0 && resolvedVideoWidth > resolvedVideoHeight
     }
 
-    var isClosingPlayer by remember { mutableStateOf(false) }
     val dismissImmediately: () -> Unit = {
         if (!isClosingPlayer) {
             isClosingPlayer = true
-            // Restore system bars & icon contrast synchronously before closing to avoid top-bar jump
-            restoreSystemBarsImmediately()
+            // Restore orientation, system bars & theme icon contrast synchronously BEFORE removing fullscreen
+            activity?.requestedOrientation = savedPrevOrientation
             OjoPlayerPool.setMuted(true)
+            onFullscreenSystemBarStateChange(false, false)
             onDismiss()
         }
     }
@@ -658,6 +622,31 @@ fun FullscreenVideoPlayer(
     val cancelHorizontalPx = remember(density) { with(density) { 72.dp.toPx() } }
 
     val activePlayer = OjoPlayerPool.currentPlayer
+    DisposableEffect(activePlayer, request.postId) {
+        val player = activePlayer
+        if (player == null) {
+            onDispose {}
+        } else {
+            val listener = object : Player.Listener {
+                override fun onPlaybackStateChanged(playbackState: Int) {
+                    if (!initialBindReady) return
+                    when (playbackState) {
+                        Player.STATE_ENDED -> isPlaybackEnded = true
+                        Player.STATE_READY, Player.STATE_BUFFERING -> {
+                            val dur = player.duration.takeIf { it > 0L } ?: 0L
+                            if (dur <= 0L || player.currentPosition < dur - 300L) {
+                                isPlaybackEnded = false
+                            }
+                        }
+                    }
+                }
+            }
+            player.addListener(listener)
+            onDispose {
+                player.removeListener(listener)
+            }
+        }
+    }
     val speedOptions = PlaybackSpeedOptions
     val currentSpeedIndex = remember(playerState.playbackSpeed) {
         speedOptions.indexOfFirst { abs(it - playerState.playbackSpeed) < 0.05f }.coerceAtLeast(1)
@@ -810,7 +799,12 @@ fun FullscreenVideoPlayer(
                                         singleTapJob?.cancel()
                                         lastTapTime = 0L
                                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        OjoPlayerPool.togglePlayPause()
+                                        if (isPlaybackEnded) {
+                                            isPlaybackEnded = false
+                                            OjoPlayerPool.replay()
+                                        } else {
+                                            OjoPlayerPool.togglePlayPause()
+                                        }
                                         controlsVisible = true
                                         interactionTick++
                                     } else {
@@ -942,7 +936,7 @@ fun FullscreenVideoPlayer(
 
         // Buffering indicator when loading or silently refreshing expired stream
         if ((playerState.isBuffering || playerState.isRefreshingStream) &&
-            !playerState.isEnded &&
+            !isPlaybackEnded &&
             playerState.errorMessage == null
         ) {
             OjoDangoWaveLoadingIndicator(
@@ -952,7 +946,7 @@ fun FullscreenVideoPlayer(
         }
 
         // Ended state cover backdrop + centered replay button (never show bare black screen)
-        if (playerState.isEnded) {
+        if (isPlaybackEnded) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -983,6 +977,7 @@ fun FullscreenVideoPlayer(
                     .clip(CircleShape)
                     .clickable {
                         crownHaptic.rowCross()
+                        isPlaybackEnded = false
                         OjoPlayerPool.replay()
                         controlsVisible = false
                     },
@@ -1077,7 +1072,7 @@ fun FullscreenVideoPlayer(
             exit = fadeOut(OjoMotion.microExitFadeSpec()),
             modifier = Modifier
                 .align(Alignment.TopCenter)
-                .statusBarsPadding()
+                .stableStatusBarsPadding()
                 .padding(top = 20.dp, start = 24.dp, end = 24.dp)
                 .zIndex(30f),
         ) {
@@ -1126,7 +1121,7 @@ fun FullscreenVideoPlayer(
 
         // Bottom control bar (bubble pickers decoupled to root overlay so Row baseline never shifts)
         androidx.compose.animation.AnimatedVisibility(
-            visible = controlsVisible || playerState.isEnded,
+            visible = controlsVisible || isPlaybackEnded,
             enter = fadeIn(OjoMotion.microEnterFadeSpec()),
             exit = fadeOut(OjoMotion.microExitFadeSpec()),
             modifier = Modifier
@@ -1300,13 +1295,18 @@ fun FullscreenVideoPlayer(
                             .clickable {
                                 interactionTick++
                                 crownHaptic.rowCross()
-                                OjoPlayerPool.togglePlayPause()
+                                if (isPlaybackEnded) {
+                                    isPlaybackEnded = false
+                                    OjoPlayerPool.replay()
+                                } else {
+                                    OjoPlayerPool.togglePlayPause()
+                                }
                             },
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
                                 imageVector = when {
-                                    playerState.isEnded -> Icons.Rounded.Replay
+                                    isPlaybackEnded -> Icons.Rounded.Replay
                                     playerState.isPlaying -> Icons.Rounded.Pause
                                     else -> Icons.Rounded.PlayArrow
                                 },

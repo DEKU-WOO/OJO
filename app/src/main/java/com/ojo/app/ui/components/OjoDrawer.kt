@@ -326,7 +326,7 @@ fun OjoDrawerContent(
         modifier = Modifier
             .fillMaxHeight()
             .fillMaxWidth()
-            .statusBarsPadding()
+            .stableStatusBarsPadding()
             .navigationBarsPadding(),
     ) {
         Column(

@@ -191,7 +191,9 @@ import com.ojo.app.ui.components.OjoModalBottomSheet
 import com.ojo.app.ui.components.OjoParallaxDrawerLayout
 import com.ojo.app.ui.components.OjoStatusBarScrim
 import com.ojo.app.ui.components.rememberOjoParallaxDrawerState
+import com.ojo.app.ui.components.rememberStableStatusBarHeight
 import com.ojo.app.ui.components.smoothScrollToTop
+import com.ojo.app.ui.components.stableStatusBarsPadding
 import com.ojo.app.ui.detail.PostDetailScreen
 import com.ojo.app.ui.detail.PostDetailViewModel
 import com.ojo.app.ui.discover.DiscoverScreen
@@ -342,6 +344,7 @@ fun OjoHomeScreen(
     onSetAiEnabled: (Boolean) -> Unit,
     onSetAiEngineMode: (AiEngineMode) -> Unit,
     onSetAiIncludeTopComments: (Boolean) -> Unit,
+    onFullscreenSystemBarStateChange: (active: Boolean, barsHidden: Boolean) -> Unit = { _, _ -> },
     onSignOutSafely: () -> Unit,
 ) {
     val drawerState = rememberOjoParallaxDrawerState()
@@ -879,7 +882,11 @@ fun OjoHomeScreen(
         }
     }
     val openAiSettingsDirect: () -> Unit = {
+        if (activeImageViewer != null || activeVideoPlayer != null) {
+            onFullscreenSystemBarStateChange(false, false)
+        }
         activeImageViewer = null
+        activeVideoPlayer = null
         requestedSettingsRoute = "settings/ai_assistant"
         showSettings = true
     }
@@ -1050,6 +1057,7 @@ fun OjoHomeScreen(
                     if (aiState.aiEngineMode == AiEngineMode.CUSTOM_API) {
                         val enabledNodes = aiState.customApiNodes.filter { it.isEnabled }
                         if (enabledNodes.isEmpty()) {
+                            onFullscreenSystemBarStateChange(false, false)
                             activeImageViewer = null
                             showHint("请先添加并启用至少一个自定义 API 节点")
                             openAiSettingsDirect()
@@ -1073,6 +1081,7 @@ fun OjoHomeScreen(
                             sourcePost = sourcePost,
                             preparedMedia = preparedMedia,
                         )
+                        onFullscreenSystemBarStateChange(false, false)
                         activeImageViewer = null
                         activeAiSession = AiSheetSession(
                             id = nextAiSessionId++,
@@ -1504,7 +1513,7 @@ fun OjoHomeScreen(
         }
     }
 
-    val statusBarTopDp = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val statusBarTopDp = rememberStableStatusBarHeight()
     val headerHeightDp = with(density) { headerHeightPx.toDp() }
     val bottomBarHeightDp = with(density) { bottomBarHeightPx.toDp() }
     val feedTopPadding = if (headerHeightPx > 0f) headerHeightDp else statusBarTopDp + 104.dp
@@ -1931,7 +1940,7 @@ fun OjoHomeScreen(
                                 translationY = headerOffsetPx
                             }
                             .background(barSurfaceColor)
-                            .statusBarsPadding(),
+                            .stableStatusBarsPadding(),
                     ) {
                         Box(
                             modifier = Modifier
@@ -2399,7 +2408,7 @@ fun OjoHomeScreen(
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .zIndex(12f)
-                .statusBarsPadding()
+                .stableStatusBarsPadding()
                 .padding(top = 10.dp, start = 18.dp, end = 18.dp),
         ) {
             val banner = activeMessageBanner
@@ -2466,6 +2475,43 @@ fun OjoHomeScreen(
                     )
                 }
             }
+        }
+
+        // Direct opaque fullscreen image viewer overlay (no Dialog window, no fadeIn/fadeOut ghosting)
+        val viewerRequest = activeImageViewer
+        if (viewerRequest != null) {
+            FullscreenImageViewer(
+                request = viewerRequest,
+                okHttpClient = okHttpClient,
+                onDismiss = {
+                    onFullscreenSystemBarStateChange(false, false)
+                    activeImageViewer = null
+                },
+                onFullscreenSystemBarStateChange = onFullscreenSystemBarStateChange,
+                aiEnabled = aiPreferencesState.aiEnabled,
+                onAiAnalyzeSingleImage = triggerAiForSingleImage,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .zIndex(50f),
+            )
+        }
+
+        // Direct opaque fullscreen video player overlay (no Dialog window, no fadeIn/fadeOut ghosting)
+        val videoRequest = activeVideoPlayer
+        if (videoRequest != null) {
+            FullscreenVideoPlayer(
+                request = videoRequest,
+                okHttpClient = okHttpClient,
+                onDismiss = {
+                    onFullscreenSystemBarStateChange(false, false)
+                    activeVideoPlayer = null
+                },
+                onFullscreenSystemBarStateChange = onFullscreenSystemBarStateChange,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black)
+                    .zIndex(50f),
+            )
         }
     }
     }
@@ -2633,52 +2679,6 @@ fun OjoHomeScreen(
                 url = webViewUrl,
                 onDismiss = { activeWebViewUrl = null },
             )
-        }
-    }
-
-    val viewerRequest = activeImageViewer
-    if (viewerRequest != null) {
-        Dialog(
-            onDismissRequest = { activeImageViewer = null },
-            properties = DialogProperties(
-                usePlatformDefaultWidth = false,
-                decorFitsSystemWindows = false,
-                dismissOnBackPress = true,
-                dismissOnClickOutside = false,
-            ),
-        ) {
-            FullscreenImageViewer(
-                request = viewerRequest,
-                okHttpClient = okHttpClient,
-                onDismiss = { activeImageViewer = null },
-                aiEnabled = aiPreferencesState.aiEnabled,
-                onAiAnalyzeSingleImage = triggerAiForSingleImage,
-            )
-        }
-    }
-
-    val videoRequest = activeVideoPlayer
-    if (videoRequest != null) {
-        Dialog(
-            onDismissRequest = { activeVideoPlayer = null },
-            properties = DialogProperties(
-                usePlatformDefaultWidth = false,
-                decorFitsSystemWindows = false,
-                dismissOnBackPress = true,
-                dismissOnClickOutside = false,
-            ),
-        ) {
-            CompositionLocalProvider(
-                LocalMediaQualityConfig provides mediaQualityConfig,
-                LocalDefaultPlaybackSpeed provides mediaQualityConfig.defaultPlaybackSpeed,
-                LocalOjoNetworkType provides currentNetworkType,
-            ) {
-                FullscreenVideoPlayer(
-                    request = videoRequest,
-                    okHttpClient = okHttpClient,
-                    onDismiss = { activeVideoPlayer = null },
-                )
-            }
         }
     }
 

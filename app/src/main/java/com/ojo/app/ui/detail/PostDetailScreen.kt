@@ -163,6 +163,8 @@ import com.ojo.app.ui.components.ojoDropdownMenuBorder
 import com.ojo.app.ui.components.OjoSelectionToolbarHost
 import com.ojo.app.ui.components.rememberOjoSelectionController
 import com.ojo.app.ui.components.OjoStatusBarScrim
+import com.ojo.app.ui.components.rememberStableStatusBarHeight
+import com.ojo.app.ui.components.stableStatusBarsPadding
 import com.ojo.app.ui.components.OjoThumbUpIcon
 import com.ojo.app.ui.components.OjoVerifiedBadge
 import com.ojo.app.ui.components.FEED_GALLERY_MAX_ITEM_HEIGHT
@@ -239,7 +241,7 @@ fun PostDetailScreen(
     var headerOffsetPx by remember { mutableFloatStateOf(0f) }
     val backgroundColor = MaterialTheme.colorScheme.background
     val barSurfaceColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f)
-    val statusBarTopDp = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val statusBarTopDp = rememberStableStatusBarHeight()
     val headerHeightDp = with(density) { headerHeightPx.toDp() }
     val listTopPadding = if (headerHeightPx > 0f) headerHeightDp else statusBarTopDp + 56.dp
 
@@ -833,7 +835,7 @@ fun PostDetailScreen(
                         translationY = headerOffsetPx
                     }
                     .background(barSurfaceColor)
-                    .statusBarsPadding(),
+                    .stableStatusBarsPadding(),
             ) {
                 Row(
                     modifier = Modifier
@@ -948,6 +950,7 @@ fun PostDetailScreen(
                 },
                 onComposerSubmit = { viewModel.submitInlineComposer(context) },
                 onCommentImageClick = { imageUrl, largeUrl ->
+                    viewModel.dismissFloorThread()
                     onOpenImageViewer(
                         listOf(
                             PostMediaItem(

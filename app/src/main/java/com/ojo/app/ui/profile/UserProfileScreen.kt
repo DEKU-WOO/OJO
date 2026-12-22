@@ -110,6 +110,8 @@ import com.ojo.app.ui.components.OjoDangoWaveLoadingIndicator
 import com.ojo.app.ui.components.OjoDialogTokens
 import com.ojo.app.ui.components.OjoSnackbarHost
 import com.ojo.app.ui.components.OjoVerifiedBadge
+import com.ojo.app.ui.components.rememberStableStatusBarHeight
+import com.ojo.app.ui.components.stableStatusBarsPadding
 import kotlinx.coroutines.launch
 import java.util.Locale
 import kotlin.math.exp
@@ -137,7 +139,7 @@ fun UserProfileScreen(
     val listState = rememberLazyListState()
 
     val backgroundColor = MaterialTheme.colorScheme.background
-    val statusBarTopDp = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val statusBarTopDp = rememberStableStatusBarHeight()
     val topBarTotalPx = remember(density, statusBarTopDp) {
         with(density) { (statusBarTopDp + 56.dp).toPx() }
     }
@@ -516,7 +518,7 @@ fun UserProfileScreen(
                     .fillMaxWidth()
                     .align(Alignment.TopCenter)
                     .background(barBgColor)
-                    .statusBarsPadding(),
+                    .stableStatusBarsPadding(),
             ) {
                 Row(
                     modifier = Modifier

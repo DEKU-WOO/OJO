@@ -111,6 +111,7 @@ import com.ojo.app.data.media.MediaSaveResult
 import com.ojo.app.data.media.OjoMediaSaveManager
 import com.ojo.app.data.network.WeiboHttpClient
 import com.ojo.app.ui.components.OjoDangoAiIcon
+import com.ojo.app.ui.components.stableStatusBarsPadding
 import com.ojo.app.ui.components.OjoDangoWaveLoadingIndicator
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -139,6 +140,7 @@ fun FullscreenImageViewer(
     okHttpClient: OkHttpClient,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
+    onFullscreenSystemBarStateChange: (active: Boolean, barsHidden: Boolean) -> Unit = { _, _ -> },
     aiEnabled: Boolean = true,
     onAiAnalyzeSingleImage: ((media: PostMediaItem, sourcePost: PostEntity?, showToast: (String) -> Unit) -> Unit)? = null,
 ) {
@@ -234,101 +236,28 @@ fun FullscreenImageViewer(
         }
     }
 
-    // Saved system bar state so closing immediately restores bars & icon contrast without flicker
-    var savedPrevLightStatus by remember { mutableStateOf(false) }
-    var savedPrevLightNav by remember { mutableStateOf(false) }
-    var savedPrevBehavior by remember { mutableStateOf(WindowInsetsControllerCompat.BEHAVIOR_DEFAULT) }
-
-    val restoreSystemBarsImmediately: () -> Unit = {
-        val dialogWindow = (view.parent as? DialogWindowProvider)?.window
-        val activityWindow = view.context.findActivity()?.window
-        val targetWindow = dialogWindow ?: activityWindow
-        val controller = targetWindow?.let { WindowCompat.getInsetsController(it, view) }
-        val activityController = activityWindow?.let { win ->
-            WindowCompat.getInsetsController(win, win.decorView)
-        }
-        controller?.systemBarsBehavior = savedPrevBehavior
-        controller?.show(WindowInsetsCompat.Type.systemBars())
-        controller?.isAppearanceLightStatusBars = savedPrevLightStatus
-        controller?.isAppearanceLightNavigationBars = savedPrevLightNav
-        activityController?.systemBarsBehavior = savedPrevBehavior
-        activityController?.show(WindowInsetsCompat.Type.systemBars())
-        activityController?.isAppearanceLightStatusBars = savedPrevLightStatus
-        activityController?.isAppearanceLightNavigationBars = savedPrevLightNav
-    }
-
-    // Manage system bars visibility & icon contrast, restoring 100% on exit (safety fallback)
-    DisposableEffect(view) {
-        val dialogWindow = (view.parent as? DialogWindowProvider)?.window
-        val activityWindow = view.context.findActivity()?.window
-        val targetWindow = dialogWindow ?: activityWindow
-        val controller = targetWindow?.let { WindowCompat.getInsetsController(it, view) }
-        val activityController = activityWindow?.let { win ->
-            WindowCompat.getInsetsController(win, win.decorView)
-        }
-        savedPrevLightStatus = activityController?.isAppearanceLightStatusBars
-            ?: controller?.isAppearanceLightStatusBars ?: false
-        savedPrevLightNav = activityController?.isAppearanceLightNavigationBars
-            ?: controller?.isAppearanceLightNavigationBars ?: false
-        savedPrevBehavior = activityController?.systemBarsBehavior
-            ?: controller?.systemBarsBehavior
-            ?: WindowInsetsControllerCompat.BEHAVIOR_DEFAULT
-
-        dialogWindow?.let { win ->
-            WindowCompat.setDecorFitsSystemWindows(win, false)
-            win.setBackgroundDrawable(ColorDrawable(AndroidColor.BLACK))
-            win.setDimAmount(0f)
-            win.setLayout(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT,
-            )
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                win.attributes = win.attributes.apply {
-                    layoutInDisplayCutoutMode =
-                        WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
-                }
-            }
-        }
-        controller?.systemBarsBehavior =
-            WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-        controller?.isAppearanceLightStatusBars = false
-        controller?.isAppearanceLightNavigationBars = false
-        activityController?.isAppearanceLightStatusBars = false
-        activityController?.isAppearanceLightNavigationBars = false
-
-        onDispose {
-            restoreSystemBarsImmediately()
-        }
-    }
-
-    LaunchedEffect(chromeVisible, view) {
-        val dialogWindow = (view.parent as? DialogWindowProvider)?.window
-        val activityWindow = view.context.findActivity()?.window
-        val targetWindow = dialogWindow ?: activityWindow ?: return@LaunchedEffect
-        val controller = WindowCompat.getInsetsController(targetWindow, view)
-        val activityController = activityWindow?.let { win ->
-            WindowCompat.getInsetsController(win, win.decorView)
-        }
-        controller.isAppearanceLightStatusBars = false
-        controller.isAppearanceLightNavigationBars = false
-        activityController?.isAppearanceLightStatusBars = false
-        activityController?.isAppearanceLightNavigationBars = false
-        if (chromeVisible) {
-            controller.show(WindowInsetsCompat.Type.systemBars())
-            activityController?.show(WindowInsetsCompat.Type.systemBars())
-        } else {
-            controller.hide(WindowInsetsCompat.Type.systemBars())
-            activityController?.hide(WindowInsetsCompat.Type.systemBars())
-        }
-    }
-
     var isClosing by remember { mutableStateOf(false) }
+
+    // Single authoritative system bar synchronization delegated to MainActivity (zero multi-writer races)
+    DisposableEffect(Unit) {
+        onFullscreenSystemBarStateChange(true, !chromeVisible)
+        onDispose {
+            onFullscreenSystemBarStateChange(false, false)
+        }
+    }
+
+    LaunchedEffect(chromeVisible, isClosing) {
+        if (!isClosing) {
+            onFullscreenSystemBarStateChange(true, !chromeVisible)
+        }
+    }
+
     val dismissImmediately: () -> Unit = {
         if (!isClosing) {
             isClosing = true
             activeLivePlayPage = null
-            // Restore system bars & icon contrast synchronously before closing to avoid top-bar jump
-            restoreSystemBarsImmediately()
+            // Restore system bars & theme icon contrast synchronously BEFORE removing fullscreen
+            onFullscreenSystemBarStateChange(false, false)
             onDismiss()
         }
     }
@@ -788,7 +717,7 @@ fun FullscreenImageViewer(
             exit = fadeOut(OjoMotion.microExitFadeSpec()),
             modifier = Modifier
                 .align(Alignment.TopCenter)
-                .statusBarsPadding()
+                .stableStatusBarsPadding()
                 .padding(top = 20.dp, start = 24.dp, end = 24.dp)
                 .zIndex(10f),
         ) {

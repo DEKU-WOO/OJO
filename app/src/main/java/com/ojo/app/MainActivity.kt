@@ -2,7 +2,10 @@ package com.ojo.app
 
 import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
+import android.os.Build
 import android.os.Bundle
+import android.view.Window
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
@@ -13,9 +16,15 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.toArgb
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.ojo.app.data.ai.AiPreferencesState
 import com.ojo.app.data.cache.CacheConfig
@@ -40,6 +49,12 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            window.attributes = window.attributes.apply {
+                layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
+        }
 
         val app = application as OjoApplication
         val themePreferences = app.themePreferences
@@ -88,22 +103,32 @@ class MainActivity : ComponentActivity() {
 
             val darkTheme = isOjoDarkTheme(themeMode)
             val scope = rememberCoroutineScope()
+            var isFullscreenMediaActive by remember { mutableStateOf(false) }
+            var isFullscreenBarsHidden by remember { mutableStateOf(false) }
 
-            // Synchronize system status bar, navigation bar & window background in the exact same frame
+            // Single authoritative source of truth for Activity system bars & icon contrast
             SideEffect {
                 val windowBgColor = if (darkTheme) DarkBackground.toArgb() else LightBackground.toArgb()
                 window.setBackgroundDrawable(ColorDrawable(windowBgColor))
-                enableEdgeToEdge(
-                    statusBarStyle = if (darkTheme) {
-                        SystemBarStyle.dark(Color.TRANSPARENT)
-                    } else {
-                        SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
-                    },
-                    navigationBarStyle = if (darkTheme) {
-                        SystemBarStyle.dark(Color.TRANSPARENT)
-                    } else {
-                        SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
-                    },
+                if (!isFullscreenMediaActive) {
+                    enableEdgeToEdge(
+                        statusBarStyle = if (darkTheme) {
+                            SystemBarStyle.dark(Color.TRANSPARENT)
+                        } else {
+                            SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
+                        },
+                        navigationBarStyle = if (darkTheme) {
+                            SystemBarStyle.dark(Color.TRANSPARENT)
+                        } else {
+                            SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
+                        },
+                    )
+                }
+                applyAuthoritativeSystemBars(
+                    window = window,
+                    darkTheme = darkTheme,
+                    isFullscreenActive = isFullscreenMediaActive,
+                    isFullscreenBarsHidden = isFullscreenBarsHidden,
                 )
             }
 
@@ -185,6 +210,17 @@ class MainActivity : ComponentActivity() {
                                 onSetAiIncludeTopComments = { enabled ->
                                     scope.launch { aiPreferences.setIncludeTopComments(enabled) }
                                 },
+                                onFullscreenSystemBarStateChange = { active, barsHidden ->
+                                    val effectiveHidden = if (active) barsHidden else false
+                                    isFullscreenMediaActive = active
+                                    isFullscreenBarsHidden = effectiveHidden
+                                    applyAuthoritativeSystemBars(
+                                        window = window,
+                                        darkTheme = darkTheme,
+                                        isFullscreenActive = active,
+                                        isFullscreenBarsHidden = effectiveHidden,
+                                    )
+                                },
                                 onSignOutSafely = {
                                     messagePollingManager.resetForSignOut()
                                     scope.launch {
@@ -249,5 +285,30 @@ class MainActivity : ComponentActivity() {
             (application as? OjoApplication)?.messagePollingManager?.release()
         }
         super.onDestroy()
+    }
+}
+
+private fun applyAuthoritativeSystemBars(
+    window: Window,
+    darkTheme: Boolean,
+    isFullscreenActive: Boolean,
+    isFullscreenBarsHidden: Boolean,
+) {
+    val controller = WindowCompat.getInsetsController(window, window.decorView)
+    if (isFullscreenActive) {
+        controller.systemBarsBehavior =
+            WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        controller.isAppearanceLightStatusBars = false
+        controller.isAppearanceLightNavigationBars = false
+        if (isFullscreenBarsHidden) {
+            controller.hide(WindowInsetsCompat.Type.systemBars())
+        } else {
+            controller.show(WindowInsetsCompat.Type.systemBars())
+        }
+    } else {
+        controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_DEFAULT
+        controller.show(WindowInsetsCompat.Type.systemBars())
+        controller.isAppearanceLightStatusBars = !darkTheme
+        controller.isAppearanceLightNavigationBars = !darkTheme
     }
 }

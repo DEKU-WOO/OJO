@@ -508,8 +508,15 @@ object OjoPlayerPool {
             } else {
                 current.variants
             }
+            val dur = player.duration.takeIf { it > 0L } ?: current.durationMs
+            val reachedEnd = player.playbackState == Player.STATE_ENDED ||
+                current.isEnded ||
+                (dur > 0L && player.currentPosition >= dur - 300L)
+            val shouldRestartFromZero = restartIfEnded && reachedEnd
+
             _state.value = current.copy(
                 isMuted = muted,
+                isEnded = if (shouldRestartFromZero) false else current.isEnded,
                 variants = mergedVariants,
                 videoWidth = if (current.videoWidth > 0) current.videoWidth else fallbackWidth,
                 videoHeight = if (current.videoHeight > 0) current.videoHeight else fallbackHeight,
@@ -520,25 +527,27 @@ object OjoPlayerPool {
             val activeExpired = activeUrl.isBlank() || WeiboFeedParser.isVideoUrlExpired(activeUrl)
             if (activeExpired && !current.isRefreshingStream) {
                 if (!WeiboFeedParser.isVideoUrlExpired(resolvedPreferred.url)) {
-                    val resumePos = player.currentPosition.coerceAtLeast(0L)
+                    val resumePos = if (shouldRestartFromZero) 0L else player.currentPosition.coerceAtLeast(0L)
                     failedUrls.clear()
                     _state.value = _state.value.copy(
                         activeVariant = resolvedPreferred,
                         isBuffering = true,
+                        isEnded = false,
                         errorMessage = null,
                     )
                     player.setMediaItem(MediaItem.fromUri(resolvedPreferred.url))
                     player.prepare()
                     if (resumePos > 0L) player.seekTo(resumePos)
                     player.playWhenReady = true
+                    player.play()
                     return player
-                } else if (tryAutoRefreshStream(postId, "复播时链接已过期", preservePosition = true)) {
+                } else if (tryAutoRefreshStream(postId, "复播时链接已过期", preservePosition = !shouldRestartFromZero)) {
                     return player
                 }
             }
 
             if (current.errorMessage != null && !current.isRefreshingStream) {
-                if (tryAutoRefreshStream(postId, "错误态自动刷新", preservePosition = true)) {
+                if (tryAutoRefreshStream(postId, "错误态自动刷新", preservePosition = !shouldRestartFromZero)) {
                     return player
                 }
             }
@@ -546,16 +555,14 @@ object OjoPlayerPool {
             if (player.playbackState == Player.STATE_IDLE && !current.isRefreshingStream && activeUrl.isNotBlank()) {
                 player.prepare()
             }
-            val dur = player.duration.takeIf { it > 0L } ?: 0L
-            val reachedEnd = player.playbackState == Player.STATE_ENDED ||
-                (dur > 0L && player.currentPosition >= dur - 300L)
-            if (restartIfEnded && reachedEnd && !current.isRefreshingStream) {
+            if (shouldRestartFromZero && !current.isRefreshingStream) {
+                _state.value = _state.value.copy(isEnded = false)
                 player.seekTo(0L)
                 player.playWhenReady = true
                 player.play()
-                _state.value = _state.value.copy(isEnded = false)
             } else if (!player.isPlaying && player.playbackState != Player.STATE_ENDED && !current.isRefreshingStream) {
                 player.playWhenReady = true
+                player.play()
             }
             return player
         }
@@ -666,6 +673,12 @@ object OjoPlayerPool {
             player.pause()
         } else {
             player.play()
+        }
+    }
+
+    fun markNotEnded() {
+        if (_state.value.isEnded) {
+            _state.value = _state.value.copy(isEnded = false)
         }
     }
 
