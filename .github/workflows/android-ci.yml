@@ -14,8 +14,8 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  build-debug:
-    name: Assemble Debug APK
+  build-release:
+    name: Assemble Release APK
     runs-on: ubuntu-latest
 
     steps:
@@ -36,24 +36,27 @@ jobs:
       - name: Grant execute permission for gradlew
         run: chmod +x ./gradlew
 
-      - name: Build Debug APK
+      - name: Build Release APK (R8 Minify + Shrink Resources)
         env:
           GITHUB_RUN_NUMBER: ${{ github.run_number }}
-        run: ./gradlew assembleDebug -PrunNumber=${{ github.run_number }} --stacktrace
+        run: ./gradlew assembleRelease -PrunNumber=${{ github.run_number }} --stacktrace
 
       - name: Resolve APK Metadata & Release Notes
         id: meta
         run: |
-          APK_PATH=$(ls -1 app/build/outputs/apk/debug/OJO-*-debug.apk | head -n 1)
+          APK_PATH=$(ls -1 app/build/outputs/apk/release/OJO-*-release.apk | head -n 1)
           if [ -z "$APK_PATH" ]; then
-            echo "Debug APK not found!" >&2
+            echo "Release APK not found!" >&2
             exit 1
           fi
           APK_FILE=$(basename "$APK_PATH")
+          APK_SIZE=$(stat -c%s "$APK_PATH")
           VERSION_NAME=${APK_FILE#OJO-}
-          VERSION_NAME=${VERSION_NAME%-debug.apk}
+          VERSION_NAME=${VERSION_NAME%-release.apk}
+          echo "Resolved Release APK: $APK_FILE ($APK_SIZE bytes)"
           echo "apk_path=$APK_PATH" >> "$GITHUB_OUTPUT"
           echo "apk_file=$APK_FILE" >> "$GITHUB_OUTPUT"
+          echo "apk_size=$APK_SIZE" >> "$GITHUB_OUTPUT"
           echo "version_name=$VERSION_NAME" >> "$GITHUB_OUTPUT"
 
           if [ -s RELEASE_NOTES.md ] && [ -n "$(tr -d '[:space:]' < RELEASE_NOTES.md)" ]; then
@@ -67,15 +70,23 @@ jobs:
               echo ""
               echo ""
               echo "- 构建编号: #${{ github.run_number }}"
-              echo "- 安装包: \`$APK_FILE\`（固定自用签名，支持直接覆盖安装）"
+              echo "- 安装包: \`$APK_FILE\`（R8 压缩优化构建）"
             } > release_notes.md
           fi
 
-      - name: Upload Debug APK Artifact
+      - name: Upload Release APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: OJO-debug-apk
-          path: app/build/outputs/apk/debug/*.apk
+          name: OJO-release-apk
+          path: app/build/outputs/apk/release/OJO-*-release.apk
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload R8 Mapping Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: OJO-release-mapping
+          path: app/build/outputs/mapping/release/mapping.txt
           if-no-files-found: error
           retention-days: 14
 

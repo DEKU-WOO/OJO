@@ -63,6 +63,9 @@ android {
             signingConfig = signingConfigs.getByName("ojoFixed")
         }
         release {
+            // Step 3 回归阶段暂沿用与 debug 一致的固定签名（ojoFixed -> keystore/ojo-debug.jks），
+            // 以支持真机直接无缝覆盖安装现有版本而不丢失登录态与 Room 数据；
+            // TODO(Step 4): 正式发版前切换为 GitHub Secrets 注入的独立正式 Release 签名密钥。
             signingConfig = signingConfigs.getByName("ojoFixed")
             isMinifyEnabled = true
             isShrinkResources = true

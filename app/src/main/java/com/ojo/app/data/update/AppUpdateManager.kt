@@ -130,7 +130,7 @@ class AppUpdateManager(
                 }
             }
 
-            val targetFile = File(updatesDir, release.apkFileName.ifBlank { "OJO-${release.tagName}-debug.apk" })
+            val targetFile = File(updatesDir, release.apkFileName.ifBlank { "OJO-${release.tagName}-release.apk" })
             val tempFile = File(updatesDir, "${targetFile.name}.part")
             val candidates = buildDownloadCandidates(release.apkDownloadUrl, config)
             var lastError: Throwable? = null
