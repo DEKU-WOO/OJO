@@ -30,7 +30,7 @@
 ### 4. 开发、版本命名与云端构建工作流
 
 * **本地 CLI 编码 + GitHub Actions 无 JDK 云端编译：** 在 Windows PowerShell 终端使用 Antigravity CLI 在 `D:\Code\OJO` 按 `AGENTS.md` 约束单线程迭代开发，严禁本地执行 Gradle/JDK 编译；推送至 GitHub 后由 Actions 云端编译出 APK 并通过非阻塞 `gh run` 轮询验证与自愈，下载至小米澎湃OS 真机完成 120Hz 实测回归。
-* **`vx.y.z-raaa` 动态版本号、R8 Release 自动构建与无痛覆盖安装：** 仓库根目录维护 `version.properties`（`MAJOR`、`PHASE`、`PHASE_RUN_OFFSET`），Gradle 结合 `GITHUB_RUN_NUMBER` 动态计算 `versionCode = runNumber` 与 `versionName = v{MAJOR}.{PHASE}.{z}-r{aaa}`；GitHub Actions 统一执行 `./gradlew assembleRelease` 开启 R8 Full Mode 代码压缩混淆与资源缩减（`app/proguard-rules.pro` 全量保护 `kotlinx.serialization` 序列化模型与枚举、Room 数据库/DAO/迁移、OkHttp/Jsoup/Coil 3/Media3/Telephoto/ZXing/DataStore 及崩溃堆栈行号），输出 `OJO-${versionName}-release.apk` 并归档独立 `OJO-release-mapping`（`mapping.txt`）混淆映射表与 `OJO-release-apk` Artifact；回归阶段 `release` 构建暂沿用与 `debug` 一致的固定自用签名密钥库 `keystore/ojo-debug.jks`（Step 4 再切换为 GitHub Secrets 独立正式签名），确保真机可直接无缝覆盖安装而不丢失登录态与 Room 数据。CI 绿勾后自动创建对应版本号的 GitHub Release（优先读取根目录权威中文更新日志 `RELEASE_NOTES.md`，仅在缺失或为空时回退至最近 Commit 列表），客户端内置国内镜像加速更新引擎（`GHFast` / `GH-Proxy` / `GHProxy-Net` / 自定义源，故障自动回退直连），支持冷启动静默检测、梦幻紫圆角更新/版本说明统一弹窗（支持实时进度与取消下载）及 `FileProvider` 直拉系统安装器无缝覆盖升级。
+* **`vx.y.z-raaa` 动态版本号、R8 Release 独立正式签名构建与自动发布：** 仓库根目录维护 `version.properties`（`MAJOR`、`PHASE`、`PHASE_RUN_OFFSET`，正式版已升至 `v1.0.0` 序列并支持 `z == 0` 起始，后续增量自动递进为 `v1.0.1`、`v1.0.2`），Gradle 结合 `GITHUB_RUN_NUMBER` 动态计算单调递增的 `versionCode = runNumber` 与 `versionName = v{MAJOR}.{PHASE}.{z}-r{aaa}`；GitHub Actions 统一执行 `./gradlew assembleRelease` 开启 R8 Full Mode 代码压缩混淆与资源缩减（`app/proguard-rules.pro` 全量保护 `kotlinx.serialization` 序列化模型与枚举、Room 数据库/DAO/迁移、OkHttp/Jsoup/Coil 3/Media3/Telephoto/ZXing/DataStore 及崩溃堆栈行号），正式签名密钥完全与仓库代码隔离：仅通过 GitHub Secrets（`OJO_KEYSTORE_BASE64`、`OJO_KEYSTORE_PASSWORD`、`OJO_KEY_ALIAS`、`OJO_KEY_PASSWORD`）在 `$RUNNER_TEMP/ojo-release.p12` 临时解码注入并由 `if: always()` 清理销毁；CI 环境下缺失任意签名环境变量或密钥库文件时直接抛出 `GradleException` 中止构建，杜绝静默降级为 Debug 签名。流水线同步输出正式签名的 `OJO-${versionName}-release.apk`、归档独立 `OJO-release-mapping`（`mapping.txt`）混淆映射表与 `OJO-release-apk` Artifact，并在绿勾后自动创建对应版本号的 GitHub Release（硬性要求每轮提交前同步覆写根目录面向用户的中文更新日志 `RELEASE_NOTES.md`，仅在缺失或为空时回退至最近 Commit 列表）；客户端内置国内镜像加速更新引擎（`GHFast` / `GH-Proxy` / `GHProxy-Net` / 自定义源，故障自动回退直连），支持冷启动静默检测、梦幻紫圆角更新/版本说明统一弹窗（支持实时进度与取消下载）及 `FileProvider` 直拉系统安装器无缝覆盖升级（首次从 `v0.x` 开发版升级至 `v1.0.0` 正式版需先导出备份再卸载重装）。
 
 ---
 
@@ -200,12 +200,15 @@
 
 ---
 
-## 四、 MVP 分期开发路线图（Antigravity CLI + GitHub Actions）
+## 四、 MVP 分期开发路线图与 `v1.0.0` 封板状态（Antigravity CLI + GitHub Actions）
 
-| 阶段                              | 核心交付模块与目标                                                                                                                                                                                                           | 验收里程碑                                                             |
-|:--------------------------------- |:---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |:---------------------------------------------------------------------- |
-| **Phase 0：工程骨架与 CI 绿勾**   | Gradle 工程初始化、`vx.y.z-raaa` 动态版本号与固定签名密钥、GitHub Actions 云端打包 APK workflow、锁定梦幻紫双色板、基于 `docs/icon_master.png` 裁切的紫调水墨大眼仔 Adaptive Icon、Read You + Piko X 沉浸式空壳（动态物理 R 角、双层视差推拉侧边栏与版本号、Read You 一二级设置菜单、可配置缓存统计、全局崩溃捕获与 200 条环形运行日志排障、统一半透明紫调刚体顶底栏与顶部垂直渐变状态栏遮罩） | 云端 CI 稳定产出可无痛覆盖安装的带版本号 APK，小米真机安装确认桌面图标、梦幻紫深浅视觉、120Hz 顺滑滚动与排障日志/缓存配置闭环 |
-| **Phase 1：MVP 核心闭环**         | **模块一**（WebView 双域名登录/Keystore/Room/风控滑块）+ **模块二**（真实关注流/分组/原地锚定刷新/时间断层/长文静默预加载/本地屏蔽）+ 基础看图与内联视频                                                                     | 真机稳定登录、刷关注分组、顺序阅读不跳顶、重登不丢进度                 |
-| **Phase 2：完整互动与媒体进阶**   | **模块三**（详情页双排序评论/楼中楼/长按评转赞/生成长图分享/他人主页全量资料）+ **模块四**（WiFi/流量清晰度分流/超长图分块/实况图 MotionPhoto 封装并导出至 `Download/OJO/`/全屏看图单击沉浸/全屏视频四区盲操与长按震动气泡） | 日常刷博、看图存实况图、看视频与评论互动彻底脱离官方 App               |
-| **Phase 3：发现消息与数据主权**   | **模块五**（热搜总榜与分榜/原生搜索与话题页/按优先级运行期消息轮询与红点胶囊/收藏赞过管理）+ **模块七**（本地 JSON + WebDAV 备份/60天1万条与双 500MB 缓存清理）                                                              | 补齐吃瓜搜索、消息提醒与换机备份全链路                                 |
-| **Phase 4：AI 赋能与 120Hz 抛光** | **模块六**（默认小米小爱图文直达 + 自定义 API 自动体检路由 + 后台网格拼图 + 划词问 AI）+ `SharedTransitionLayout` 一镜到底微调 + Release/R8/Baseline Profiles 打包测试                                                       | 澎湃OS 真机满血 120Hz 流畅运行，AI 吃瓜与神评闭环打通                  |
+> **封板里程碑：** Phase 0 ～ Phase 4 全部业务模块及终章优化（`OjoMotion` 全局动效收口、`OjoDialogs` 视觉统一、`assembleRelease` R8 深度压缩混淆优化、GitHub Secrets 独立正式签名隔离与 `RELEASE_NOTES.md` 自动发布闭环）已全部验收完成，正式封板发布 **`v1.0.0`**。
+
+| 阶段 | 状态 | 核心交付模块与目标 | 验收里程碑 |
+|:--- |:--- |:--- |:--- |
+| **Phase 0：工程骨架与 CI 绿勾** | ✅ 已完成 | Gradle 工程初始化、`vx.y.z-raaa` 动态版本号、GitHub Actions 云端打包 APK workflow、锁定梦幻紫双色板、基于 `docs/icon_master.png` 裁切的紫调水墨大眼仔 Adaptive Icon、Read You + Piko X 沉浸式空壳（动态物理 R 角、双层视差推拉侧边栏与版本号、Read You 一二级设置菜单、可配置缓存统计、全局崩溃捕获与环形运行日志排障、统一半透明紫调刚体顶底栏与顶部垂直渐变状态栏遮罩） | 云端 CI 稳定产出带版本号 APK，小米真机安装确认桌面图标、梦幻紫深浅视觉、120Hz 顺滑滚动与排障日志/缓存配置闭环 |
+| **Phase 1：MVP 核心闭环** | ✅ 已完成 | **模块一**（WebView 双域名登录/Keystore/Room/风控滑块）+ **模块二**（真实关注流/分组/原地锚定刷新/时间断层/长文静默预加载/本地屏蔽）+ 基础看图与内联视频 | 真机稳定登录、刷关注分组、顺序阅读不跳顶、重登不丢进度 |
+| **Phase 2：完整互动与媒体进阶** | ✅ 已完成 | **模块三**（详情页双排序评论/楼中楼/长按评转赞/生成长图分享/他人主页全量资料）+ **模块四**（WiFi/流量清晰度分流/超长图分块/实况图 MotionPhoto 封装并导出至 `Download/OJO/`/全屏看图单击沉浸/全屏视频四区盲操与长按震动气泡） | 日常刷博、看图存实况图、看视频与评论互动彻底脱离官方 App |
+| **Phase 3：发现消息与数据主权** | ✅ 已完成 | **模块五**（热搜总榜与分榜/原生搜索与话题页/按优先级运行期消息轮询与红点胶囊/收藏赞过管理）+ **模块七**（本地 JSON + WebDAV 备份/60天1万条与双 500MB 缓存清理） | 补齐吃瓜搜索、消息提醒与换机备份全链路 |
+| **Phase 4：AI 赋能与 120Hz 抛光** | ✅ 已完成 | **模块六**（默认小米小爱图文直达 + 自定义 API 自动体检路由 + 后台网格拼图 + 划词问 AI）+ `SharedTransitionLayout` 一镜到底微调 | 澎湃OS 真机满血 120Hz 流畅运行，AI 吃瓜与神评闭环打通 |
+| **终章封板：`v1.0.0` 正式版发布** | ✅ 已封板 | 全应用 `OjoMotion` 流体动效与 `OjoDialogs` 视觉统一、开启 `assembleRelease` R8 Full Mode 与资源缩减并归档 `mapping.txt`、接入 GitHub Secrets 独立正式签名（`$RUNNER_TEMP` 临时解码 + `if: always()` 清理 + 严禁降级 Debug）、升级 `v1.0.0` 版本序列并固化 `RELEASE_NOTES.md` 自动发布规范 | 云端 CI 稳定产出独立正式签名 `v1.0.0` Release APK 与 GitHub Release，正式封板并进入 `v1.x` 持续维护阶段 |

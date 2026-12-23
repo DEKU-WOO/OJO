@@ -32,7 +32,8 @@
    - 本机**无 JDK / Android SDK 编译环境**。
    - **严禁**运行 `./gradlew`、`.\gradlew.bat`、`gradle`、`javac`、`java` 等任何本地编译/测试命令。
    - **严禁**在磁盘、环境变量或注册表中搜索 JDK / Java / Android SDK。
-   - 所有编译、Kotlin 语法检查、R8 与 APK 打包统一交由推送后的 **GitHub Actions** 云端验证。
+   - 所有编译、Kotlin 语法检查、R8 Full Mode 压缩混淆、资源缩减与正式 APK 打包统一交由推送后的 **GitHub Actions**（`./gradlew assembleRelease`）云端验证，同步产出 `OJO-release-apk` 与 `OJO-release-mapping`（`mapping.txt`）。
+   - **独立正式签名红线：** `release` 构建严格通过 GitHub Secrets（`OJO_KEYSTORE_BASE64`、`OJO_KEYSTORE_PASSWORD`、`OJO_KEY_ALIAS`、`OJO_KEY_PASSWORD`）在 `$RUNNER_TEMP` 临时解码注入并在 `if: always()` 步骤销毁；CI 环境下缺失任意签名环境变量或密钥文件时直接抛出 `GradleException` 中止构建，**严禁静默降级为 Debug 签名**。`version.properties` 维护 `MAJOR` / `PHASE` / `PHASE_RUN_OFFSET`（支持 `z == 0` 起始的 `v1.0.0-rXXX` 正式版序列，`versionCode` 绑定 `GITHUB_RUN_NUMBER` 单调递增）。
 2. **静态核对与 Git 提交**
    - 代码修改完成后，先做人工/静态核对（import、包名、资源引用、Gradle 依赖坐标、Compose 签名），并运行 `git diff --check` 确认无空白符或格式错误。
    - **更新日志源（硬性要求）：** 每一轮任务在 `git commit` 前，**必须**同步用面向用户的简明中文覆写根目录 `RELEASE_NOTES.md`（仅保留当次发版要点，按需使用 `### ✨ 新增`、`### ⚡ 优化`、`### 🐛 修复` 分组，每条 1 句简明中文，严禁出现英文 commit 前缀、文件名或哈希值）。GitHub Actions 发布 Release 时自动优先读取该文件。

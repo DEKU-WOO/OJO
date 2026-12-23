@@ -9,6 +9,8 @@ local.properties
 *.jks
 !keystore/ojo-debug.jks
 *.keystore
+*.p12
+*.pfx
 
 # IDE
 .idea/

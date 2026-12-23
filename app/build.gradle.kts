@@ -1,3 +1,4 @@
+import org.gradle.api.GradleException
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 import java.util.Properties
 
@@ -22,11 +23,43 @@ val phaseRunOffset = versionProps.getProperty("PHASE_RUN_OFFSET", "0").trim().to
 val runNumber = (
     providers.gradleProperty("runNumber").orNull
         ?: System.getenv("GITHUB_RUN_NUMBER")
-    )?.trim()?.toIntOrNull() ?: 11
+    )?.trim()?.toIntOrNull() ?: phaseRunOffset.coerceAtLeast(1)
 
-val versionPatch = (runNumber - phaseRunOffset).coerceAtLeast(1)
+val versionPatch = (runNumber - phaseRunOffset).coerceAtLeast(0)
 val runNumberPadded = runNumber.toString().padStart(3, '0')
 val computedVersionName = "v${versionMajor}.${versionPhase}.${versionPatch}-r${runNumberPadded}"
+
+val isCiEnvironment = System.getenv("CI") == "true"
+val releaseKeystorePath = System.getenv("OJO_KEYSTORE_PATH")?.trim().orEmpty()
+val releaseKeystorePassword = System.getenv("OJO_KEYSTORE_PASSWORD").orEmpty()
+val releaseKeyAlias = System.getenv("OJO_KEY_ALIAS")?.trim().orEmpty()
+val releaseKeyPassword = System.getenv("OJO_KEY_PASSWORD").orEmpty()
+val releaseKeystoreFile = releaseKeystorePath.takeIf { it.isNotEmpty() }?.let(::file)
+val hasCompleteReleaseSigningConfig = releaseKeystorePath.isNotEmpty() &&
+    releaseKeystorePassword.isNotEmpty() &&
+    releaseKeyAlias.isNotEmpty() &&
+    releaseKeyPassword.isNotEmpty() &&
+    releaseKeystoreFile != null &&
+    releaseKeystoreFile.isFile
+
+if (isCiEnvironment) {
+    val missingSigningVars = buildList {
+        if (releaseKeystorePath.isEmpty()) add("OJO_KEYSTORE_PATH")
+        if (releaseKeystorePassword.isEmpty()) add("OJO_KEYSTORE_PASSWORD")
+        if (releaseKeyAlias.isEmpty()) add("OJO_KEY_ALIAS")
+        if (releaseKeyPassword.isEmpty()) add("OJO_KEY_PASSWORD")
+    }
+    if (missingSigningVars.isNotEmpty()) {
+        throw GradleException(
+            "CI Release 构建缺少正式签名环境变量：${missingSigningVars.joinToString(", ")}，禁止降级为 Debug 签名。"
+        )
+    }
+    if (releaseKeystoreFile == null || !releaseKeystoreFile.isFile) {
+        throw GradleException(
+            "CI Release 构建正式签名密钥库文件不存在：$releaseKeystorePath，禁止降级为 Debug 签名。"
+        )
+    }
+}
 
 base {
     archivesName.set("OJO-${computedVersionName}")
@@ -56,6 +89,14 @@ android {
             keyAlias = "ojo"
             keyPassword = "ojo-debug-keystore"
         }
+        create("release") {
+            if (hasCompleteReleaseSigningConfig) {
+                storeFile = releaseKeystoreFile
+                storePassword = releaseKeystorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+            }
+        }
     }
 
     buildTypes {
@@ -63,10 +104,7 @@ android {
             signingConfig = signingConfigs.getByName("ojoFixed")
         }
         release {
-            // Step 3 回归阶段暂沿用与 debug 一致的固定签名（ojoFixed -> keystore/ojo-debug.jks），
-            // 以支持真机直接无缝覆盖安装现有版本而不丢失登录态与 Room 数据；
-            // TODO(Step 4): 正式发版前切换为 GitHub Secrets 注入的独立正式 Release 签名密钥。
-            signingConfig = signingConfigs.getByName("ojoFixed")
+            signingConfig = signingConfigs.getByName("release")
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(

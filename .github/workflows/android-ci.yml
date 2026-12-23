@@ -36,9 +36,37 @@ jobs:
       - name: Grant execute permission for gradlew
         run: chmod +x ./gradlew
 
+      - name: Verify & Decode Release Signing Keystore
+        env:
+          OJO_KEYSTORE_BASE64: ${{ secrets.OJO_KEYSTORE_BASE64 }}
+          OJO_KEYSTORE_PASSWORD: ${{ secrets.OJO_KEYSTORE_PASSWORD }}
+          OJO_KEY_ALIAS: ${{ secrets.OJO_KEY_ALIAS }}
+          OJO_KEY_PASSWORD: ${{ secrets.OJO_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          for var in OJO_KEYSTORE_BASE64 OJO_KEYSTORE_PASSWORD OJO_KEY_ALIAS OJO_KEY_PASSWORD; do
+            if [ -z "${!var}" ]; then
+              echo "::error::Missing required GitHub Secret: $var" >&2
+              exit 1
+            fi
+          done
+          KEYSTORE_PATH="$RUNNER_TEMP/ojo-release.p12"
+          printf '%s' "$OJO_KEYSTORE_BASE64" | tr -d '\r\n ' | base64 --decode > "$KEYSTORE_PATH"
+          if [ ! -s "$KEYSTORE_PATH" ]; then
+            echo "::error::Decoded release keystore is empty: $KEYSTORE_PATH" >&2
+            exit 1
+          fi
+          chmod 600 "$KEYSTORE_PATH"
+          echo "OJO_KEYSTORE_PATH=$KEYSTORE_PATH" >> "$GITHUB_ENV"
+
       - name: Build Release APK (R8 Minify + Shrink Resources)
         env:
+          CI: "true"
           GITHUB_RUN_NUMBER: ${{ github.run_number }}
+          OJO_KEYSTORE_PATH: ${{ env.OJO_KEYSTORE_PATH }}
+          OJO_KEYSTORE_PASSWORD: ${{ secrets.OJO_KEYSTORE_PASSWORD }}
+          OJO_KEY_ALIAS: ${{ secrets.OJO_KEY_ALIAS }}
+          OJO_KEY_PASSWORD: ${{ secrets.OJO_KEY_PASSWORD }}
         run: ./gradlew assembleRelease -PrunNumber=${{ github.run_number }} --stacktrace
 
       - name: Resolve APK Metadata & Release Notes
@@ -54,6 +82,10 @@ jobs:
           VERSION_NAME=${APK_FILE#OJO-}
           VERSION_NAME=${VERSION_NAME%-release.apk}
           echo "Resolved Release APK: $APK_FILE ($APK_SIZE bytes)"
+          APKSIGNER=$(find "${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}/build-tools" -name apksigner 2>/dev/null | sort -V | tail -n 1 || true)
+          if [ -n "$APKSIGNER" ]; then
+            "$APKSIGNER" verify --print-certs "$APK_PATH"
+          fi
           echo "apk_path=$APK_PATH" >> "$GITHUB_OUTPUT"
           echo "apk_file=$APK_FILE" >> "$GITHUB_OUTPUT"
           echo "apk_size=$APK_SIZE" >> "$GITHUB_OUTPUT"
@@ -105,3 +137,7 @@ jobs:
               --notes-file release_notes.md \
               --latest
           fi
+
+      - name: Cleanup Release Signing Keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/ojo-release.p12"
