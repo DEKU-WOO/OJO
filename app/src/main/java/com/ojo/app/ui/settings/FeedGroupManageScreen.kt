@@ -29,9 +29,11 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.rounded.DragHandle
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -40,6 +42,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -66,6 +69,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.ojo.app.data.db.entity.FeedGroupEntity
 import com.ojo.app.data.feed.FeedRepository
 import com.ojo.app.ui.components.OjoDangoWaveLoadingIndicator
+import com.ojo.app.ui.components.OjoDialogTokens
 import kotlinx.coroutines.launch
 
 private const val DRAG_LONG_PRESS_THRESHOLD_MS = 300L
@@ -82,6 +86,8 @@ fun FeedGroupManageScreen(
     val lazyListState = rememberLazyListState()
 
     var isSyncing by remember { mutableStateOf(false) }
+    var pendingDeleteGroup by remember { mutableStateOf<FeedGroupEntity?>(null) }
+    var deletingGroupId by remember { mutableStateOf<String?>(null) }
 
     val roomGroups by feedRepository.observeAllFeedGroups().collectAsStateWithLifecycle(
         initialValue = listOf(FeedGroupEntity.defaultAllGroup()),
@@ -326,10 +332,16 @@ fun FeedGroupManageScreen(
                     ) {
                         FeedGroupManageRow(
                             group = group,
+                            isDeleting = deletingGroupId == group.gid,
                             dragHandleModifier = dragHandleModifier,
                             onToggleVisibility = { checked ->
                                 scope.launch {
                                     feedRepository.setGroupVisibility(group.gid, checked)
+                                }
+                            },
+                            onDeleteClick = {
+                                if (deletingGroupId == null) {
+                                    pendingDeleteGroup = group
                                 }
                             },
                         )
@@ -345,13 +357,73 @@ fun FeedGroupManageScreen(
             }
         }
     }
+
+    val groupToDelete = pendingDeleteGroup
+    if (groupToDelete != null) {
+        AlertDialog(
+            onDismissRequest = {
+                if (deletingGroupId == null) {
+                    pendingDeleteGroup = null
+                }
+            },
+            shape = OjoDialogTokens.DialogShape,
+            tonalElevation = OjoDialogTokens.DialogTonalElevation,
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            titleContentColor = MaterialTheme.colorScheme.onSurface,
+            textContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+            title = { Text("删除分组") },
+            text = {
+                Text(
+                    text = "确定删除分组“${groupToDelete.title}”？仅删除分组本身，不会取消关注其中的博主。",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            },
+            dismissButton = {
+                TextButton(
+                    enabled = deletingGroupId == null,
+                    onClick = { pendingDeleteGroup = null },
+                ) {
+                    Text("取消", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = deletingGroupId == null,
+                    onClick = {
+                        val target = groupToDelete
+                        deletingGroupId = target.gid
+                        scope.launch {
+                            feedRepository.destroyUserGroup(target.gid)
+                                .onSuccess {
+                                    pendingDeleteGroup = null
+                                    onShowHint("已删除分组“${target.title}”")
+                                }
+                                .onFailure { t ->
+                                    pendingDeleteGroup = null
+                                    onShowHint(t.message ?: "删除分组失败")
+                                }
+                            deletingGroupId = null
+                        }
+                    },
+                ) {
+                    Text(
+                        text = if (deletingGroupId == groupToDelete.gid) "删除中…" else "删除",
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+            },
+        )
+    }
 }
 
 @Composable
 private fun FeedGroupManageRow(
     group: FeedGroupEntity,
+    isDeleting: Boolean,
     dragHandleModifier: Modifier,
     onToggleVisibility: (Boolean) -> Unit,
+    onDeleteClick: () -> Unit,
 ) {
     val categoryLabel = when {
         group.isDefault -> "系统分组 · 锁定显示"
@@ -411,10 +483,28 @@ private fun FeedGroupManageRow(
 
         Spacer(modifier = Modifier.width(12.dp))
 
+        if (!group.isDefault && group.isCustom) {
+            IconButton(
+                enabled = !isDeleting,
+                onClick = onDeleteClick,
+                modifier = Modifier.size(36.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Delete,
+                    contentDescription = "删除分组",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(
+                        alpha = if (isDeleting) 0.32f else 0.72f,
+                    ),
+                    modifier = Modifier.size(19.dp),
+                )
+            }
+            Spacer(modifier = Modifier.width(4.dp))
+        }
+
         Switch(
             checked = if (group.isDefault) true else group.isVisible,
             onCheckedChange = if (group.isDefault) null else onToggleVisibility,
-            enabled = !group.isDefault,
+            enabled = !group.isDefault && !isDeleting,
         )
     }
 }

@@ -16,6 +16,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed as gridItemsIndexed
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.InlineTextContent
@@ -27,6 +28,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
@@ -42,6 +44,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -77,9 +80,21 @@ import com.ojo.app.data.feed.WeiboWebLinkHelper
  */
 val LocalWeiboEmojiState = compositionLocalOf { WeiboEmojiState() }
 
+/**
+ * Coordinates touch/scroll activity inside [WeiboEmojiPickerPanel] so outer collapsible headers
+ * and pull-to-refresh handlers ignore consumed scroll events originating from the emoji grid.
+ */
+class WeiboEmojiScrollGuard {
+    var isEmojiPanelScrolling by mutableStateOf(false)
+        internal set
+}
+
+val LocalWeiboEmojiScrollGuard = compositionLocalOf<WeiboEmojiScrollGuard?> { null }
+
 private const val INLINE_LINK_ICON_ID = "ojo_inline_link_icon"
 private const val INLINE_EMOJI_ID_PREFIX = "ojo_emoji_"
-private const val EMOJI_PLACEHOLDER_SIZE_EM = 1.2f
+private const val EMOJI_PLACEHOLDER_HEIGHT_EM = 1.14f
+private const val EMOJI_PLACEHOLDER_WIDTH_EM = 1.32f
 
 private val HighlightTokenRegex = Regex("(#[^#\\s]+#|@[\\u4e00-\\u9fa5A-Za-z0-9_-]+)")
 private val EmojiShortcodeRegex = Regex("\\[[^\\[\\]\\r\\n]{1,20}\\]")
@@ -160,15 +175,22 @@ private fun weiboEmojiInlineContentEntry(
     url: String,
 ): InlineTextContent = InlineTextContent(
     placeholder = Placeholder(
-        width = EMOJI_PLACEHOLDER_SIZE_EM.em,
-        height = EMOJI_PLACEHOLDER_SIZE_EM.em,
+        width = EMOJI_PLACEHOLDER_WIDTH_EM.em,
+        height = EMOJI_PLACEHOLDER_HEIGHT_EM.em,
         placeholderVerticalAlign = PlaceholderVerticalAlign.Center,
     ),
 ) {
-    WeiboEmojiInlineImage(
-        phrase = phrase,
-        url = url,
-    )
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 1.2.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        WeiboEmojiInlineImage(
+            phrase = phrase,
+            url = url,
+        )
+    }
 }
 
 @Composable
@@ -510,6 +532,12 @@ fun WeiboEmojiText(
     }
 }
 
+private fun formatEmojiSectionLabel(raw: String): String {
+    val trimmed = raw.trim()
+    val stripped = trimmed.replace(Regex("^PC\\s*", RegexOption.IGNORE_CASE), "").trim()
+    return stripped.ifEmpty { trimmed }
+}
+
 /**
  * Reusable Weibo official image emoji picker backed by [WeiboEmojiRepository].
  * Displays category chips (when multiple sections exist) and a 7-column scrollable grid of official
@@ -526,6 +554,9 @@ fun WeiboEmojiPickerPanel(
     var selectedSectionIndex by remember { mutableIntStateOf(0) }
     val safeIndex = selectedSectionIndex.coerceIn(0, (sections.size - 1).coerceAtLeast(0))
     val activeSection = sections.getOrNull(safeIndex)
+    val gridState = rememberLazyGridState()
+    val scrollGuard = LocalWeiboEmojiScrollGuard.current
+    var isPointerDownInPanel by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         if (emojiState.sections.isEmpty() && !emojiState.isRefreshing) {
@@ -533,13 +564,35 @@ fun WeiboEmojiPickerPanel(
         }
     }
 
+    LaunchedEffect(safeIndex) {
+        gridState.scrollToItem(0)
+    }
+
+    LaunchedEffect(scrollGuard, isPointerDownInPanel, gridState.isScrollInProgress) {
+        scrollGuard?.isEmojiPanelScrolling = isPointerDownInPanel || gridState.isScrollInProgress
+    }
+
+    DisposableEffect(scrollGuard) {
+        onDispose {
+            isPointerDownInPanel = false
+            scrollGuard?.isEmojiPanelScrolling = false
+        }
+    }
+
     val scrollBoundaryBlocker = remember {
         object : NestedScrollConnection {
+            override fun onPreScroll(
+                available: Offset,
+                source: NestedScrollSource,
+            ): Offset = Offset.Zero
+
             override fun onPostScroll(
                 consumed: Offset,
                 available: Offset,
                 source: NestedScrollSource,
             ): Offset = Offset(0f, available.y)
+
+            override suspend fun onPreFling(available: Velocity): Velocity = Velocity.Zero
 
             override suspend fun onPostFling(
                 consumed: Velocity,
@@ -553,6 +606,14 @@ fun WeiboEmojiPickerPanel(
         color = MaterialTheme.colorScheme.surfaceContainer,
         modifier = modifier
             .fillMaxWidth()
+            .pointerInput(scrollGuard) {
+                awaitPointerEventScope {
+                    while (true) {
+                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                        isPointerDownInPanel = event.changes.any { it.pressed }
+                    }
+                }
+            }
             .nestedScroll(scrollBoundaryBlocker),
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
@@ -583,7 +644,7 @@ fun WeiboEmojiPickerPanel(
                                 },
                         ) {
                             Text(
-                                text = section.label,
+                                text = formatEmojiSectionLabel(section.label),
                                 fontSize = 11.5.sp,
                                 lineHeight = 15.sp,
                                 fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
@@ -604,6 +665,7 @@ fun WeiboEmojiPickerPanel(
                 activeSection != null && activeSection.items.isNotEmpty() -> {
                     val context = LocalContext.current
                     LazyVerticalGrid(
+                        state = gridState,
                         columns = GridCells.Fixed(7),
                         modifier = Modifier
                             .fillMaxWidth()

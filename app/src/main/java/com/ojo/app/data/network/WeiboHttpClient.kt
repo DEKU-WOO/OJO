@@ -761,6 +761,118 @@ class WeiboHttpClient(
 
     suspend fun unfollowUser(uid: String): JsonObject = setFriendship(uid = uid, follow = false)
 
+    /**
+     * Deletes a user-created custom following group via `POST https://weibo.com/ajax/profile/destroyGroup`.
+     * Sends both `list_id` and `id` fields for compatibility and validates `ok == 1` strictly.
+     */
+    suspend fun destroyUserGroup(listId: String): JsonObject = withContext(Dispatchers.IO) {
+        val safeListId = listId.trim()
+        require(safeListId.isNotBlank()) { "分组 ID 不能为空" }
+
+        val endpoint = "https://weibo.com/ajax/profile/destroyGroup"
+        val jsonBody = """{"list_id":"$safeListId","id":"$safeListId"}"""
+
+        var xsrfToken = ensureDesktopXsrfToken(forceRefresh = false)
+        var lastErrorMsg = ""
+
+        for (attempt in 0..1) {
+            val session = sessionStorage.getSessionSnapshot()
+            val rawCookies = session?.desktopCookies?.takeIf { it.isNotBlank() }
+                ?: session?.mobileCookies.orEmpty()
+            val normalized = SessionStorage.normalizeCookieHeader(rawCookies)
+            val effectiveXsrf = xsrfToken.ifBlank {
+                SessionStorage.extractCookieValue(normalized, "XSRF-TOKEN").orEmpty()
+            }
+            val cookieHeader = if (
+                effectiveXsrf.isNotBlank() &&
+                SessionStorage.extractCookieValue(normalized, "XSRF-TOKEN") == null
+            ) {
+                SessionStorage.mergeCookieHeaders(normalized, "XSRF-TOKEN=$effectiveXsrf")
+            } else {
+                normalized
+            }
+
+            val req = Request.Builder()
+                .url(endpoint)
+                .post(jsonBody.toRequestBody(JSON_MEDIA_TYPE))
+                .header("User-Agent", DESKTOP_USER_AGENT)
+                .header("Accept", ACCEPT_JSON)
+                .header("Accept-Language", ACCEPT_LANGUAGE)
+                .header("Referer", DESKTOP_ORIGIN_REFERER)
+                .header("Origin", DESKTOP_ORIGIN)
+                .header("X-Requested-With", X_REQUESTED_WITH)
+                .apply {
+                    if (cookieHeader.isNotBlank()) header("Cookie", cookieHeader)
+                    if (effectiveXsrf.isNotBlank()) header("X-XSRF-TOKEN", effectiveXsrf)
+                }
+                .build()
+
+            val startMs = SystemClock.elapsedRealtime()
+            val (statusCode, setCookies, bodyText) = okHttpClient.newCall(req).execute().use { resp ->
+                Triple(resp.code, resp.headers.values("Set-Cookie"), resp.body?.string().orEmpty())
+            }
+            val costMs = SystemClock.elapsedRealtime() - startMs
+
+            if (setCookies.isNotEmpty()) {
+                harvestResponseCookies(WeiboDomain.DESKTOP, setCookies)
+            }
+
+            if (statusCode !in 200..299) {
+                val snippet = sanitizeResponseSnippet(bodyText)
+                OjoAppLogger.w(
+                    "FeedGroup",
+                    "删除自定义分组失败: listId=$safeListId HTTP=$statusCode (${costMs}ms) resp=$snippet",
+                )
+                error("删除分组失败 (HTTP $statusCode)")
+            }
+
+            val obj = runCatching { json.parseToJsonElement(bodyText.trim()) as? JsonObject }.getOrNull()
+            if (obj == null) {
+                val snippet = sanitizeResponseSnippet(bodyText)
+                OjoAppLogger.w(
+                    "FeedGroup",
+                    "删除自定义分组响应解析失败: listId=$safeListId HTTP=$statusCode (${costMs}ms) resp=$snippet",
+                )
+                error("删除分组失败：返回数据异常")
+            }
+
+            val ok = obj.intField("ok")
+            val msg = obj.strField("msg", "message")
+            if (ok == 1) {
+                OjoAppLogger.i(
+                    "FeedGroup",
+                    "删除自定义分组成功: listId=$safeListId HTTP=$statusCode (${costMs}ms)",
+                )
+                return@withContext obj
+            }
+
+            lastErrorMsg = msg.ifBlank { "删除分组失败 (ok=${ok ?: "null"})" }
+            val staleToken = attempt == 0 && (
+                msg.contains("token", ignoreCase = true) ||
+                    msg.contains("xsrf", ignoreCase = true) ||
+                    msg.contains("验证") ||
+                    msg.contains("非法") ||
+                    msg.contains("过期")
+                )
+            if (staleToken) {
+                OjoAppLogger.w(
+                    "FeedGroup",
+                    "删除自定义分组 XSRF-TOKEN 可能失效，刷新后重试: listId=$safeListId HTTP=$statusCode msg=$msg",
+                )
+                xsrfToken = ensureDesktopXsrfToken(forceRefresh = true)
+                continue
+            }
+
+            OjoAppLogger.w(
+                "FeedGroup",
+                "删除自定义分组失败: listId=$safeListId HTTP=$statusCode ok=$ok msg=$msg (${costMs}ms)",
+            )
+            error(lastErrorMsg)
+        }
+
+        error(lastErrorMsg.ifBlank { "删除分组失败" })
+    }
+
     private suspend fun setFriendship(
         uid: String,
         follow: Boolean,

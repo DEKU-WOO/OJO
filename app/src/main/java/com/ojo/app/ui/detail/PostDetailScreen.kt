@@ -88,6 +88,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
@@ -174,7 +175,9 @@ import com.ojo.app.ui.components.formatExactPostTime
 import com.ojo.app.ui.components.formatPostMetaLine
 import com.ojo.app.ui.components.LocalOnOpenWebUrl
 import com.ojo.app.ui.components.LocalOnTopicClick
+import com.ojo.app.ui.components.LocalWeiboEmojiScrollGuard
 import com.ojo.app.ui.components.WeiboEmojiPickerPanel
+import com.ojo.app.ui.components.WeiboEmojiScrollGuard
 import com.ojo.app.ui.components.WeiboEmojiText
 import com.ojo.app.ui.components.rememberWeiboRichText
 import com.ojo.app.ui.components.rememberDisplayCornerRadius
@@ -245,13 +248,17 @@ fun PostDetailScreen(
     val headerHeightDp = with(density) { headerHeightPx.toDp() }
     val listTopPadding = if (headerHeightPx > 0f) headerHeightDp else statusBarTopDp + 56.dp
 
-    val detailHeaderScrollConnection = remember {
+    val emojiScrollGuard = remember { WeiboEmojiScrollGuard() }
+    val detailHeaderScrollConnection = remember(emojiScrollGuard) {
         object : NestedScrollConnection {
             override fun onPostScroll(
                 consumed: Offset,
                 available: Offset,
                 source: NestedScrollSource,
             ): Offset {
+                if (emojiScrollGuard.isEmojiPanelScrolling) {
+                    return Offset.Zero
+                }
                 val dy = consumed.y
                 if (dy != 0f && headerHeightPx > 0f) {
                     headerOffsetPx = (headerOffsetPx + dy).coerceIn(-headerHeightPx, 0f)
@@ -343,6 +350,9 @@ fun PostDetailScreen(
     ) {
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (emojiScrollGuard.isEmojiPanelScrolling) {
+                    return Offset.Zero
+                }
                 if (source == NestedScrollSource.UserInput && available.y < 0f && pullOffsetAnimatable.value > 0f) {
                     val newPull = (rawPullAccumulatorPx + available.y).coerceAtLeast(0f)
                     val consumedY = if (newPull == 0f) -pullOffsetAnimatable.value else available.y
@@ -365,6 +375,9 @@ fun PostDetailScreen(
                 available: Offset,
                 source: NestedScrollSource,
             ): Offset {
+                if (emojiScrollGuard.isEmojiPanelScrolling) {
+                    return Offset.Zero
+                }
                 val atListTop = listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0
                 val topBarExpanded = headerOffsetPx >= -1f
                 if (
@@ -471,6 +484,7 @@ fun PostDetailScreen(
         }
     }
 
+    CompositionLocalProvider(LocalWeiboEmojiScrollGuard provides emojiScrollGuard) {
     Scaffold(
         modifier = containerModifier
             .fillMaxSize()
@@ -1029,6 +1043,7 @@ fun PostDetailScreen(
                 }
             },
         )
+    }
     }
 }
 

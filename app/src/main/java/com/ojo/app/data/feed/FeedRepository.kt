@@ -98,6 +98,25 @@ class FeedRepository(
         OjoAppLogger.i("FeedGroup", "更新分组显隐: gid=$gid -> visible=$isVisible")
     }
 
+    suspend fun destroyUserGroup(gid: String): Result<Unit> = withContext(Dispatchers.IO) {
+        val safeGid = gid.trim()
+        if (safeGid.isBlank() || safeGid == PostEntity.GROUP_ALL_FOLLOWING) {
+            return@withContext Result.failure(IllegalArgumentException("系统分组不支持删除"))
+        }
+        val group = groupDao.getById(safeGid)
+        if (group != null && (group.isDefault || !group.isCustom)) {
+            return@withContext Result.failure(IllegalArgumentException("系统分组不支持删除"))
+        }
+        runCatching {
+            httpClient.destroyUserGroup(safeGid)
+            val removed = groupDao.deleteByGids(listOf(safeGid))
+            OjoAppLogger.i(
+                "FeedGroup",
+                "已同步移除本地自定义分组: gid=$safeGid, title=${group?.title.orEmpty()}, removed=$removed",
+            )
+        }
+    }
+
     suspend fun saveGroupOrder(orderedGroups: List<FeedGroupEntity>) = withContext(Dispatchers.IO) {
         if (orderedGroups.isEmpty()) return@withContext
         val now = System.currentTimeMillis()
