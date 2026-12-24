@@ -64,9 +64,8 @@ data class WeiboEmojiState(
  * with zero hardcoded emoji tables.
  *
  * Priority channels:
- * 1. `GET https://weibo.com/ajax/statuses/emotions?type=face&language=cnname` (desktop cookie + Referer)
- * 2. `GET https://m.weibo.cn/api/config/list` (mobile cookie + Referer)
- * 3. `GET https://api.weibo.com/2/emotions.json` (public fallback)
+ * 1. `GET https://weibo.com/ajax/statuses/config` (desktop cookie + Referer, parses `data.emoticon.ZH_CN`)
+ * 2. `GET https://m.weibo.cn/api/config/list` (mobile cookie + Referer, low-priority fallback)
  *
  * Persisted to `filesDir/cache/weibo_emotions.json` with a 7-day TTL.
  * Uses `httpClient.okHttpClient` directly so silent background refreshes never pop captcha
@@ -79,9 +78,8 @@ object WeiboEmojiRepository {
     private const val CACHE_TTL_MILLIS = 7L * 24L * 60L * 60L * 1000L
     private const val RETRY_COOLDOWN_MILLIS = 60_000L
 
-    private const val PRIMARY_URL = "https://weibo.com/ajax/statuses/emotions?type=face&language=cnname"
+    private const val PRIMARY_URL = "https://weibo.com/ajax/statuses/config"
     private const val FALLBACK_MOBILE_CONFIG_URL = "https://m.weibo.cn/api/config/list"
-    private const val FALLBACK_PUBLIC_API_URL = "https://api.weibo.com/2/emotions.json"
 
     private val json = Json {
         ignoreUnknownKeys = true
@@ -252,7 +250,7 @@ object WeiboEmojiRepository {
         val http = weiboHttpClient ?: return@withContext null
         val session = sessionStorage?.getSessionSnapshot()
 
-        // Channel 1: desktop ajax emotions endpoint
+        // Channel 1 (primary): desktop statuses/config endpoint (`data.emoticon.ZH_CN`)
         val desktopCookies = SessionStorage.normalizeCookieHeader(
             session?.desktopCookies?.takeIf { it.isNotBlank() }
                 ?: session?.mobileCookies.orEmpty(),
@@ -282,9 +280,9 @@ object WeiboEmojiRepository {
             }
             .build()
 
-        executeAndParse(http, primaryReq, "weibo.com/ajax/statuses/emotions")?.let { return@withContext it }
+        executeAndParse(http, primaryReq, "weibo.com/ajax/statuses/config")?.let { return@withContext it }
 
-        // Channel 2: mobile config/list endpoint
+        // Channel 2 (low-priority fallback): mobile config/list endpoint
         val mobileCookies = SessionStorage.normalizeCookieHeader(session?.mobileCookies.orEmpty())
         val mobileXsrf = session?.xsrfToken?.takeIf { it.isNotBlank() }
             ?: SessionStorage.extractCookieValue(mobileCookies, "XSRF-TOKEN").orEmpty()
@@ -313,19 +311,7 @@ object WeiboEmojiRepository {
             }
             .build()
 
-        executeAndParse(http, mobileReq, "m.weibo.cn/api/config/list")?.let { return@withContext it }
-
-        // Channel 3: public emotions.json fallback
-        val publicReq = Request.Builder()
-            .url(FALLBACK_PUBLIC_API_URL)
-            .get()
-            .header("User-Agent", WeiboHttpClient.DESKTOP_USER_AGENT)
-            .header("Accept", WeiboHttpClient.ACCEPT_JSON)
-            .header("Accept-Language", WeiboHttpClient.ACCEPT_LANGUAGE)
-            .header("Referer", WeiboHttpClient.DESKTOP_ORIGIN_REFERER)
-            .build()
-
-        executeAndParse(http, publicReq, "api.weibo.com/2/emotions.json")
+        executeAndParse(http, mobileReq, "m.weibo.cn/api/config/list")
     }
 
     private fun executeAndParse(
@@ -340,20 +326,33 @@ object WeiboEmojiRepository {
             }
             val costMs = SystemClock.elapsedRealtime() - startMs
             if (code !in 200..299) {
-                OjoAppLogger.d(TAG, "表情通道 $sourceName 返回 HTTP $code (${costMs}ms)")
+                OjoAppLogger.d(
+                    TAG,
+                    "表情通道 $sourceName 返回 HTTP $code (${costMs}ms) resp=${sanitizeSnippet(body)}",
+                )
                 return@runCatching null
             }
             val trimmed = body.trim()
             if (trimmed.isEmpty() || trimmed.startsWith("<")) {
-                OjoAppLogger.d(TAG, "表情通道 $sourceName 返回非 JSON 内容 (${costMs}ms)")
+                OjoAppLogger.d(
+                    TAG,
+                    "表情通道 $sourceName 返回非 JSON 内容 (${costMs}ms) resp=${sanitizeSnippet(trimmed)}",
+                )
                 return@runCatching null
             }
             val root = json.parseToJsonElement(trimmed)
             val parsed = parseEmotionsResponse(root)
             if (parsed == null || parsed.first.isEmpty()) {
-                OjoAppLogger.d(TAG, "表情通道 $sourceName 未解析出有效表情数据 (${costMs}ms)")
+                OjoAppLogger.d(
+                    TAG,
+                    "表情通道 $sourceName 未解析出有效表情数据 (${costMs}ms) resp=${sanitizeSnippet(trimmed)}",
+                )
                 return@runCatching null
             }
+            OjoAppLogger.d(
+                TAG,
+                "表情通道 $sourceName 命中: ${parsed.second.size} 个分类, ${parsed.first.size} 条表情 (${costMs}ms)",
+            )
             FetchedEmotions(
                 sourceName = sourceName,
                 urlMap = parsed.first,
@@ -414,14 +413,14 @@ object WeiboEmojiRepository {
             ?: (emoticonObj["zh_cn"] as? JsonObject)
             ?: (emoticonObj["zh_CN"] as? JsonObject)
         if (zhCnObj != null) {
-            buildFromCategoryObject(zhCnObj)?.let { return it }
+            buildFromCategoryObject(zhCnObj, preserveOrder = true)?.let { return it }
         }
         // Sometimes emoticon maps categories directly
-        buildFromCategoryObject(emoticonObj)?.let { return it }
+        buildFromCategoryObject(emoticonObj, preserveOrder = true)?.let { return it }
         // Sometimes emoticon wraps another locale object containing category arrays
         for ((_, value) in emoticonObj) {
             if (value is JsonObject) {
-                buildFromCategoryObject(value)?.let { return it }
+                buildFromCategoryObject(value, preserveOrder = true)?.let { return it }
             }
         }
         return null
@@ -429,13 +428,18 @@ object WeiboEmojiRepository {
 
     private fun buildFromCategoryObject(
         categoryObj: JsonObject,
+        preserveOrder: Boolean = false,
     ): Pair<Map<String, String>, List<WeiboEmojiSection>>? {
         val urlMap = LinkedHashMap<String, String>()
         val rawSections = mutableListOf<WeiboEmojiSection>()
 
         for ((rawKey, value) in categoryObj) {
             val arr = value as? JsonArray ?: continue
-            val displayLabel = normalizeSectionLabel(rawKey)
+            val displayLabel = if (preserveOrder) {
+                rawKey.trim().ifEmpty { "默认" }
+            } else {
+                normalizeSectionLabel(rawKey)
+            }
             val seen = HashSet<String>()
             val sectionItems = mutableListOf<WeiboEmojiItem>()
 
@@ -454,8 +458,12 @@ object WeiboEmojiRepository {
         }
 
         if (urlMap.isEmpty() || rawSections.isEmpty()) return null
-        val orderedSections = mergeAndOrderSections(rawSections)
-        return urlMap to orderedSections
+        val finalSections = if (preserveOrder) {
+            rawSections
+        } else {
+            mergeAndOrderSections(rawSections)
+        }
+        return urlMap to finalSections
     }
 
     private fun buildFromFlatArray(
@@ -583,6 +591,12 @@ object WeiboEmojiRepository {
             else -> return null
         }
         return normalized.takeIf { it.length > 10 }
+    }
+
+    private fun sanitizeSnippet(raw: String, maxLen: Int = 200): String {
+        if (raw.isBlank()) return "<empty>"
+        val flattened = raw.replace(Regex("""[\r\n\t]+"""), " ").trim()
+        return OjoAppLogger.redact(flattened.take(maxLen))
     }
 
     private fun cacheFile(): File? {
