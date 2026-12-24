@@ -22,6 +22,7 @@ import okhttp3.Request
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
+import java.net.URLDecoder
 import java.util.concurrent.TimeUnit
 
 data class ReleaseInfo(
@@ -54,15 +55,34 @@ data class DownloadProgress(
 }
 
 /**
- * In-app updater backed by GitHub Releases with China mirror acceleration & automatic direct fallback.
+ * In-app updater backed by GitHub Releases with Cloudflare proxy acceleration,
+ * redirect-based rate-limit fallback, and automatic direct GitHub fallback.
  */
 class AppUpdateManager(
     private val okHttpClient: OkHttpClient = defaultUpdateClient(),
 ) {
+    private val noRedirectClient: OkHttpClient by lazy {
+        okHttpClient.newBuilder()
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .build()
+    }
+
     private val json = Json {
         ignoreUnknownKeys = true
         isLenient = true
     }
+
+    private enum class CheckMode {
+        API_JSON,
+        WEB_REDIRECT,
+    }
+
+    private data class MetadataCandidate(
+        val label: String,
+        val url: String,
+        val mode: CheckMode,
+    )
 
     suspend fun checkLatestRelease(config: UpdateConfig): Result<UpdateCheckResult> =
         withContext(Dispatchers.IO) {
@@ -71,20 +91,11 @@ class AppUpdateManager(
                 val candidates = buildMetadataCandidates(config)
                 var lastError: Throwable? = null
 
-                for ((label, url) in candidates) {
+                for (candidate in candidates) {
                     val attempt = runCatching {
-                        val req = Request.Builder()
-                            .url(url)
-                            .get()
-                            .header("Accept", "application/vnd.github+json")
-                            .header("User-Agent", "OJO-Android/${BuildConfig.VERSION_NAME}")
-                            .build()
-                        okHttpClient.newCall(req).execute().use { resp ->
-                            if (!resp.isSuccessful) {
-                                throw IOException("HTTP ${resp.code}")
-                            }
-                            val body = resp.body?.string().orEmpty()
-                            parseReleaseJson(body)
+                        when (candidate.mode) {
+                            CheckMode.API_JSON -> fetchLatestReleaseFromApi(candidate.url)
+                            CheckMode.WEB_REDIRECT -> fetchLatestReleaseFromRedirect(candidate.url)
                         }
                     }
 
@@ -98,22 +109,76 @@ class AppUpdateManager(
                         val costMs = SystemClock.elapsedRealtime() - startMs
                         OjoAppLogger.i(
                             "Update",
-                            "检查更新完成 ($label, ${costMs}ms): 当前=${BuildConfig.VERSION_NAME}, 最新=${release.tagName}, 有更新=$hasNew",
+                            "检查更新完成 (${candidate.label}, ${costMs}ms): 当前=${BuildConfig.VERSION_NAME}, 最新=${release.tagName}, 有更新=$hasNew",
                         )
                         return@runCatching UpdateCheckResult(
                             latestRelease = release,
                             hasNewVersion = hasNew,
-                            checkedVia = label,
+                            checkedVia = candidate.label,
                         )
                     } else {
                         lastError = attempt.exceptionOrNull()
-                        OjoAppLogger.d("Update", "检查更新通道失败 ($label): ${lastError?.message}")
+                        val msg = lastError?.message.orEmpty()
+                        if (candidate.mode == CheckMode.API_JSON &&
+                            (msg.contains("HTTP 403") || msg.contains("HTTP 429"))
+                        ) {
+                            OjoAppLogger.w("Update", "检查更新触发 API 限流 (${candidate.label}: $msg)，自动回退无额度通道")
+                        } else {
+                            OjoAppLogger.d("Update", "检查更新通道失败 (${candidate.label}): $msg")
+                        }
                     }
                 }
 
                 throw lastError ?: IOException("无法获取最新版本信息，请稍后重试")
             }
         }
+
+    private fun fetchLatestReleaseFromApi(url: String): ReleaseInfo {
+        val req = Request.Builder()
+            .url(url)
+            .get()
+            .header("Accept", "application/vnd.github+json")
+            .header("User-Agent", "OJO-Android/${BuildConfig.VERSION_NAME}")
+            .build()
+        okHttpClient.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) {
+                throw IOException("HTTP ${resp.code}")
+            }
+            val body = resp.body?.string().orEmpty()
+            return parseReleaseJson(body)
+        }
+    }
+
+    private fun fetchLatestReleaseFromRedirect(url: String): ReleaseInfo {
+        val req = Request.Builder()
+            .url(url)
+            .get()
+            .header("User-Agent", "OJO-Android/${BuildConfig.VERSION_NAME}")
+            .build()
+        noRedirectClient.newCall(req).execute().use { resp ->
+            val location = resp.header("Location").orEmpty()
+            val rawTag = RELEASE_TAG_PATH_REGEX.find(location)?.groupValues?.getOrNull(1)
+            if (rawTag.isNullOrBlank()) {
+                throw IOException("重定向响应未包含有效版本标签 (HTTP ${resp.code})")
+            }
+            val tagName = runCatching { URLDecoder.decode(rawTag, "UTF-8") }
+                .getOrDefault(rawTag)
+                .trim()
+            if (tagName.isBlank()) {
+                throw IOException("解析最新版本号失败")
+            }
+            val apkFileName = "OJO-${tagName}-release.apk"
+            return ReleaseInfo(
+                tagName = tagName,
+                title = tagName,
+                releaseNotes = "检测到新版本 $tagName。\n\n（当前通过无 API 限流重定向通道检测，更新日志将在 API 恢复后自动显示。）",
+                publishedAt = "",
+                apkFileName = apkFileName,
+                apkDownloadUrl = "https://github.com/$GITHUB_REPO/releases/download/$tagName/$apkFileName",
+                apkSizeBytes = 0L,
+            )
+        }
+    }
 
     suspend fun downloadApk(
         context: Context,
@@ -233,16 +298,35 @@ class AppUpdateManager(
         OjoAppLogger.i("Update", "已拉起系统安装器覆盖安装: ${apkFile.name}")
     }
 
-    private fun buildMetadataCandidates(config: UpdateConfig): List<Pair<String, String>> {
-        val list = mutableListOf<Pair<String, String>>()
-        // Prefer selected mirror if enabled, then direct GitHub API
+    private fun buildMetadataCandidates(config: UpdateConfig): List<MetadataCandidate> {
+        val list = mutableListOf<MetadataCandidate>()
+        // Prefer configured mirror API, then mirror web redirect (avoids 403/429 API quota limits)
         if (config.useMirror) {
             val prefix = config.effectiveMirrorPrefix()
             if (prefix.isNotBlank()) {
-                list += "${config.selectedMirror.label} 镜像" to "${prefix}$LATEST_RELEASE_API_URL"
+                list += MetadataCandidate(
+                    label = "${config.selectedMirror.label} API",
+                    url = "${prefix}$LATEST_RELEASE_API_URL",
+                    mode = CheckMode.API_JSON,
+                )
+                list += MetadataCandidate(
+                    label = "${config.selectedMirror.label} 网页重定向",
+                    url = "${prefix}$LATEST_RELEASE_WEB_URL",
+                    mode = CheckMode.WEB_REDIRECT,
+                )
             }
         }
-        list += "GitHub 直连" to LATEST_RELEASE_API_URL
+        // Fallback to direct GitHub API and direct GitHub web redirect
+        list += MetadataCandidate(
+            label = "GitHub 直连 API",
+            url = LATEST_RELEASE_API_URL,
+            mode = CheckMode.API_JSON,
+        )
+        list += MetadataCandidate(
+            label = "GitHub 直连重定向",
+            url = LATEST_RELEASE_WEB_URL,
+            mode = CheckMode.WEB_REDIRECT,
+        )
         return list
     }
 
@@ -253,12 +337,11 @@ class AppUpdateManager(
             if (selectedPrefix.isNotBlank()) {
                 list += config.selectedMirror.label to "${selectedPrefix}$rawUrl"
             }
-            // Add remaining built-in mirrors as secondary fallback before direct GitHub
-            UpdateMirrorOption.entries
-                .filter { it != UpdateMirrorOption.CUSTOM && it != config.selectedMirror }
-                .forEach { fallback ->
-                    list += "${fallback.label} (备用)" to "${fallback.defaultPrefix}$rawUrl"
-                }
+            // If using a custom mirror, keep the built-in Cloudflare proxy as secondary fallback before direct GitHub
+            if (config.selectedMirror == UpdateMirrorOption.CUSTOM) {
+                val defaultMirror = UpdateMirrorOption.CLOUDFLARE_PROXY
+                list += "${defaultMirror.label} (备用)" to "${defaultMirror.defaultPrefix}$rawUrl"
+            }
         }
         list += "GitHub 直连" to rawUrl
         return list
@@ -301,7 +384,9 @@ class AppUpdateManager(
     companion object {
         const val GITHUB_REPO = "DEKU-WOO/OJO"
         const val LATEST_RELEASE_API_URL = "https://api.github.com/repos/$GITHUB_REPO/releases/latest"
+        const val LATEST_RELEASE_WEB_URL = "https://github.com/$GITHUB_REPO/releases/latest"
 
+        private val RELEASE_TAG_PATH_REGEX = Regex("/releases/tag/([^/?#]+)")
         private val RUN_NUMBER_REGEX = Regex("-r(\\d+)$", RegexOption.IGNORE_CASE)
         private val SEMVER_REGEX = Regex("v?(\\d+)\\.(\\d+)\\.(\\d+)")
 

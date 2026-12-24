@@ -85,7 +85,7 @@ data class AppPreferencesBackup(
     val mediaDiskCacheLimitMb: Int = 500,
     val autoCheckUpdate: Boolean = true,
     val useMirror: Boolean = true,
-    val selectedMirrorId: String = "ghfast",
+    val selectedMirrorId: String = "cf_proxy",
     val customMirrorPrefix: String = "",
     val searchHistory: List<String> = emptyList(),
     val aiEnabled: Boolean = true,

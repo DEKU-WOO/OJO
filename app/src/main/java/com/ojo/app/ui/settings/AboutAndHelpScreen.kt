@@ -308,7 +308,7 @@ fun AboutAndHelpScreen(
                             value = customPrefixDraft,
                             onValueChange = { customPrefixDraft = it },
                             label = { Text("自定义加速前缀 URL") },
-                            placeholder = { Text("例如：https://ghfast.top/") },
+                            placeholder = { Text("例如：https://gh.52613484.xyz/") },
                             singleLine = true,
                             modifier = Modifier
                                 .fillMaxWidth()
