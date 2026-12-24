@@ -429,13 +429,14 @@ fun WeiboEmojiText(
 ) {
     val context = LocalContext.current
     val onOpenWebUrl = LocalOnOpenWebUrl.current
-    val webLinkHandler = remember(context, onOpenWebUrl) {
+    val webLinkHandler: (String) -> Unit = remember(context, onOpenWebUrl) {
         { url: String ->
             if (onOpenWebUrl != null) {
                 onOpenWebUrl(url)
             } else {
                 WeiboWebLinkHelper.openWebUrl(context, url)
             }
+            Unit
         }
     }
 

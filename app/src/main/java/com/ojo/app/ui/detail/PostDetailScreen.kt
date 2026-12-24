@@ -1080,13 +1080,14 @@ private fun DetailPostHeaderBody(
     val webLinks = remember(activeHtml) {
         WeiboWebLinkHelper.extractWebLinks(activeHtml)
     }
-    val webLinkHandler = remember(context, onOpenWebUrl) {
+    val webLinkHandler: (String) -> Unit = remember(context, onOpenWebUrl) {
         { url: String ->
             if (onOpenWebUrl != null) {
                 onOpenWebUrl(url)
             } else {
                 WeiboWebLinkHelper.openWebUrl(context, url)
             }
+            Unit
         }
     }
     val richBody = rememberWeiboRichText(
