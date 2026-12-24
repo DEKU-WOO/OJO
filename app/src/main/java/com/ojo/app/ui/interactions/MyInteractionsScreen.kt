@@ -58,8 +58,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
@@ -73,9 +71,11 @@ import com.ojo.app.data.feed.MyCommentItem
 import com.ojo.app.data.session.UserProfile
 import com.ojo.app.diagnostics.OjoAppLogger
 import com.ojo.app.ui.components.FeedPostItem
+import com.ojo.app.ui.components.LocalOnTopicClick
 import com.ojo.app.ui.components.OjoDangoWaveLoadingIndicator
 import com.ojo.app.ui.components.OjoDialogTokens
 import com.ojo.app.ui.components.OjoSnackbarHost
+import com.ojo.app.ui.components.WeiboEmojiText
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import java.time.Instant
@@ -471,18 +471,7 @@ private fun MyCommentCard(
         formatCommentRelativeTime(item.createdAtMillis, item.createdAtRaw)
     }
     val accentColor = MaterialTheme.colorScheme.primary
-    val commentBody = remember(item.replyToUserName, item.textPlain, accentColor) {
-        buildAnnotatedString {
-            if (item.replyToUserName.isNotBlank() && !item.textPlain.startsWith("回复@")) {
-                append("回复 ")
-                pushStyle(SpanStyle(color = accentColor, fontWeight = FontWeight.Medium))
-                append("@${item.replyToUserName}")
-                pop()
-                append("：")
-            }
-            append(item.textPlain)
-        }
-    }
+    val onTopicClick = LocalOnTopicClick.current
 
     Column(
         modifier = Modifier
@@ -561,10 +550,14 @@ private fun MyCommentCard(
 
         Spacer(modifier = Modifier.height(10.dp))
 
-        Text(
-            text = commentBody,
+        WeiboEmojiText(
+            text = item.textPlain,
             style = MaterialTheme.typography.bodyLarge,
             color = MaterialTheme.colorScheme.onSurface,
+            accentColor = accentColor,
+            replyToUserName = item.replyToUserName,
+            useLinkAnnotations = true,
+            onTopicClick = onTopicClick,
         )
 
         Spacer(modifier = Modifier.height(10.dp))
@@ -609,12 +602,16 @@ private fun MyCommentCard(
                         overflow = TextOverflow.Ellipsis,
                     )
                     Spacer(modifier = Modifier.height(3.dp))
-                    Text(
+                    WeiboEmojiText(
                         text = item.statusSummary,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        accentColor = accentColor,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
+                        useLinkAnnotations = false,
+                        onTopicClick = null,
+                        onBodyClick = null,
                     )
                 }
             }

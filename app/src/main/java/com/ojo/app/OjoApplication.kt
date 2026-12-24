@@ -17,6 +17,7 @@ import com.ojo.app.data.cache.OjoCacheManager
 import com.ojo.app.data.db.OjoDatabase
 import com.ojo.app.data.detail.PostDetailRepository
 import com.ojo.app.data.discover.DiscoverRepository
+import com.ojo.app.data.emoji.WeiboEmojiRepository
 import com.ojo.app.data.feed.FeedRepository
 import com.ojo.app.data.feed.LongTextPreloader
 import com.ojo.app.data.media.MediaQualityConfig
@@ -149,6 +150,12 @@ class OjoApplication : Application(), SingletonImageLoader.Factory {
             sessionStorage = sessionStorage,
             captchaManager = captchaManager,
             postChangeBus = postChangeBus,
+        )
+        WeiboEmojiRepository.init(
+            context = this,
+            httpClient = weiboHttpClient,
+            sessionStorage = sessionStorage,
+            scope = appScope,
         )
         database = OjoDatabase.getInstance(this)
         longTextPreloader = LongTextPreloader(

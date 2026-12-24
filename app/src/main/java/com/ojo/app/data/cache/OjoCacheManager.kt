@@ -142,11 +142,21 @@ object OjoCacheManager {
         val imageCacheDir = File(appContext.cacheDir, IMAGE_CACHE_DIR)
         val imageHttpClient = OkHttpClient.Builder()
             .addInterceptor { chain ->
-                val req = chain.request().newBuilder()
-                    .header("Referer", WeiboHttpClient.MOBILE_ORIGIN_REFERER)
-                    .header("User-Agent", WeiboHttpClient.MOBILE_USER_AGENT)
-                    .build()
-                chain.proceed(req)
+                val original = chain.request()
+                val reqBuilder = original.newBuilder()
+                if (original.header("Referer").isNullOrBlank()) {
+                    val urlLower = original.url.toString().lowercase()
+                    val defaultReferer = if (urlLower.contains("sinajs.cn") || urlLower.contains("emoticon")) {
+                        WeiboHttpClient.DESKTOP_ORIGIN_REFERER
+                    } else {
+                        WeiboHttpClient.MOBILE_ORIGIN_REFERER
+                    }
+                    reqBuilder.header("Referer", defaultReferer)
+                }
+                if (original.header("User-Agent").isNullOrBlank()) {
+                    reqBuilder.header("User-Agent", WeiboHttpClient.MOBILE_USER_AGENT)
+                }
+                chain.proceed(reqBuilder.build())
             }
             .build()
         return ImageLoader.Builder(appContext)

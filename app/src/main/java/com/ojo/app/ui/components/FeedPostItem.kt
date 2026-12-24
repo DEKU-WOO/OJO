@@ -9,7 +9,6 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -28,9 +27,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.InlineTextContent
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.foundation.text.appendInlineContent
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.Download
@@ -41,7 +38,6 @@ import androidx.compose.material.icons.outlined.Repeat
 import androidx.compose.material.icons.outlined.UnfoldMore
 import androidx.compose.material.icons.outlined.VolumeOff
 import androidx.compose.material.icons.outlined.VolumeUp
-import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Replay
 import androidx.compose.material3.HorizontalDivider
@@ -72,25 +68,15 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.LinkAnnotation
-import androidx.compose.ui.text.Placeholder
-import androidx.compose.ui.text.PlaceholderVerticalAlign
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.TextLayoutResult
-import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -132,7 +118,6 @@ import java.util.Locale
 val LocalOnTopicClick = compositionLocalOf<((String) -> Unit)?> { null }
 val LocalOnOpenWebUrl = compositionLocalOf<((String) -> Unit)?> { null }
 
-private val HighlightTokenRegex = Regex("(#[^#\\s]+#|@[\\u4e00-\\u9fa5A-Za-z0-9_-]+)")
 private val ShortDateTimeFormatter: DateTimeFormatter =
     DateTimeFormatter.ofPattern("MM-dd HH:mm").withZone(ZoneId.systemDefault())
 private val ExactDateTimeFormatter: DateTimeFormatter =
@@ -1584,75 +1569,10 @@ private fun extractTopicNameFromCard(card: ExternalLinkCard): String? {
     return null
 }
 
-private const val INLINE_LINK_ICON_ID = "ojo_inline_link_icon"
-
-private data class TopicSpan(
-    val topic: String,
-    val start: Int,
-    val end: Int,
-)
-
-private data class WebLinkSpan(
-    val url: String,
-    val start: Int,
-    val end: Int,
-)
-
-private data class LocatedWebLink(
-    val start: Int,
-    val end: Int,
-    val link: WeiboWebLink,
-)
-
-internal fun weiboLinkInlineContent(accentColor: Color): Map<String, InlineTextContent> = mapOf(
-    INLINE_LINK_ICON_ID to InlineTextContent(
-        placeholder = Placeholder(
-            width = 1.08.em,
-            height = 1.08.em,
-            placeholderVerticalAlign = PlaceholderVerticalAlign.TextCenter,
-        ),
-    ) {
-        Icon(
-            imageVector = Icons.Rounded.Link,
-            contentDescription = null,
-            tint = accentColor,
-            modifier = Modifier.fillMaxSize(),
-        )
-    },
-)
-
-private fun locateWebLinksInText(
-    text: String,
-    webLinks: List<WeiboWebLink>,
-): List<LocatedWebLink> {
-    if (text.isBlank() || webLinks.isEmpty()) return emptyList()
-    val matches = mutableListOf<LocatedWebLink>()
-    val occupied = BooleanArray(text.length)
-
-    webLinks.forEach { link ->
-        val label = link.label
-        if (label.isBlank()) return@forEach
-        var searchFrom = 0
-        while (searchFrom < text.length) {
-            val foundAt = text.indexOf(label, startIndex = searchFrom)
-            if (foundAt < 0) break
-            val end = foundAt + label.length
-            val overlaps = (foundAt until end).any { occupied[it] }
-            if (!overlaps) {
-                for (i in foundAt until end) occupied[i] = true
-                matches += LocatedWebLink(start = foundAt, end = end, link = link)
-                break
-            }
-            searchFrom = foundAt + 1
-        }
-    }
-    return matches.sortedBy { it.start }
-}
-
 /**
- * Body text composable for feed & repost cards that strictly isolates `#topic#` and web link taps
- * from parent card `Modifier.clickable` handlers (zero event bubbling / double trigger).
- * Also checks horizontal line bounds so tapping trailing empty whitespace never triggers a link.
+ * Body text composable for feed & repost cards that delegates to [WeiboEmojiText] for
+ * official inline Weibo emojis, `#topic#`, `@user`, and embedded web link highlights
+ * with isolated tap handling (zero event bubbling to parent card click listeners).
  */
 @Composable
 private fun WeiboBodyText(
@@ -1664,183 +1584,14 @@ private fun WeiboBodyText(
     onTopicClick: ((String) -> Unit)?,
     onBodyClick: (() -> Unit)?,
 ) {
-    val context = LocalContext.current
-    val onOpenWebUrl = LocalOnOpenWebUrl.current
-    val (annotatedText, topicSpans, linkSpans) = remember(text, accentColor, webLinks) {
-        val topics = mutableListOf<TopicSpan>()
-        val links = mutableListOf<WebLinkSpan>()
-        val located = locateWebLinksInText(text, webLinks)
-
-        val annotated = buildAnnotatedString {
-            var cursor = 0
-            fun appendStyledChunk(chunk: String) {
-                if (chunk.isEmpty()) return
-                val baseOffset = length
-                append(chunk)
-                HighlightTokenRegex.findAll(chunk).forEach { match ->
-                    val token = match.value
-                    val start = baseOffset + match.range.first
-                    val end = baseOffset + match.range.last + 1
-                    addStyle(
-                        style = SpanStyle(color = accentColor, fontWeight = FontWeight.Medium),
-                        start = start,
-                        end = end,
-                    )
-                    if (token.startsWith("#") && token.endsWith("#") && token.length > 2) {
-                        topics += TopicSpan(
-                            topic = token.trim('#'),
-                            start = start,
-                            end = end,
-                        )
-                    }
-                }
-            }
-
-            located.forEach { loc ->
-                if (loc.start > cursor) {
-                    appendStyledChunk(text.substring(cursor, loc.start))
-                }
-                val linkStart = length
-                appendInlineContent(id = INLINE_LINK_ICON_ID, alternateText = " ".ifEmpty { " " })
-                val textStart = length
-                append(loc.link.label)
-                addStyle(
-                    style = SpanStyle(color = accentColor, fontWeight = FontWeight.Medium),
-                    start = textStart,
-                    end = length,
-                )
-                links += WebLinkSpan(
-                    url = loc.link.url,
-                    start = linkStart,
-                    end = length,
-                )
-                cursor = loc.end
-            }
-            if (cursor < text.length) {
-                appendStyledChunk(text.substring(cursor))
-            }
-        }
-        Triple(annotated, topics, links)
-    }
-    var layoutResult by remember(annotatedText) { mutableStateOf<TextLayoutResult?>(null) }
-
-    val hasInteractiveTargets = linkSpans.isNotEmpty() ||
-        (onTopicClick != null && topicSpans.isNotEmpty()) ||
-        onBodyClick != null
-
-    Text(
-        text = annotatedText,
+    WeiboEmojiText(
+        text = text,
         style = style,
         color = color,
-        inlineContent = if (linkSpans.isNotEmpty()) weiboLinkInlineContent(accentColor) else emptyMap(),
-        onTextLayout = { layoutResult = it },
-        modifier = if (hasInteractiveTargets) {
-            Modifier.pointerInput(annotatedText, topicSpans, linkSpans, onTopicClick, onBodyClick) {
-                detectTapGestures { tapOffset ->
-                    val layout = layoutResult
-                    var linkHit: String? = null
-                    var topicHit: String? = null
-
-                    if (layout != null && (linkSpans.isNotEmpty() || (onTopicClick != null && topicSpans.isNotEmpty()))) {
-                        val line = layout.getLineForVerticalPosition(tapOffset.y)
-                        val withinLineBounds = tapOffset.x >= layout.getLineLeft(line) &&
-                            tapOffset.x <= layout.getLineRight(line)
-                        if (withinLineBounds) {
-                            val charIdx = layout.getOffsetForPosition(tapOffset)
-                            linkHit = linkSpans.firstOrNull { charIdx >= it.start && charIdx < it.end }?.url
-                            if (linkHit == null && onTopicClick != null) {
-                                topicHit = topicSpans.firstOrNull { charIdx >= it.start && charIdx < it.end }?.topic
-                            }
-                        }
-                    }
-
-                    when {
-                        !linkHit.isNullOrBlank() -> {
-                            if (onOpenWebUrl != null) {
-                                onOpenWebUrl(linkHit)
-                            } else {
-                                WeiboWebLinkHelper.openWebUrl(context, linkHit)
-                            }
-                        }
-                        !topicHit.isNullOrBlank() && onTopicClick != null -> onTopicClick(topicHit)
-                        else -> onBodyClick?.invoke()
-                    }
-                }
-            }
-        } else {
-            Modifier
-        },
+        accentColor = accentColor,
+        webLinks = webLinks,
+        useLinkAnnotations = false,
+        onTopicClick = onTopicClick,
+        onBodyClick = onBodyClick,
     )
 }
-
-internal fun highlightWeiboText(
-    text: String,
-    accentColor: Color,
-    onTopicClick: ((String) -> Unit)? = null,
-    webLinks: List<WeiboWebLink> = emptyList(),
-    onWebLinkClick: ((String) -> Unit)? = null,
-): AnnotatedString =
-    buildAnnotatedString {
-        val located = locateWebLinksInText(text, webLinks)
-        var cursor = 0
-
-        fun appendStyledChunk(chunk: String) {
-            if (chunk.isEmpty()) return
-            val baseOffset = length
-            append(chunk)
-            HighlightTokenRegex.findAll(chunk).forEach { match ->
-                val token = match.value
-                val start = baseOffset + match.range.first
-                val end = baseOffset + match.range.last + 1
-                val isTopic = token.startsWith("#") && token.endsWith("#") && token.length > 2
-                if (isTopic && onTopicClick != null) {
-                    val topicName = token.trim('#')
-                    addLink(
-                        clickable = LinkAnnotation.Clickable(
-                            tag = "topic",
-                            styles = TextLinkStyles(
-                                style = SpanStyle(color = accentColor, fontWeight = FontWeight.Medium),
-                            ),
-                            linkInteractionListener = { onTopicClick(topicName) },
-                        ),
-                        start = start,
-                        end = end,
-                    )
-                } else {
-                    addStyle(
-                        style = SpanStyle(color = accentColor, fontWeight = FontWeight.Medium),
-                        start = start,
-                        end = end,
-                    )
-                }
-            }
-        }
-
-        located.forEach { loc ->
-            if (loc.start > cursor) {
-                appendStyledChunk(text.substring(cursor, loc.start))
-            }
-            val linkStart = length
-            appendInlineContent(id = INLINE_LINK_ICON_ID, alternateText = " ".ifEmpty { " " })
-            append(loc.link.label)
-            addLink(
-                url = LinkAnnotation.Url(
-                    url = loc.link.url,
-                    styles = TextLinkStyles(
-                        style = SpanStyle(color = accentColor, fontWeight = FontWeight.Medium),
-                    ),
-                    linkInteractionListener = if (onWebLinkClick != null) {
-                        { onWebLinkClick(loc.link.url) }
-                    } else {
-                        null
-                    },
-                ),
-                start = linkStart,
-                end = length,
-            )
-            cursor = loc.end
-        }
-        if (cursor < text.length) {
-            appendStyledChunk(text.substring(cursor))
-        }
-    }

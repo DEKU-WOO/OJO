@@ -51,9 +51,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -177,8 +174,9 @@ import com.ojo.app.ui.components.formatExactPostTime
 import com.ojo.app.ui.components.formatPostMetaLine
 import com.ojo.app.ui.components.LocalOnOpenWebUrl
 import com.ojo.app.ui.components.LocalOnTopicClick
-import com.ojo.app.ui.components.highlightWeiboText
-import com.ojo.app.ui.components.weiboLinkInlineContent
+import com.ojo.app.ui.components.WeiboEmojiPickerPanel
+import com.ojo.app.ui.components.WeiboEmojiText
+import com.ojo.app.ui.components.rememberWeiboRichText
 import com.ojo.app.ui.components.rememberDisplayCornerRadius
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -1082,21 +1080,23 @@ private fun DetailPostHeaderBody(
     val webLinks = remember(activeHtml) {
         WeiboWebLinkHelper.extractWebLinks(activeHtml)
     }
-    val annotatedBody = remember(displayBody, accentColor, onTopicClick, webLinks, context, onOpenWebUrl) {
-        highlightWeiboText(
-            text = displayBody,
-            accentColor = accentColor,
-            onTopicClick = onTopicClick,
-            webLinks = webLinks,
-            onWebLinkClick = { url ->
-                if (onOpenWebUrl != null) {
-                    onOpenWebUrl(url)
-                } else {
-                    WeiboWebLinkHelper.openWebUrl(context, url)
-                }
-            },
-        )
+    val webLinkHandler = remember(context, onOpenWebUrl) {
+        { url: String ->
+            if (onOpenWebUrl != null) {
+                onOpenWebUrl(url)
+            } else {
+                WeiboWebLinkHelper.openWebUrl(context, url)
+            }
+        }
     }
+    val richBody = rememberWeiboRichText(
+        text = displayBody,
+        accentColor = accentColor,
+        webLinks = webLinks,
+        useLinkAnnotations = true,
+        onTopicClick = onTopicClick,
+        onWebLinkClick = webLinkHandler,
+    )
     val retweeted = remember(post.retweetedJson) {
         post.retweetedJson?.takeIf { it.isNotBlank() }?.let { raw ->
             runCatching { DetailJson.decodeFromString<RetweetedPostPayload>(raw) }.getOrNull()
@@ -1215,8 +1215,8 @@ private fun DetailPostHeaderBody(
             Spacer(modifier = Modifier.height(14.dp))
             SelectionContainer {
                 Text(
-                    text = annotatedBody,
-                    inlineContent = if (webLinks.isNotEmpty()) weiboLinkInlineContent(accentColor) else emptyMap(),
+                    text = richBody.annotatedText,
+                    inlineContent = richBody.inlineContent,
                     style = MaterialTheme.typography.bodyLarge.copy(
                         fontSize = 15.5.sp,
                         lineHeight = 24.sp,
@@ -1568,9 +1568,12 @@ private fun DetailCommentRow(
     val composerBringIntoViewRequester = remember { BringIntoViewRequester() }
 
     val onTopicClick = LocalOnTopicClick.current
-    val annotatedBody = remember(comment.textPlain, accentColor, onTopicClick) {
-        highlightWeiboText(comment.textPlain, accentColor, onTopicClick)
-    }
+    val richCommentBody = rememberWeiboRichText(
+        text = comment.textPlain,
+        accentColor = accentColor,
+        useLinkAnnotations = true,
+        onTopicClick = onTopicClick,
+    )
     val metaText = remember(comment.createdAtDisplay, comment.source) {
         if (comment.source.isNotBlank()) "${comment.createdAtDisplay} · ${comment.source}" else comment.createdAtDisplay
     }
@@ -1702,7 +1705,8 @@ private fun DetailCommentRow(
                 Spacer(modifier = Modifier.height(6.dp))
                 SelectionContainer {
                     Text(
-                        text = annotatedBody,
+                        text = richCommentBody.annotatedText,
+                        inlineContent = richCommentBody.inlineContent,
                         style = MaterialTheme.typography.bodyMedium.copy(
                             fontSize = 14.sp,
                             lineHeight = 21.sp,
@@ -1798,11 +1802,9 @@ private fun DetailCommentRow(
                         verticalArrangement = Arrangement.spacedBy(5.dp),
                     ) {
                         comment.previewReplies.take(2).forEach { reply ->
-                            val replyAnnotated = remember(reply.authorName, reply.textPlain, accentColor, onTopicClick) {
-                                highlightWeiboText("${reply.authorName}: ${reply.textPlain}", accentColor, onTopicClick)
-                            }
-                            Text(
-                                text = replyAnnotated,
+                            WeiboEmojiText(
+                                text = "${reply.authorName}: ${reply.textPlain}",
+                                accentColor = accentColor,
                                 style = MaterialTheme.typography.bodySmall.copy(
                                     fontSize = 12.5.sp,
                                     lineHeight = 18.sp,
@@ -1810,6 +1812,8 @@ private fun DetailCommentRow(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 3,
                                 overflow = TextOverflow.Ellipsis,
+                                useLinkAnnotations = true,
+                                onTopicClick = onTopicClick,
                             )
                         }
                         if (comment.totalReplyCount > 0) {
@@ -2222,57 +2226,11 @@ private fun InlineComposerCard(
                 enter = expandVertically(expandFrom = Alignment.Top) + fadeIn(),
                 exit = shrinkVertically(shrinkTowards = Alignment.Top) + fadeOut(),
             ) {
-                val emojiScrollBoundaryBlocker = remember {
-                    object : NestedScrollConnection {
-                        override fun onPostScroll(
-                            consumed: Offset,
-                            available: Offset,
-                            source: NestedScrollSource,
-                        ): Offset = Offset(0f, available.y)
-
-                        override suspend fun onPostFling(
-                            consumed: Velocity,
-                            available: Velocity,
-                        ): Velocity = Velocity(0f, available.y)
-                    }
-                }
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainer,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 8.dp)
-                        .nestedScroll(emojiScrollBoundaryBlocker),
-                ) {
-                    LazyVerticalGrid(
-                        columns = GridCells.Fixed(7),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(160.dp),
-                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
-                    ) {
-                        gridItems(
-                            items = WeiboEmojiCatalog.defaultEmojis,
-                            key = { it.code },
-                        ) { item ->
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(40.dp)
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .clickable(enabled = !state.isSubmitting) {
-                                        onInsertEmoji(item.code)
-                                    },
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text(
-                                    text = item.glyph,
-                                    fontSize = 22.sp,
-                                )
-                            }
-                        }
-                    }
-                }
+                WeiboEmojiPickerPanel(
+                    enabled = !state.isSubmitting,
+                    onInsertEmoji = onInsertEmoji,
+                    modifier = Modifier.padding(top = 8.dp),
+                )
             }
         }
     }
@@ -2282,9 +2240,12 @@ private fun InlineComposerCard(
 private fun DetailRepostRow(repost: WeiboRepostItem) {
     val accentColor = MaterialTheme.colorScheme.primary
     val onTopicClick = LocalOnTopicClick.current
-    val annotatedBody = remember(repost.textPlain, accentColor, onTopicClick) {
-        highlightWeiboText(repost.textPlain, accentColor, onTopicClick)
-    }
+    val richRepostBody = rememberWeiboRichText(
+        text = repost.textPlain,
+        accentColor = accentColor,
+        useLinkAnnotations = true,
+        onTopicClick = onTopicClick,
+    )
     val metaText = remember(repost.createdAtDisplay, repost.source) {
         if (repost.source.isNotBlank()) "${repost.createdAtDisplay} · ${repost.source}" else repost.createdAtDisplay
     }
@@ -2335,7 +2296,8 @@ private fun DetailRepostRow(repost: WeiboRepostItem) {
         }
         Spacer(modifier = Modifier.height(6.dp))
         Text(
-            text = annotatedBody,
+            text = richRepostBody.annotatedText,
+            inlineContent = richRepostBody.inlineContent,
             style = MaterialTheme.typography.bodyMedium.copy(
                 fontSize = 14.sp,
                 lineHeight = 21.sp,

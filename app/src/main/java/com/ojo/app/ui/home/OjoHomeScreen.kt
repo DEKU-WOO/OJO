@@ -144,6 +144,7 @@ import com.ojo.app.data.detail.PostDetailRepository
 import com.ojo.app.data.detail.WeiboCommentItem
 import com.ojo.app.data.discover.DiscoverRepository
 import com.ojo.app.data.discover.RelationType
+import com.ojo.app.data.emoji.WeiboEmojiRepository
 import com.ojo.app.data.feed.FeedRepository
 import com.ojo.app.data.media.FeedImageQualityPolicy
 import com.ojo.app.data.media.LocalPreferBmiddleFeedImages
@@ -182,6 +183,7 @@ import com.ojo.app.ui.ai.LocalAiSelectionAskTrigger
 import com.ojo.app.ui.components.FeedPostItem
 import com.ojo.app.ui.components.LocalOnOpenWebUrl
 import com.ojo.app.ui.components.LocalOnTopicClick
+import com.ojo.app.ui.components.LocalWeiboEmojiState
 import com.ojo.app.ui.components.LongImageShareSheet
 import com.ojo.app.ui.components.OjoDangoWaveLoadingIndicator
 import com.ojo.app.ui.components.OjoDialogTokens
@@ -359,6 +361,10 @@ fun OjoHomeScreen(
     val lifecycleOwner = LocalLifecycleOwner.current
 
     val messageUnreadSummary by messagePollingManager.unreadSummary.collectAsStateWithLifecycle()
+    val weiboEmojiState by WeiboEmojiRepository.state.collectAsStateWithLifecycle()
+    LaunchedEffect(session.userProfile.uid) {
+        WeiboEmojiRepository.refreshIfNeeded()
+    }
     var activeMessageBanner by remember { mutableStateOf<MessageBannerEvent?>(null) }
     var requestedMessageTab by remember { mutableStateOf<MessageCategory?>(null) }
 
@@ -1557,6 +1563,7 @@ fun OjoHomeScreen(
         LocalOnDownloadVideo provides downloadVideo,
         LocalOnTopicClick provides openTopic,
         LocalOnOpenWebUrl provides openInAppWebView,
+        LocalWeiboEmojiState provides weiboEmojiState,
     ) {
     Box(
         modifier = Modifier
