@@ -735,9 +735,7 @@ object WeiboFeedParser {
 
         val createdAtRaw = raw.str("created_at", "createdAt")
         val createdAtMillis = parseCreatedAtMillis(createdAtRaw)
-        val regionName = raw.str("region_name", "regionName")
-            .removePrefix("发布于")
-            .trim()
+        val regionName = normalizeRegionName(raw.str("region_name", "regionName", "ip_location"))
         val source = htmlToPlainText(raw.str("source"))
 
         val retweetedPayload = (raw["retweeted_status"] as? JsonObject)?.let(::parseRetweeted)
@@ -1551,6 +1549,15 @@ object WeiboFeedParser {
         }
 
         return now
+    }
+
+    internal fun normalizeRegionName(raw: String): String {
+        val trimmed = raw.trim()
+        if (trimmed.isBlank()) return ""
+        return trimmed
+            .removePrefix("发布于 ")
+            .removePrefix("发布于")
+            .trim()
     }
 
     private fun normalizeUrl(raw: String): String {

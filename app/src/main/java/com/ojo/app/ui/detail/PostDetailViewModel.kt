@@ -222,6 +222,24 @@ class PostDetailViewModel(
             repository.loadPost(postId)
                 .onSuccess { loaded ->
                     _uiState.update { it.copy(post = loaded, isLoadingPost = false) }
+                    if (loaded.regionName.isBlank()) {
+                        viewModelScope.launch {
+                            val resolvedRegion = repository.backfillRegionFromShow(
+                                postId = loaded.id,
+                                currentRegionName = loaded.regionName,
+                            )
+                            if (!resolvedRegion.isNullOrBlank()) {
+                                _uiState.update { state ->
+                                    val current = state.post ?: return@update state
+                                    if (current.id == loaded.id && current.regionName != resolvedRegion) {
+                                        state.copy(post = current.copy(regionName = resolvedRegion))
+                                    } else {
+                                        state
+                                    }
+                                }
+                            }
+                        }
+                    }
                     when (_uiState.value.activeTab) {
                         DetailTab.COMMENTS -> ensureCommentsLoaded(_uiState.value.commentSortMode)
                         DetailTab.REPOSTS -> ensureRepostsLoaded()

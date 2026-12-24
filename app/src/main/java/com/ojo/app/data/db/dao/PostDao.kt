@@ -151,6 +151,9 @@ interface PostDao {
     @Query("UPDATE posts SET mediaJson = :mediaJson WHERE id = :postId")
     suspend fun updateMediaJson(postId: String, mediaJson: String)
 
+    @Query("UPDATE posts SET regionName = :regionName WHERE id = :postId")
+    suspend fun updateRegionName(postId: String, regionName: String)
+
     @Query("UPDATE posts SET retweetedJson = :retweetedJson WHERE id = :postId")
     suspend fun updateRetweetedJson(postId: String, retweetedJson: String)
 

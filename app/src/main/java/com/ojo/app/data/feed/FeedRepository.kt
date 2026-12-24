@@ -1005,6 +1005,7 @@ class FeedRepository(
                 post
             } else {
                 post.copy(
+                    regionName = post.regionName.ifBlank { existing.regionName },
                     longText = existing.longText ?: post.longText,
                     longTextHtml = existing.longTextHtml ?: post.longTextHtml,
                     liked = existing.liked || post.liked,

@@ -19,6 +19,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import java.io.ByteArrayOutputStream
 
@@ -65,9 +67,11 @@ class PostDetailRepository(
                     localRetweetedJson = local.retweetedJson,
                     freshRetweetedJson = freshRemote.retweetedJson,
                 )
+                val resolvedRegionName = freshRemote.regionName.ifBlank { local.regionName }
                 val mergedEntity = freshRemote.copy(
                     groupId = local.groupId,
                     insertedAtMillis = local.insertedAtMillis,
+                    regionName = resolvedRegionName,
                     longText = resolvedLongText,
                     longTextHtml = resolvedLongHtml,
                     mediaJson = resolvedMediaJson,
@@ -77,6 +81,9 @@ class PostDetailRepository(
                 postDao.updateFavoriteState(postId, mergedEntity.favorited)
                 postDao.updateCommentsCount(postId, mergedEntity.commentsCount)
                 postDao.updateRepostsCount(postId, mergedEntity.repostsCount)
+                if (resolvedRegionName.isNotBlank() && resolvedRegionName != local.regionName) {
+                    postDao.updateRegionName(postId, resolvedRegionName)
+                }
                 if (resolvedMediaJson != local.mediaJson) {
                     postDao.updateMediaJson(postId, resolvedMediaJson)
                 }
@@ -203,6 +210,23 @@ class PostDetailRepository(
         return basePost
     }
 
+    /**
+     * Fetches single-status `show` payload when detail screen opens with missing `regionName`,
+     * updates Room asynchronously if non-empty, and returns the resolved region name.
+     */
+    suspend fun backfillRegionFromShow(
+        postId: String,
+        currentRegionName: String,
+    ): String? = withContext(Dispatchers.IO) {
+        val freshRemote = fetchRemoteSingleStatus(postId) ?: return@withContext null
+        val freshRegion = freshRemote.regionName.trim()
+        if (freshRegion.isNotBlank() && freshRegion != currentRegionName) {
+            postDao.updateRegionName(postId, freshRegion)
+            return@withContext freshRegion
+        }
+        null
+    }
+
     private suspend fun fetchRemoteSingleStatus(postId: String): PostEntity? {
         // Prefer desktop ajax endpoint first so playback_list (incl. 1080P) is returned completely
         val desktopAttempt = runCatching {
@@ -211,7 +235,11 @@ class PostDetailRepository(
                 .build()
                 .toString()
             val root = httpClient.getDesktopJson(desktopUrl)
-            WeiboDetailParser.parseSingleStatus(root)
+            val parsed = WeiboDetailParser.parseSingleStatus(root)
+            if (parsed != null && parsed.regionName.isBlank()) {
+                logMissingRegionField(postId = postId, endpoint = "desktop/ajax/statuses/show", root = root)
+            }
+            parsed
         }.getOrNull()
         if (desktopAttempt != null) return desktopAttempt
 
@@ -224,8 +252,30 @@ class PostDetailRepository(
                 pathOrUrl = url,
                 referer = "https://m.weibo.cn/detail/$postId",
             )
-            WeiboDetailParser.parseSingleStatus(root)
+            val parsed = WeiboDetailParser.parseSingleStatus(root)
+            if (parsed != null && parsed.regionName.isBlank()) {
+                logMissingRegionField(postId = postId, endpoint = "mobile/statuses/show", root = root)
+            }
+            parsed
         }.getOrNull()
+    }
+
+    private fun logMissingRegionField(
+        postId: String,
+        endpoint: String,
+        root: JsonElement,
+    ) {
+        val rootObj = root as? JsonObject
+        val statusObj = (rootObj?.get("data") as? JsonObject) ?: rootObj
+        val hasRegionField = statusObj != null && (
+            statusObj.containsKey("region_name") ||
+                statusObj.containsKey("regionName") ||
+                statusObj.containsKey("ip_location")
+            )
+        OjoAppLogger.d(
+            "Detail",
+            "statuses/show 未含有效 IP 属地 id=$postId, endpoint=$endpoint, hasRegionField=$hasRegionField",
+        )
     }
 
     suspend fun fetchComments(
