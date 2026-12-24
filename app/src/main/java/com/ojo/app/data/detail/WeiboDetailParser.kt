@@ -206,7 +206,9 @@ object WeiboDetailParser {
         val rootCommentId = obj.str("rootidstr", "rootid").ifBlank { id }
         val textHtml = obj.str("text").ifBlank { obj.str("text_raw") }
         val textPlain = htmlToCommentPlainText(textHtml)
-        val createdAtDisplay = formatCreatedAt(obj.str("created_at"))
+        val createdAtRaw = obj.str("created_at")
+        val createdAtMillis = parseCreatedAtMillis(createdAtRaw)
+        val createdAtDisplay = formatCreatedAt(createdAtRaw)
         val rawSource = htmlToCommentPlainText(obj.str("source"))
         val regionSource = obj.str("region_name").removePrefix("发布于").trim()
         val source = rawSource.ifBlank { regionSource }
@@ -236,6 +238,7 @@ object WeiboDetailParser {
             authorVerified = isUserVerified(user),
             textHtml = textHtml,
             textPlain = textPlain,
+            createdAtMillis = createdAtMillis,
             createdAtDisplay = createdAtDisplay,
             source = source,
             likesCount = likesCount,
@@ -454,6 +457,15 @@ object WeiboDetailParser {
             }
         }
         return doc.text().replace("\\n", "\n").trim()
+    }
+
+    private fun parseCreatedAtMillis(raw: String): Long {
+        if (raw.isBlank()) return 0L
+        return runCatching {
+            ZonedDateTime.parse(raw, WEIBO_CREATED_AT_FORMATTER).toInstant().toEpochMilli()
+        }.getOrElse {
+            WeiboFeedParser.parseCreatedAtMillis(raw)
+        }
     }
 
     private fun formatCreatedAt(raw: String): String {

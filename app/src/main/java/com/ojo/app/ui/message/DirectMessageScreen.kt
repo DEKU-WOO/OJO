@@ -47,6 +47,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -75,6 +76,30 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import java.util.concurrent.ConcurrentHashMap
+
+/**
+ * Process-scoped in-memory draft store for direct messages (never persisted; cleared when App exits).
+ */
+private object DirectMessageDraftStore {
+    private val drafts = ConcurrentHashMap<String, String>()
+
+    fun get(peerUid: String): String =
+        if (peerUid.isBlank()) "" else drafts[peerUid].orEmpty()
+
+    fun put(peerUid: String, text: String) {
+        if (peerUid.isBlank()) return
+        if (text.isEmpty()) {
+            drafts.remove(peerUid)
+        } else {
+            drafts[peerUid] = text
+        }
+    }
+
+    fun clear(peerUid: String) {
+        if (peerUid.isNotBlank()) drafts.remove(peerUid)
+    }
+}
 
 private const val TIME_GROUP_GAP_MS = 5 * 60_000L
 private val ChatTimeSameDayFormatter = DateTimeFormatter.ofPattern("HH:mm").withZone(ZoneId.systemDefault())
@@ -111,7 +136,8 @@ fun DirectMessageScreen(
     var isLoadingInitial by remember(peerUid) { mutableStateOf(true) }
     var isLoadingOlder by remember(peerUid) { mutableStateOf(false) }
     var errorMessage by remember(peerUid) { mutableStateOf<String?>(null) }
-    var inputText by remember(peerUid) { mutableStateOf("") }
+    var inputText by remember(peerUid) { mutableStateOf(DirectMessageDraftStore.get(peerUid)) }
+    val latestInputText by rememberUpdatedState(inputText)
     var isSending by remember(peerUid) { mutableStateOf(false) }
     var initialScrollDone by remember(peerUid) { mutableStateOf(false) }
 
@@ -197,6 +223,7 @@ fun DirectMessageScreen(
             isSending = true,
         )
         inputText = ""
+        DirectMessageDraftStore.clear(peerUid)
         isSending = true
         messages = messages + optimistic
         scope.launch {
@@ -212,6 +239,7 @@ fun DirectMessageScreen(
                     messages = messages.filterNot { it.id == tempId }
                     if (inputText.isBlank()) {
                         inputText = text
+                        DirectMessageDraftStore.put(peerUid, text)
                     }
                     isSending = false
                     showHint(err.message ?: "发送失败，请重试")
@@ -224,6 +252,7 @@ fun DirectMessageScreen(
         pollingManager.syncDmReadAnchorAsync()
         OjoAppLogger.setCurrentRoute("messages/chat/$peerUid")
         onDispose {
+            DirectMessageDraftStore.put(peerUid, latestInputText)
             pollingManager.setViewingChatPeer(null)
             pollingManager.syncDmReadAnchorAsync()
         }
@@ -315,7 +344,10 @@ fun DirectMessageScreen(
             ChatComposerBar(
                 text = inputText,
                 isSending = isSending,
-                onTextChange = { inputText = it },
+                onTextChange = { next ->
+                    inputText = next
+                    DirectMessageDraftStore.put(peerUid, next)
+                },
                 onSend = ::sendCurrentMessage,
             )
         },

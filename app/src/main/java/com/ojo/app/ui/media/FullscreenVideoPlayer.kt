@@ -24,6 +24,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import com.ojo.app.ui.theme.LocalOjoHapticsEnabled
 import com.ojo.app.ui.theme.OjoMotion
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
@@ -165,10 +166,14 @@ private data class BubbleOption(
     val valueIndex: Int,
 )
 
-private class CrownHapticController(private val view: View) {
+private class CrownHapticController(
+    private val view: View,
+    private val isEnabled: () -> Boolean,
+) {
     private var lastTickUptimeMs = 0L
 
     fun tick() {
+        if (!isEnabled()) return
         val now = SystemClock.uptimeMillis()
         if (now - lastTickUptimeMs >= 25L) {
             lastTickUptimeMs = now
@@ -177,6 +182,7 @@ private class CrownHapticController(private val view: View) {
     }
 
     fun confirm() {
+        if (!isEnabled()) return
         lastTickUptimeMs = SystemClock.uptimeMillis()
         val code = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             HapticFeedbackConstants.CONFIRM
@@ -187,6 +193,7 @@ private class CrownHapticController(private val view: View) {
     }
 
     fun rowCross() {
+        if (!isEnabled()) return
         val code = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
             HapticFeedbackConstants.TEXT_HANDLE_MOVE
         } else {
@@ -223,7 +230,9 @@ fun FullscreenVideoPlayer(
     val view = LocalView.current
     val density = LocalDensity.current
     val haptic = LocalHapticFeedback.current
-    val crownHaptic = remember(view) { CrownHapticController(view) }
+    val hapticsEnabled = LocalOjoHapticsEnabled.current
+    val latestHapticsEnabled by rememberUpdatedState(hapticsEnabled)
+    val crownHaptic = remember(view) { CrownHapticController(view) { latestHapticsEnabled } }
     val scope = rememberCoroutineScope()
     val activity = remember(context) { context.findActivity() }
     val audioManager = remember(context) {

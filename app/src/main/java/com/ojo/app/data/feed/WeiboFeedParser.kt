@@ -735,6 +735,9 @@ object WeiboFeedParser {
 
         val createdAtRaw = raw.str("created_at", "createdAt")
         val createdAtMillis = parseCreatedAtMillis(createdAtRaw)
+        val regionName = raw.str("region_name", "regionName")
+            .removePrefix("发布于")
+            .trim()
         val source = htmlToPlainText(raw.str("source"))
 
         val retweetedPayload = (raw["retweeted_status"] as? JsonObject)?.let(::parseRetweeted)
@@ -755,6 +758,7 @@ object WeiboFeedParser {
             authorVerifiedReason = authorVerifiedReason,
             createdAtMillis = createdAtMillis,
             createdAtRaw = createdAtRaw,
+            regionName = regionName,
             source = source,
             textHtml = textHtml,
             textPlain = textPlain,

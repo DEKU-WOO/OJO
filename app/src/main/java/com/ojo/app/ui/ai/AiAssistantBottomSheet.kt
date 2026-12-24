@@ -694,24 +694,47 @@ fun AiAssistantBottomSheet(
 
                         val quickPrompts = aiPreferencesState.quickPrompts
                         if (quickPrompts.isNotEmpty()) {
-                            LazyRow(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(top = 8.dp),
-                                contentPadding = PaddingValues(horizontal = 14.dp),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                items(quickPrompts, key = { it.id }) { quick ->
-                                    QuickPromptChip(
-                                        prompt = quick,
-                                        enabled = !isStreaming,
-                                        onClick = {
-                                            sendFollowUp(
-                                                displayLabel = quick.label,
-                                                wirePrompt = quick.prompt,
-                                            )
-                                        },
-                                    )
+                            if (quickPrompts.size <= 4) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(start = 12.dp, end = 12.dp, top = 8.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    quickPrompts.forEach { quick ->
+                                        QuickPromptChip(
+                                            prompt = quick,
+                                            enabled = !isStreaming,
+                                            modifier = Modifier.weight(1f),
+                                            onClick = {
+                                                sendFollowUp(
+                                                    displayLabel = quick.label,
+                                                    wirePrompt = quick.prompt,
+                                                )
+                                            },
+                                        )
+                                    }
+                                }
+                            } else {
+                                LazyRow(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(top = 8.dp),
+                                    contentPadding = PaddingValues(horizontal = 14.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    items(quickPrompts, key = { it.id }) { quick ->
+                                        QuickPromptChip(
+                                            prompt = quick,
+                                            enabled = !isStreaming,
+                                            onClick = {
+                                                sendFollowUp(
+                                                    displayLabel = quick.label,
+                                                    wirePrompt = quick.prompt,
+                                                )
+                                            },
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -1080,23 +1103,29 @@ private fun QuickPromptChip(
     prompt: AiQuickPrompt,
     enabled: Boolean,
     onClick: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     Surface(
         shape = RoundedCornerShape(999.dp),
         color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = if (enabled) 1f else 0.5f),
-        modifier = Modifier
+        modifier = modifier
             .clip(RoundedCornerShape(999.dp))
             .clickable(enabled = enabled, onClick = onClick),
     ) {
-        Text(
-            text = prompt.label,
-            fontSize = 12.sp,
-            fontWeight = FontWeight.Medium,
-            color = MaterialTheme.colorScheme.onSurface.copy(alpha = if (enabled) 1f else 0.5f),
-            maxLines = 1,
-            softWrap = false,
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-        )
+        Box(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = prompt.label,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
+                color = MaterialTheme.colorScheme.onSurface.copy(alpha = if (enabled) 1f else 0.5f),
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
     }
 }
 

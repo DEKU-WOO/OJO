@@ -29,7 +29,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Logout
-import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.FilterAlt
 import androidx.compose.material.icons.outlined.PersonOutline
@@ -433,11 +432,17 @@ fun OjoDrawerContent(
                     contentDescription = "我的点赞",
                 )
             }
-            DrawerPrimaryItem(
-                icon = Icons.Outlined.BookmarkBorder,
+            DrawerPrimaryCustomItem(
                 title = "我的收藏",
                 onClick = { onOpenInteractions(2) },
-            )
+            ) {
+                OjoFavoriteStarIcon(
+                    favorited = false,
+                    size = 21.dp,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    contentDescription = "我的收藏",
+                )
+            }
             DrawerPrimaryItem(
                 icon = Icons.Outlined.FilterAlt,
                 title = "屏蔽词与降噪",

@@ -8,6 +8,7 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.size
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -21,18 +22,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathFillType
 import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
-
-private val DangoWaveGradientColors = listOf(
-    Color(0xFFC084FC),
-    Color(0xFFA855F7),
-    Color(0xFF7C3AED),
-)
 
 private const val DANGO_COUNT = 4
 private const val PHASE_STEP_RAD = 1.45f // ~83 degrees between adjacent dangos for continuous S-wave
@@ -50,6 +46,14 @@ fun OjoDangoWaveLoadingIndicator(
     compact: Boolean = false,
     progress: Float? = null,
 ) {
+    val primaryColor = MaterialTheme.colorScheme.primary
+    val gradientColors = remember(primaryColor) {
+        listOf(
+            lerp(primaryColor, Color.White, 0.28f),
+            primaryColor,
+            lerp(primaryColor, Color.Black, 0.18f),
+        )
+    }
     val totalWidth = if (compact) 46.dp else 66.dp
     val totalHeight = if (compact) 18.dp else 28.dp
     val dangoWidthDp = if (compact) 9.5.dp else 13.5.dp
@@ -165,7 +169,7 @@ fun OjoDangoWaveLoadingIndicator(
             )
 
             val brush = Brush.linearGradient(
-                colors = DangoWaveGradientColors,
+                colors = gradientColors,
                 start = Offset(-halfW, -halfH),
                 end = Offset(halfW, halfH),
             )

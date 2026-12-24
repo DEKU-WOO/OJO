@@ -67,13 +67,28 @@ data class RepostBucketState(
 data class FloorThreadState(
     val rootComment: WeiboCommentItem,
     val replies: List<WeiboCommentItem> = emptyList(),
+    val sortAscending: Boolean = true,
     val nextMaxId: Long = 0L,
     val nextMaxIdType: Int = 0,
     val hasMore: Boolean = false,
     val isLoading: Boolean = false,
     val isLoadingMore: Boolean = false,
     val errorMessage: String? = null,
-)
+) {
+    val sortedReplies: List<WeiboCommentItem>
+        get() = if (sortAscending) {
+            replies.sortedWith(
+                compareBy<WeiboCommentItem> {
+                    if (it.createdAtMillis > 0L) it.createdAtMillis else Long.MAX_VALUE
+                }.thenBy { it.id.toLongOrNull() ?: Long.MAX_VALUE },
+            )
+        } else {
+            replies.sortedWith(
+                compareByDescending<WeiboCommentItem> { it.createdAtMillis }
+                    .thenByDescending { it.id.toLongOrNull() ?: 0L },
+            )
+        }
+}
 
 sealed interface InlineComposerTarget {
     val inFloorSheet: Boolean
@@ -597,6 +612,15 @@ class PostDetailViewModel(
                 }
                 _toastEvents.tryEmit(t.message ?: "加载更多回复失败")
             }
+        }
+    }
+
+    fun toggleFloorSortOrder() {
+        _uiState.update { state ->
+            val current = state.activeFloorSheet ?: return@update state
+            state.copy(
+                activeFloorSheet = current.copy(sortAscending = !current.sortAscending),
+            )
         }
     }
 

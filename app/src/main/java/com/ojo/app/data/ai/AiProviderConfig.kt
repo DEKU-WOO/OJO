@@ -138,23 +138,23 @@ data class AiQuickPrompt(
         val defaults: List<AiQuickPrompt> = listOf(
             AiQuickPrompt(
                 id = "default_summary",
-                label = "📝 总结吃瓜",
-                prompt = "请用简洁清晰的要点总结核心事件、各方立场与关键背景信息，并在末尾给出【神评推荐】。",
+                label = "📝 总结",
+                prompt = "请用简洁清晰的要点总结这条微博的核心事件、各方立场与关键背景信息。",
             ),
             AiQuickPrompt(
-                id = "default_reply",
-                label = "💬 高情商神评",
-                prompt = "请结合当前微博语境和热评氛围，给我 3 条自然、不油腻、有梗的高情商短评候选，统一放在【神评推荐】下按 1. 2. 3. 列出。",
+                id = "default_wiki",
+                label = "💡 科普",
+                prompt = "请结合微博语境，用通俗易懂的方式科普这条内容涉及的背景知识、专业概念、网络热梗或事件脉络。",
             ),
             AiQuickPrompt(
                 id = "default_fact_check",
-                label = "🔍 事实核查",
-                prompt = "请客观分析内容里的关键陈述，指出哪些信息需要核实、可能存在的逻辑漏洞或片面视角。",
+                label = "🔍 求证",
+                prompt = "请侧重信源核查与辟谣，客观分析这条微博中的关键陈述，指出可信度、可能存在的断章取义、旧闻翻炒或逻辑漏洞，并说明需要核实的要点。",
             ),
             AiQuickPrompt(
-                id = "default_translate",
-                label = "🌐 翻译成中文",
-                prompt = "请把内容中的外文或网络缩写自然准确地翻译成地道简体中文，并简要解释专有名词或梗。",
+                id = "default_reply",
+                label = "💬 神评",
+                prompt = "请结合当前微博语境和热评氛围，给我 3 条自然、不油腻、有梗的高情商短评候选，统一放在【神评推荐】下按 1. 2. 3. 列出。",
             ),
         )
     }

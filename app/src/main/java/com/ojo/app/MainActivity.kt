@@ -82,6 +82,12 @@ class MainActivity : ComponentActivity() {
             val themeMode by themePreferences.themeMode.collectAsStateWithLifecycle(
                 initialValue = ThemeMode.SYSTEM,
             )
+            val useDynamicColor by themePreferences.useDynamicColor.collectAsStateWithLifecycle(
+                initialValue = false,
+            )
+            val hapticsEnabled by themePreferences.hapticsEnabled.collectAsStateWithLifecycle(
+                initialValue = true,
+            )
             val cacheConfig by cachePreferences.cacheConfig.collectAsStateWithLifecycle(
                 initialValue = CacheConfig(),
             )
@@ -132,7 +138,15 @@ class MainActivity : ComponentActivity() {
                 )
             }
 
-            OjoTheme(darkTheme = darkTheme) {
+            OjoTheme(
+                darkTheme = darkTheme,
+                useDynamicColor = useDynamicColor,
+                hapticsEnabled = hapticsEnabled,
+            ) {
+                val activeBgArgb = MaterialTheme.colorScheme.background.toArgb()
+                SideEffect {
+                    window.setBackgroundDrawable(ColorDrawable(activeBgArgb))
+                }
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -153,6 +167,8 @@ class MainActivity : ComponentActivity() {
                                 postChangeBus = postChangeBus,
                                 feedPreferences = feedPreferences,
                                 themeMode = themeMode,
+                                useDynamicColor = useDynamicColor,
+                                hapticsEnabled = hapticsEnabled,
                                 mediaQualityConfig = mediaQualityConfig,
                                 currentNetworkType = currentNetworkType,
                                 cacheConfig = cacheConfig,
@@ -166,6 +182,18 @@ class MainActivity : ComponentActivity() {
                                     OjoAppLogger.i("Theme", "切换外观主题 -> ${mode.label}")
                                     scope.launch {
                                         themePreferences.setThemeMode(mode)
+                                    }
+                                },
+                                onSetUseDynamicColor = { enabled ->
+                                    OjoAppLogger.i("Theme", "动态取色 -> $enabled")
+                                    scope.launch {
+                                        themePreferences.setUseDynamicColor(enabled)
+                                    }
+                                },
+                                onSetHapticsEnabled = { enabled ->
+                                    OjoAppLogger.i("Settings", "触觉反馈 -> $enabled")
+                                    scope.launch {
+                                        themePreferences.setHapticsEnabled(enabled)
                                     }
                                 },
                                 onSelectFeedImageQuality = { policy ->

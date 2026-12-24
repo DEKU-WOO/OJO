@@ -601,7 +601,20 @@ class AiPreferencesRepository(private val context: Context) {
         val parsed = runCatching {
             json.decodeFromString<List<AiQuickPrompt>>(raw)
         }.getOrNull() ?: return AiQuickPrompt.defaults
-        return parsed.filter { it.label.isNotBlank() && it.prompt.isNotBlank() }
+        val valid = parsed.filter { it.label.isNotBlank() && it.prompt.isNotBlank() }
+        if (valid.isEmpty()) return AiQuickPrompt.defaults
+        // Migrate untouched legacy default quick prompts seamlessly to the new concise 4-chip preset
+        val legacyDefaultIds = setOf(
+            "default_summary",
+            "default_reply",
+            "default_fact_check",
+            "default_translate",
+        )
+        val isLegacyDefaults = valid.size == 4 &&
+            valid.all { it.id in legacyDefaultIds } &&
+            valid.any { it.id == "default_translate" }
+        if (isLegacyDefaults) return AiQuickPrompt.defaults
+        return valid
     }
 
     companion object {

@@ -64,7 +64,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCopy
@@ -73,7 +72,6 @@ import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Repeat
 import androidx.compose.material.icons.outlined.SentimentSatisfied
-import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
@@ -85,6 +83,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
@@ -165,6 +164,7 @@ import com.ojo.app.ui.components.rememberOjoSelectionController
 import com.ojo.app.ui.components.OjoStatusBarScrim
 import com.ojo.app.ui.components.rememberStableStatusBarHeight
 import com.ojo.app.ui.components.stableStatusBarsPadding
+import com.ojo.app.ui.components.OjoFavoriteStarIcon
 import com.ojo.app.ui.components.OjoThumbUpIcon
 import com.ojo.app.ui.components.OjoVerifiedBadge
 import com.ojo.app.ui.components.FEED_GALLERY_MAX_ITEM_HEIGHT
@@ -173,12 +173,14 @@ import com.ojo.app.ui.components.PostMediaCard
 import com.ojo.app.ui.components.RepostBlock
 import com.ojo.app.ui.components.resolveGalleryItemHeight
 import com.ojo.app.ui.components.formatCount
-import com.ojo.app.ui.components.formatRelativeTime
+import com.ojo.app.ui.components.formatExactPostTime
+import com.ojo.app.ui.components.formatPostMetaLine
 import com.ojo.app.ui.components.LocalOnOpenWebUrl
 import com.ojo.app.ui.components.LocalOnTopicClick
 import com.ojo.app.ui.components.highlightWeiboText
 import com.ojo.app.ui.components.weiboLinkInlineContent
 import com.ojo.app.ui.components.rememberDisplayCornerRadius
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
@@ -276,10 +278,30 @@ fun PostDetailScreen(
         viewModel.dismissInlineComposer(saveDraft = true)
     }
 
+    var shortHintDismissJob by remember { mutableStateOf<Job?>(null) }
+
     fun showMessage(msg: String) {
+        shortHintDismissJob?.cancel()
+        shortHintDismissJob = null
         scope.launch {
             snackbarHostState.currentSnackbarData?.dismiss()
             snackbarHostState.showSnackbar(msg)
+        }
+    }
+
+    fun showShortHint(msg: String) {
+        shortHintDismissJob?.cancel()
+        shortHintDismissJob = scope.launch {
+            snackbarHostState.currentSnackbarData?.dismiss()
+            val showJob = launch {
+                snackbarHostState.showSnackbar(
+                    message = msg,
+                    duration = SnackbarDuration.Indefinite,
+                )
+            }
+            delay(1_500L)
+            snackbarHostState.currentSnackbarData?.dismiss()
+            showJob.cancel()
         }
     }
 
@@ -560,10 +582,17 @@ fun PostDetailScreen(
                                 DetailPostActionRow(
                                     post = post,
                                     activeTab = uiState.activeTab,
-                                    onShortPressRepost = { switchTabPreservingAnchor(DetailTab.REPOSTS) },
+                                    onShortPressRepost = {
+                                        switchTabPreservingAnchor(DetailTab.REPOSTS)
+                                        showShortHint("长按进行转发")
+                                    },
                                     onLongPressRepost = { viewModel.openPostRepostComposer() },
-                                    onShortPressComment = { switchTabPreservingAnchor(DetailTab.COMMENTS) },
+                                    onShortPressComment = {
+                                        switchTabPreservingAnchor(DetailTab.COMMENTS)
+                                        showShortHint("长按发表评论")
+                                    },
                                     onLongPressComment = { viewModel.openPostCommentComposer() },
+                                    onShortPressLike = { showShortHint("长按点赞") },
                                     onLongPressLike = { viewModel.toggleLike() },
                                     onToggleFavorite = { viewModel.toggleFavorite() },
                                     onLongImageSharePlaceholder = {
@@ -673,12 +702,14 @@ fun PostDetailScreen(
                                                 comment.authorId == uiState.currentUid
                                             DetailCommentRow(
                                                 comment = comment,
+                                                postAuthorId = post.authorId,
                                                 canDelete = canDelete,
                                                 showPreviewThread = true,
                                                 inlineComposer = if (isCommentInlineExpanded) activeComposer else null,
                                                 onOpenFloorThread = { viewModel.openFloorThread(comment) },
                                                 onOpenUserProfile = onOpenUserProfile,
                                                 onDeleteClick = { viewModel.requestDeleteComment(comment) },
+                                                onShortPressHint = ::showShortHint,
                                                 onLongPressReply = {
                                                     viewModel.openReplyComposer(
                                                         rootCommentId = comment.id,
@@ -911,6 +942,7 @@ fun PostDetailScreen(
                 sourcePost = uiState.post,
                 aiEngineMode = aiEngineMode,
                 inlineComposer = floorInlineComposer,
+                onToggleSortOrder = viewModel::toggleFloorSortOrder,
                 onCloseClick = { dismissSubCommentSheet() },
                 onDeleteClick = viewModel::requestDeleteComment,
                 onOpenUserProfile = { targetUid ->
@@ -1070,9 +1102,16 @@ private fun DetailPostHeaderBody(
             runCatching { DetailJson.decodeFromString<RetweetedPostPayload>(raw) }.getOrNull()
         }
     }
-    val timeAndSource = remember(post.createdAtMillis, post.createdAtRaw, post.source) {
-        val timeText = formatRelativeTime(post.createdAtMillis, post.createdAtRaw)
-        if (post.source.isNotBlank()) "$timeText · 来自 ${post.source}" else timeText
+    val timeAndSource = remember(post.createdAtMillis, post.createdAtRaw, post.regionName, post.source) {
+        formatPostMetaLine(
+            createdAtMillis = post.createdAtMillis,
+            createdAtRaw = post.createdAtRaw,
+            regionName = post.regionName,
+            source = post.source,
+        )
+    }
+    val exactTimeText = remember(post.createdAtMillis, post.createdAtRaw) {
+        formatExactPostTime(post.createdAtMillis, post.createdAtRaw)
     }
 
     Column(
@@ -1163,6 +1202,11 @@ private fun DetailPostHeaderBody(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(4.dp))
+                        .clickable {
+                            onHint("发布时间：$exactTimeText")
+                        },
                 )
             }
         }
@@ -1263,6 +1307,7 @@ private fun DetailPostActionRow(
     onLongPressRepost: () -> Unit,
     onShortPressComment: () -> Unit,
     onLongPressComment: () -> Unit,
+    onShortPressLike: () -> Unit,
     onLongPressLike: () -> Unit,
     onToggleFavorite: () -> Unit,
     onLongImageSharePlaceholder: () -> Unit,
@@ -1312,7 +1357,7 @@ private fun DetailPostActionRow(
         DetailDualModeActionCustomButton(
             label = if (post.attitudesCount > 0) formatCount(post.attitudesCount) else "赞",
             tint = postLikeTint,
-            onShortClick = null,
+            onShortClick = onShortPressLike,
             onLongClick = onLongPressLike,
             modifier = Modifier.weight(1f),
         ) {
@@ -1334,15 +1379,9 @@ private fun DetailPostActionRow(
                 .padding(vertical = 8.dp),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(
-                imageVector = if (post.favorited) Icons.Rounded.Bookmark else Icons.Outlined.BookmarkBorder,
-                contentDescription = if (post.favorited) "取消收藏" else "收藏",
-                tint = if (post.favorited) {
-                    MaterialTheme.colorScheme.primary
-                } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant
-                },
-                modifier = Modifier.size(19.5.dp),
+            OjoFavoriteStarIcon(
+                favorited = post.favorited,
+                size = 19.5.dp,
             )
         }
 
@@ -1498,12 +1537,14 @@ private fun CommentSortCapsule(
 @Composable
 private fun DetailCommentRow(
     comment: WeiboCommentItem,
+    postAuthorId: String,
     canDelete: Boolean,
     showPreviewThread: Boolean,
     inlineComposer: InlineComposerState?,
     onOpenFloorThread: (() -> Unit)?,
     onOpenUserProfile: (String) -> Unit,
     onDeleteClick: () -> Unit,
+    onShortPressHint: (String) -> Unit,
     onLongPressReply: () -> Unit,
     onLongPressRepost: () -> Unit,
     onLongPressCopy: () -> Unit,
@@ -1612,6 +1653,21 @@ private fun DetailCommentRow(
                     if (comment.authorVerified) {
                         OjoVerifiedBadge(size = 13.dp)
                     }
+                    if (postAuthorId.isNotBlank() && comment.authorId == postAuthorId) {
+                        Surface(
+                            shape = RoundedCornerShape(4.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer,
+                        ) {
+                            Text(
+                                text = "博主",
+                                fontSize = 10.sp,
+                                lineHeight = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                            )
+                        }
+                    }
                 }
                 if (metaText.isNotBlank()) {
                     Text(
@@ -1690,6 +1746,7 @@ private fun DetailCommentRow(
             CommentFourButtonBar(
                 likesCount = comment.likesCount,
                 liked = comment.liked,
+                onShortPressHint = onShortPressHint,
                 onLongPressReply = onLongPressReply,
                 onLongPressRepost = onLongPressRepost,
                 onLongPressCopy = onLongPressCopy,
@@ -1774,6 +1831,7 @@ private fun DetailCommentRow(
 private fun CommentFourButtonBar(
     likesCount: Int,
     liked: Boolean,
+    onShortPressHint: (String) -> Unit,
     onLongPressReply: () -> Unit,
     onLongPressRepost: () -> Unit,
     onLongPressCopy: () -> Unit,
@@ -1790,23 +1848,27 @@ private fun CommentFourButtonBar(
             icon = Icons.Outlined.ChatBubbleOutline,
             label = "回复",
             tint = muted,
+            onShortClick = { onShortPressHint("长按回复") },
             onLongClick = onLongPressReply,
         )
         CommentMiniActionButton(
             icon = Icons.Outlined.Repeat,
             label = "转发",
             tint = muted,
+            onShortClick = { onShortPressHint("长按转发") },
             onLongClick = onLongPressRepost,
         )
         CommentMiniActionButton(
             icon = Icons.Outlined.ContentCopy,
             label = "复制",
             tint = muted,
+            onShortClick = { onShortPressHint("长按复制") },
             onLongClick = onLongPressCopy,
         )
         CommentMiniCustomActionButton(
             label = if (likesCount > 0) formatCount(likesCount) else "赞",
             tint = if (liked) accent else muted,
+            onShortClick = { onShortPressHint("长按点赞") },
             onLongClick = onLongPressLike,
         ) {
             OjoThumbUpIcon(
@@ -1823,11 +1885,13 @@ private fun CommentMiniActionButton(
     icon: ImageVector,
     label: String,
     tint: Color,
+    onShortClick: () -> Unit,
     onLongClick: () -> Unit,
 ) {
     CommentMiniCustomActionButton(
         label = label,
         tint = tint,
+        onShortClick = onShortClick,
         onLongClick = onLongClick,
     ) {
         Icon(
@@ -1843,6 +1907,7 @@ private fun CommentMiniActionButton(
 private fun CommentMiniCustomActionButton(
     label: String,
     tint: Color,
+    onShortClick: () -> Unit,
     onLongClick: () -> Unit,
     iconContent: @Composable () -> Unit,
 ) {
@@ -1850,7 +1915,7 @@ private fun CommentMiniCustomActionButton(
         modifier = Modifier
             .clip(RoundedCornerShape(8.dp))
             .ojoDualModeGestures(
-                onShortClick = null,
+                onShortClick = onShortClick,
                 onLongClick = onLongClick,
             )
             .padding(horizontal = 6.dp, vertical = 4.dp),
@@ -2288,6 +2353,7 @@ private fun FloorThreadSheetContent(
     sourcePost: PostEntity?,
     aiEngineMode: AiEngineMode,
     inlineComposer: InlineComposerState?,
+    onToggleSortOrder: () -> Unit,
     onCloseClick: () -> Unit,
     onDeleteClick: (WeiboCommentItem) -> Unit,
     onOpenUserProfile: (String) -> Unit,
@@ -2310,8 +2376,28 @@ private fun FloorThreadSheetContent(
     val listState = rememberLazyListState()
     val floorScope = rememberCoroutineScope()
     val floorSelectionController = rememberOjoSelectionController()
+    val floorSnackbarHostState = remember { SnackbarHostState() }
+    var floorHintJob by remember { mutableStateOf<Job?>(null) }
+    val postAuthorId = sourcePost?.authorId.orEmpty()
+    val sortedReplies = remember(state.replies, state.sortAscending) { state.sortedReplies }
     val aiEnabled = LocalAiEnabled.current
     val aiSelectionAskTrigger = LocalAiSelectionAskTrigger.current
+
+    fun showFloorShortHint(msg: String) {
+        floorHintJob?.cancel()
+        floorHintJob = floorScope.launch {
+            floorSnackbarHostState.currentSnackbarData?.dismiss()
+            val showJob = launch {
+                floorSnackbarHostState.showSnackbar(
+                    message = msg,
+                    duration = SnackbarDuration.Indefinite,
+                )
+            }
+            delay(1_500L)
+            floorSnackbarHostState.currentSnackbarData?.dismiss()
+            showJob.cancel()
+        }
+    }
 
     LaunchedEffect(listState.isScrollInProgress) {
         if (listState.isScrollInProgress) {
@@ -2340,12 +2426,15 @@ private fun FloorThreadSheetContent(
             aiSelectionAskTrigger?.invoke(selectedText, sourcePost)
         },
     ) {
-    Column(
+    Box(
         modifier = Modifier
             .fillMaxWidth()
             .fillMaxHeight(0.84f)
             .imePadding()
             .navigationBarsPadding(),
+    ) {
+    Column(
+        modifier = Modifier.fillMaxSize(),
     ) {
         Row(
             modifier = Modifier
@@ -2354,12 +2443,32 @@ private fun FloorThreadSheetContent(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            Text(
-                text = "评论回复 (${maxOf(state.rootComment.totalReplyCount, state.replies.size)})",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.onSurface,
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = "评论回复 (${maxOf(state.rootComment.totalReplyCount, state.replies.size)})",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .clickable(onClick = onToggleSortOrder),
+                ) {
+                    Text(
+                        text = if (state.sortAscending) "正序" else "倒序",
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
+                    )
+                }
+            }
             IconButton(onClick = onCloseClick) {
                 Icon(
                     imageVector = Icons.Outlined.Close,
@@ -2390,12 +2499,14 @@ private fun FloorThreadSheetContent(
                 ) {
                     DetailCommentRow(
                         comment = state.rootComment.copy(previewReplies = emptyList(), totalReplyCount = 0),
+                        postAuthorId = postAuthorId,
                         canDelete = canDeleteRoot,
                         showPreviewThread = false,
                         inlineComposer = if (rootComposerExpanded) inlineComposer else null,
                         onOpenFloorThread = null,
                         onOpenUserProfile = onOpenUserProfile,
                         onDeleteClick = { onDeleteClick(state.rootComment) },
+                        onShortPressHint = ::showFloorShortHint,
                         onLongPressReply = { onLongPressReply(state.rootComment) },
                         onLongPressRepost = { onLongPressRepost(state.rootComment) },
                         onLongPressCopy = { onLongPressCopy(state.rootComment) },
@@ -2435,7 +2546,7 @@ private fun FloorThreadSheetContent(
 
                 else -> {
                     items(
-                        items = state.replies,
+                        items = sortedReplies,
                         key = { "floor_child_${it.id}" },
                     ) { child ->
                         val childComposerExpanded = inlineComposer != null && when (val t = inlineComposer.target) {
@@ -2446,12 +2557,14 @@ private fun FloorThreadSheetContent(
                         val canDeleteChild = currentUid.isNotBlank() && child.authorId == currentUid
                         DetailCommentRow(
                             comment = child.copy(previewReplies = emptyList(), totalReplyCount = 0),
+                            postAuthorId = postAuthorId,
                             canDelete = canDeleteChild,
                             showPreviewThread = false,
                             inlineComposer = if (childComposerExpanded) inlineComposer else null,
                             onOpenFloorThread = null,
                             onOpenUserProfile = onOpenUserProfile,
                             onDeleteClick = { onDeleteClick(child) },
+                            onShortPressHint = ::showFloorShortHint,
                             onLongPressReply = { onLongPressReply(child) },
                             onLongPressRepost = { onLongPressRepost(child) },
                             onLongPressCopy = { onLongPressCopy(child) },
@@ -2476,6 +2589,14 @@ private fun FloorThreadSheetContent(
                 }
             }
         }
+    }
+    Box(
+        modifier = Modifier
+            .align(Alignment.BottomCenter)
+            .padding(bottom = 12.dp),
+    ) {
+        OjoSnackbarHost(hostState = floorSnackbarHostState)
+    }
     }
     }
 }

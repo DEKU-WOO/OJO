@@ -3,6 +3,7 @@ package com.ojo.app.ui.settings
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -62,6 +63,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -139,6 +141,8 @@ fun OjoSettingsScreen(
     feedRepository: FeedRepository,
     backupRepository: BackupRepository,
     themeMode: ThemeMode,
+    useDynamicColor: Boolean,
+    hapticsEnabled: Boolean,
     mediaQualityConfig: MediaQualityConfig,
     currentNetworkType: OjoNetworkType,
     cacheConfig: CacheConfig,
@@ -148,6 +152,8 @@ fun OjoSettingsScreen(
     aiHealthChecker: AiHealthChecker,
     updateManager: AppUpdateManager,
     onSelectThemeMode: (ThemeMode) -> Unit,
+    onSetUseDynamicColor: (Boolean) -> Unit,
+    onSetHapticsEnabled: (Boolean) -> Unit,
     onSelectFeedImageQuality: (FeedImageQualityPolicy) -> Unit,
     onSelectVideoQuality: (VideoQualityPolicy) -> Unit,
     onSelectVideoAutoPlay: (VideoAutoPlayPolicy) -> Unit,
@@ -235,7 +241,11 @@ fun OjoSettingsScreen(
                 SettingsPage.APPEARANCE -> {
                     SettingsAppearancePage(
                         themeMode = themeMode,
+                        useDynamicColor = useDynamicColor,
+                        hapticsEnabled = hapticsEnabled,
                         onSelectThemeMode = onSelectThemeMode,
+                        onSetUseDynamicColor = onSetUseDynamicColor,
+                        onSetHapticsEnabled = onSetHapticsEnabled,
                         onShowHint = showHint,
                         onBack = handleBack,
                     )
@@ -451,10 +461,15 @@ private fun SettingsCategoryRow(
 @Composable
 private fun SettingsAppearancePage(
     themeMode: ThemeMode,
+    useDynamicColor: Boolean,
+    hapticsEnabled: Boolean,
     onSelectThemeMode: (ThemeMode) -> Unit,
+    onSetUseDynamicColor: (Boolean) -> Unit,
+    onSetHapticsEnabled: (Boolean) -> Unit,
     onShowHint: (String) -> Unit,
     onBack: () -> Unit,
 ) {
+    val supportsDynamicColor = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -511,7 +526,11 @@ private fun SettingsAppearancePage(
 
         ReadYouSettingItem(
             title = "当前配色方案",
-            subtitle = "${themeMode.label} · ${themeMode.subtitle}",
+            subtitle = if (useDynamicColor && supportsDynamicColor) {
+                "${themeMode.label} · 跟随系统壁纸动态取色"
+            } else {
+                "${themeMode.label} · 梦幻紫双色板（${themeMode.subtitle}）"
+            },
             onClick = {
                 val next = when (themeMode) {
                     ThemeMode.SYSTEM -> ThemeMode.LIGHT
@@ -522,10 +541,73 @@ private fun SettingsAppearancePage(
             },
         )
 
-        ReadYouSettingItem(
-            title = "动态取色已锁定关闭",
-            subtitle = "全局固定梦幻紫双色板（浅色 #FFF7FC / 深色 #140A19，强调 #AF52DE）与水墨桌面图标，不随壁纸变色",
-            onClick = { onShowHint("OJO 全局锁定梦幻紫双色板，已禁用 Dynamic Color") },
+        ReadYouSwitchSettingItem(
+            title = "动态取色",
+            subtitle = if (supportsDynamicColor) {
+                "开启后跟随系统壁纸生成配色（仅影响应用内配色，不影响水墨桌面图标）"
+            } else {
+                "仅 Android 12 及以上系统支持，当前保持默认梦幻紫配色"
+            },
+            checked = useDynamicColor && supportsDynamicColor,
+            enabled = supportsDynamicColor,
+            onCheckedChange = { enabled ->
+                if (supportsDynamicColor) {
+                    onSetUseDynamicColor(enabled)
+                } else {
+                    onShowHint("当前系统版本低于 Android 12，不支持动态取色")
+                }
+            },
+        )
+
+        Spacer(modifier = Modifier.height(10.dp))
+        SettingsSectionLabel(text = "交互反馈")
+
+        ReadYouSwitchSettingItem(
+            title = "触觉反馈",
+            subtitle = "长按互动、下拉刷新越阈与手势操作时的轻震反馈，关闭后全局静默",
+            checked = hapticsEnabled,
+            enabled = true,
+            onCheckedChange = onSetHapticsEnabled,
+        )
+    }
+}
+
+@Composable
+private fun ReadYouSwitchSettingItem(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    enabled: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(enabled = enabled) { onCheckedChange(!checked) }
+            .padding(horizontal = 24.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                fontSize = 16.sp,
+                lineHeight = 22.sp,
+                fontWeight = FontWeight.Medium,
+                color = MaterialTheme.colorScheme.onSurface.copy(alpha = if (enabled) 1f else 0.45f),
+            )
+            Spacer(modifier = Modifier.height(3.dp))
+            Text(
+                text = subtitle,
+                fontSize = 13.sp,
+                lineHeight = 18.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = if (enabled) 1f else 0.45f),
+            )
+        }
+        Spacer(modifier = Modifier.width(16.dp))
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            enabled = enabled,
         )
     }
 }

@@ -21,6 +21,7 @@ data class WeiboCommentItem(
     val authorVerified: Boolean = false,
     val textHtml: String = "",
     val textPlain: String,
+    val createdAtMillis: Long = 0L,
     val createdAtDisplay: String = "",
     val source: String = "",
     val likesCount: Int = 0,
@@ -53,6 +54,7 @@ data class WeiboRepostItem(
     val authorVerified: Boolean = false,
     val textHtml: String = "",
     val textPlain: String,
+    val createdAtMillis: Long = 0L,
     val createdAtDisplay: String = "",
     val source: String = "",
 )

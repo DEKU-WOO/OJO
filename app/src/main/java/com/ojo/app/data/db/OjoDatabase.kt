@@ -25,7 +25,7 @@ import com.ojo.app.data.db.entity.ReadingAnchorEntity
         BlockRuleEntity::class,
         MessageReadStateEntity::class,
     ],
-    version = 3,
+    version = 4,
     exportSchema = false,
 )
 abstract class OjoDatabase : RoomDatabase() {
@@ -62,6 +62,12 @@ abstract class OjoDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE posts ADD COLUMN regionName TEXT NOT NULL DEFAULT ''")
+            }
+        }
+
         @Volatile
         private var instance: OjoDatabase? = null
 
@@ -72,7 +78,7 @@ abstract class OjoDatabase : RoomDatabase() {
                     OjoDatabase::class.java,
                     DATABASE_NAME,
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                     .fallbackToDestructiveMigration()
                     .build()
                     .also { instance = it }

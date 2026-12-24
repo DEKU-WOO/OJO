@@ -32,16 +32,15 @@ import androidx.compose.foundation.text.InlineTextContent
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.text.appendInlineContent
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Repeat
 import androidx.compose.material.icons.outlined.UnfoldMore
 import androidx.compose.material.icons.outlined.VolumeOff
 import androidx.compose.material.icons.outlined.VolumeUp
-import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Replay
@@ -56,6 +55,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -99,6 +99,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import coil3.compose.AsyncImage
+import coil3.request.CachePolicy
 import coil3.request.ImageRequest
 import coil3.request.allowRgb565
 import com.ojo.app.data.db.entity.PostEntity
@@ -134,6 +135,8 @@ val LocalOnOpenWebUrl = compositionLocalOf<((String) -> Unit)?> { null }
 private val HighlightTokenRegex = Regex("(#[^#\\s]+#|@[\\u4e00-\\u9fa5A-Za-z0-9_-]+)")
 private val ShortDateTimeFormatter: DateTimeFormatter =
     DateTimeFormatter.ofPattern("MM-dd HH:mm").withZone(ZoneId.systemDefault())
+private val ExactDateTimeFormatter: DateTimeFormatter =
+    DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss").withZone(ZoneId.systemDefault())
 
 /**
  * Read You borderless airy feed item backed by real Room [PostEntity]:
@@ -196,9 +199,13 @@ fun FeedPostItem(
     val retweeted = remember(post.retweetedJson) {
         FeedPostRenderCache.decodeRetweeted(post.retweetedJson)
     }
-    val timeAndSource = remember(post.createdAtMillis, post.createdAtRaw, post.source) {
-        val timeText = formatRelativeTime(post.createdAtMillis, post.createdAtRaw)
-        if (post.source.isNotBlank()) "$timeText · ${post.source}" else timeText
+    val timeAndSource = remember(post.createdAtMillis, post.createdAtRaw, post.regionName, post.source) {
+        formatPostMetaLine(
+            createdAtMillis = post.createdAtMillis,
+            createdAtRaw = post.createdAtRaw,
+            regionName = post.regionName,
+            source = post.source,
+        )
     }
 
     Column(
@@ -509,15 +516,9 @@ fun FeedPostItem(
                         .padding(6.dp),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(
-                        imageVector = if (post.favorited) Icons.Rounded.Bookmark else Icons.Outlined.BookmarkBorder,
-                        contentDescription = if (post.favorited) "取消收藏" else "收藏",
-                        tint = if (post.favorited) {
-                            MaterialTheme.colorScheme.primary
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        },
-                        modifier = Modifier.size(18.5.dp),
+                    OjoFavoriteStarIcon(
+                        favorited = post.favorited,
+                        size = 18.5.dp,
                     )
                 }
             }
@@ -1356,39 +1357,81 @@ internal fun FallbackMediaAsyncImage(
 ) {
     val context = LocalContext.current
     var attemptIndex by remember(candidates) { mutableIntStateOf(0) }
+    var retrySeed by remember(candidates) { mutableIntStateOf(0) }
+    var allFailed by remember(candidates) { mutableStateOf(candidates.isEmpty()) }
     val activeUrlState = remember(candidates) {
         mutableStateOf(candidates.firstOrNull().orEmpty())
     }
     val currentUrl = activeUrlState.value
-    if (currentUrl.isNotBlank()) {
-        AsyncImage(
-            model = remember(currentUrl, context) {
-                ImageRequest.Builder(context)
-                    .data(currentUrl)
-                    .allowRgb565(false)
-                    .build()
-            },
-            contentDescription = contentDescription,
-            contentScale = contentScale,
-            onSuccess = { success ->
-                val img = success.result.image
-                if (img.width <= 2 || img.height <= 2) {
-                    val nextIndex = attemptIndex + 1
-                    if (nextIndex < candidates.size) {
-                        attemptIndex = nextIndex
-                        activeUrlState.value = candidates[nextIndex]
-                    }
-                }
-            },
-            onError = {
-                val nextIndex = attemptIndex + 1
-                if (nextIndex < candidates.size) {
-                    attemptIndex = nextIndex
-                    activeUrlState.value = candidates[nextIndex]
-                }
-            },
-            modifier = modifier,
-        )
+
+    Box(
+        modifier = modifier,
+        contentAlignment = Alignment.Center,
+    ) {
+        if (currentUrl.isNotBlank() && !allFailed) {
+            key(retrySeed) {
+                AsyncImage(
+                    model = remember(currentUrl, retrySeed, context) {
+                        ImageRequest.Builder(context)
+                            .data(currentUrl)
+                            .allowRgb565(false)
+                            .apply {
+                                if (retrySeed > 0) {
+                                    memoryCachePolicy(CachePolicy.WRITE_ONLY)
+                                    diskCachePolicy(CachePolicy.WRITE_ONLY)
+                                }
+                            }
+                            .build()
+                    },
+                    contentDescription = contentDescription,
+                    contentScale = contentScale,
+                    onSuccess = { success ->
+                        val img = success.result.image
+                        if (img.width <= 2 || img.height <= 2) {
+                            val nextIndex = attemptIndex + 1
+                            if (nextIndex < candidates.size) {
+                                attemptIndex = nextIndex
+                                activeUrlState.value = candidates[nextIndex]
+                            } else {
+                                allFailed = true
+                            }
+                        }
+                    },
+                    onError = {
+                        val nextIndex = attemptIndex + 1
+                        if (nextIndex < candidates.size) {
+                            attemptIndex = nextIndex
+                            activeUrlState.value = candidates[nextIndex]
+                        } else {
+                            allFailed = true
+                        }
+                    },
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+        }
+
+        if (allFailed || currentUrl.isBlank()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                    .clickable(enabled = candidates.isNotEmpty()) {
+                        attemptIndex = 0
+                        activeUrlState.value = candidates.firstOrNull().orEmpty()
+                        allFailed = false
+                        retrySeed += 1
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Refresh,
+                    contentDescription = "重新加载图片",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+                    modifier = Modifier.size(22.dp),
+                )
+            }
+        }
     }
 }
 
@@ -1487,6 +1530,31 @@ internal fun formatRelativeTime(createdAtMillis: Long, rawFallback: String): Str
         diffSec < 86_400L -> "${diffSec / 3_600L}小时前"
         else -> ShortDateTimeFormatter.format(Instant.ofEpochMilli(createdAtMillis))
     }
+}
+
+internal fun formatExactPostTime(createdAtMillis: Long, rawFallback: String): String {
+    if (createdAtMillis <= 0L) return rawFallback.ifBlank { "未知时间" }
+    return ExactDateTimeFormatter.format(Instant.ofEpochMilli(createdAtMillis))
+}
+
+internal fun formatPostMetaLine(
+    createdAtMillis: Long,
+    createdAtRaw: String,
+    regionName: String,
+    source: String,
+): String {
+    val timeText = formatRelativeTime(createdAtMillis, createdAtRaw)
+    val cleanRegion = regionName.removePrefix("发布于").trim()
+    val cleanSource = source.trim().let { raw ->
+        when {
+            raw.isBlank() -> ""
+            raw.startsWith("来自") -> raw
+            else -> "来自 $raw"
+        }
+    }
+    return listOf(timeText, cleanRegion, cleanSource)
+        .filter { it.isNotBlank() }
+        .joinToString(" · ")
 }
 
 private fun extractTopicNameFromCard(card: ExternalLinkCard): String? {

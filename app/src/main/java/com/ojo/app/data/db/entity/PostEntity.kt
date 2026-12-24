@@ -23,6 +23,7 @@ data class PostEntity(
     val authorVerifiedReason: String = "",
     val createdAtMillis: Long,
     val createdAtRaw: String = "",
+    val regionName: String = "",
     val source: String = "",
     val textHtml: String = "",
     val textPlain: String = "",
