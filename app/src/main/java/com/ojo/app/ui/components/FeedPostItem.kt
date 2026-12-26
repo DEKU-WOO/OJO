@@ -383,7 +383,11 @@ fun FeedPostItem(
         // Fixed gallery row height across mixed ratios to prevent vertical jumping during horizontal scroll
         if (imageItems.isNotEmpty()) {
             Spacer(modifier = Modifier.height(10.dp))
-            BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+            BoxWithConstraints(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(if (imageItems.size > 1) Modifier.isolateHorizontalScroll() else Modifier),
+            ) {
                 val maxContentWidth = (maxWidth - 70.dp - 20.dp).coerceAtLeast(160.dp)
                 val baseWidth = (maxContentWidth * GALLERY_BASE_WIDTH_FRACTION).coerceAtLeast(120.dp)
                 val maxItemHeight = FEED_GALLERY_MAX_ITEM_HEIGHT
@@ -394,6 +398,7 @@ fun FeedPostItem(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(galleryHeight),
+                    userScrollEnabled = imageItems.size > 1,
                     contentPadding = PaddingValues(start = 70.dp, end = 20.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.Bottom,
@@ -747,7 +752,11 @@ internal fun RepostBlock(
             // Horizontal image gallery inside repost: unified 80% base width + 3-tier ratio + fixed max row height
             if (repostImages.isNotEmpty()) {
                 Spacer(modifier = Modifier.height(10.dp))
-                BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                BoxWithConstraints(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .then(if (repostImages.size > 1) Modifier.isolateHorizontalScroll() else Modifier),
+                ) {
                     val baseWidth = (maxWidth * GALLERY_BASE_WIDTH_FRACTION).coerceAtLeast(110.dp)
                     val maxItemHeight = REPOST_GALLERY_MAX_ITEM_HEIGHT
                     val galleryHeight = remember(repostImages, baseWidth) {
@@ -757,6 +766,7 @@ internal fun RepostBlock(
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(galleryHeight),
+                        userScrollEnabled = repostImages.size > 1,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.Bottom,
                     ) {

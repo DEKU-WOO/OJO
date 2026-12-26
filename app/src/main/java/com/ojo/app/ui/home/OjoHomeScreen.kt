@@ -17,6 +17,7 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
@@ -44,6 +45,8 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -73,10 +76,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -143,6 +148,7 @@ import com.ojo.app.data.detail.DetailTab
 import com.ojo.app.data.detail.PostDetailRepository
 import com.ojo.app.data.detail.WeiboCommentItem
 import com.ojo.app.data.discover.DiscoverRepository
+import com.ojo.app.data.discover.HotSearchCategory
 import com.ojo.app.data.discover.RelationType
 import com.ojo.app.data.emoji.WeiboEmojiRepository
 import com.ojo.app.data.feed.FeedRepository
@@ -192,12 +198,14 @@ import com.ojo.app.ui.components.OjoDrawerContent
 import com.ojo.app.ui.components.OjoModalBottomSheet
 import com.ojo.app.ui.components.OjoParallaxDrawerLayout
 import com.ojo.app.ui.components.OjoStatusBarScrim
+import com.ojo.app.ui.components.isolateHorizontalScroll
 import com.ojo.app.ui.components.rememberOjoParallaxDrawerState
 import com.ojo.app.ui.components.rememberStableStatusBarHeight
 import com.ojo.app.ui.components.smoothScrollToTop
 import com.ojo.app.ui.components.stableStatusBarsPadding
 import com.ojo.app.ui.detail.PostDetailScreen
 import com.ojo.app.ui.detail.PostDetailViewModel
+import com.ojo.app.ui.discover.DiscoverHeaderBar
 import com.ojo.app.ui.discover.DiscoverScreen
 import com.ojo.app.ui.discover.DiscoverUiStateHolder
 import com.ojo.app.ui.interactions.MyInteractionsScreen
@@ -258,7 +266,11 @@ private enum class HomeNavTab(
     MESSAGES("消息", Icons.Rounded.Notifications, Icons.Outlined.Notifications),
 }
 
+private const val FEED_PAGER_SETTLE_DEBOUNCE_MS = 140L
+private const val FEED_GROUP_SWITCH_REFRESH_COOLDOWN_MS = 30_000L
+
 private data class PendingAnchorCompensation(
+    val groupId: String,
     val anchorPostId: String,
     val anchorScrollOffset: Int,
 )
@@ -307,7 +319,7 @@ private fun HomeSubRoute.logLabel(): String = when (this) {
     is HomeSubRoute.DirectMessage -> "dm(${peerUid})"
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun OjoHomeScreen(
     session: WeiboSession,
@@ -489,6 +501,7 @@ fun OjoHomeScreen(
     val latestSelectedTabIndex by rememberUpdatedState(selectedTabIndex)
     var lastBottomTabTapTimeMs by remember { mutableLongStateOf(0L) }
     var discoverDoubleTapTick by remember { mutableIntStateOf(0) }
+    var discoverReselectCategoryTick by remember { mutableIntStateOf(0) }
     var messageDoubleTapTick by remember { mutableIntStateOf(0) }
     var selectedGroupId by rememberSaveable { mutableStateOf(PostEntity.GROUP_ALL_FOLLOWING) }
     var initialGroupLoaded by remember { mutableStateOf(false) }
@@ -499,8 +512,13 @@ fun OjoHomeScreen(
     var loadingGapId by remember { mutableStateOf<String?>(null) }
     var refreshBannerText by remember { mutableStateOf<String?>(null) }
     var pendingCompensation by remember { mutableStateOf<PendingAnchorCompensation?>(null) }
-    var anchorRestoredForGroup by remember { mutableStateOf<String?>(null) }
     var pendingSwitchAutoRefreshGroupId by remember { mutableStateOf<String?>(null) }
+    var isSyncingFeedPagerToGroups by remember { mutableStateOf(false) }
+    val restoredAnchorGroups = remember { mutableStateMapOf<String, Boolean>() }
+    val groupLastRefreshedAtMs = remember { mutableMapOf<String, Long>() }
+    val feedGroupListStates = remember { mutableMapOf<String, LazyListState>() }
+    fun feedListStateFor(groupId: String): LazyListState =
+        feedGroupListStates.getOrPut(groupId) { LazyListState() }
 
     // Custom pull-to-refresh + symmetric relay state machine
     var relayPhase by remember { mutableStateOf(RefreshRelayPhase.IDLE) }
@@ -531,7 +549,6 @@ fun OjoHomeScreen(
     var startupUpdateRelease by remember { mutableStateOf<ReleaseInfo?>(null) }
     var startupUpdateChecked by rememberSaveable { mutableStateOf(false) }
 
-    val listState = rememberLazyListState()
     val groupListState = rememberLazyListState()
 
     val feedGroups by feedRepository.observeFeedGroups().collectAsStateWithLifecycle(
@@ -541,40 +558,243 @@ fun OjoHomeScreen(
         if (feedGroups.isEmpty()) listOf(FeedGroupEntity.defaultAllGroup()) else feedGroups
     }
 
+    val feedPagerState = rememberPagerState(
+        initialPage = 0,
+        pageCount = { effectiveGroups.size },
+    )
+    val discoverPagerState = rememberPagerState(
+        initialPage = HotSearchCategory.entries.indexOf(discoverStateHolder.activeCategory).coerceAtLeast(0),
+        pageCount = { HotSearchCategory.entries.size },
+    )
+    val messagePagerState = rememberPagerState(
+        initialPage = messageStateHolder.currentTabIndex.coerceIn(0, MessageCategory.entries.lastIndex),
+        pageCount = { MessageCategory.entries.size },
+    )
+
+    val activeFeedListState = feedListStateFor(selectedGroupId)
     val posts by remember(selectedGroupId) {
         feedRepository.observeGroupFeed(selectedGroupId)
     }.collectAsStateWithLifecycle(initialValue = emptyList())
     val latestPosts by rememberUpdatedState(posts)
 
-    // Restore persisted lastSelectedGroupId once on startup
-    LaunchedEffect(Unit) {
-        val savedGroupId = runCatching { feedPreferences.getLastSelectedGroupId() }
-            .getOrDefault(PostEntity.GROUP_ALL_FOLLOWING)
-        selectedGroupId = savedGroupId
-        initialGroupLoaded = true
-        OjoAppLogger.d("FeedGroup", "恢复上次选中的关注分组: $savedGroupId")
+    // Unified collapsible top header (status bar space + CenterAlignedTopAppBar + FeedGroupBar / DiscoverHeaderBar)
+    var headerHeightPx by remember { mutableFloatStateOf(0f) }
+    var headerOffsetPx by remember { mutableFloatStateOf(0f) }
+
+    // Bottom navigation hide-on-scroll state
+    var bottomBarVisible by remember { mutableStateOf(true) }
+    var bottomBarHeightPx by remember { mutableFloatStateOf(0f) }
+
+    fun launchSwitchGroupAnchoredRefresh(
+        targetGroup: String,
+        anchorPostId: String?,
+        anchorOffset: Int,
+    ) {
+        relayAnimationJob?.cancel()
+        relayAnimationJob = scope.launch {
+            isRefreshing = true
+            OjoAppLogger.i("Feed", "触发刷新 groupId=$targetGroup, reason=group_switch")
+            val outcome = runCatching { feedRepository.refreshGroupFeed(targetGroup) }
+            isRefreshing = false
+            if (outcome.isSuccess) {
+                groupLastRefreshedAtMs[targetGroup] = SystemClock.elapsedRealtime()
+            }
+            if (selectedGroupId != targetGroup) return@launch
+
+            var bannerMessage: String? = null
+            outcome.onSuccess { result ->
+                if (result.newInsertedCount > 0 && anchorPostId != null) {
+                    pendingCompensation = PendingAnchorCompensation(
+                        groupId = targetGroup,
+                        anchorPostId = anchorPostId,
+                        anchorScrollOffset = anchorOffset,
+                    )
+                }
+                bannerMessage = if (result.newInsertedCount > 0) {
+                    "↑ 获取了 ${result.newInsertedCount} 条新微博"
+                } else {
+                    "已是最新关注动态"
+                }
+            }.onFailure { t ->
+                OjoAppLogger.w("Feed", "切分组自动刷新失败($targetGroup): ${t.message}")
+            }
+
+            if (bannerMessage != null && selectedGroupId == targetGroup) {
+                refreshBannerText = bannerMessage
+                relayPhase = RefreshRelayPhase.CAPSULE_VISIBLE
+                capsuleSlideAnimatable.snapTo(capsuleHiddenOffsetPx)
+                capsuleAlphaAnimatable.snapTo(0f)
+                launch {
+                    capsuleAlphaAnimatable.animateTo(1f, OjoMotion.microEnterFadeSpec())
+                }
+                capsuleSlideAnimatable.animateTo(
+                    targetValue = 0f,
+                    animationSpec = OjoMotion.microEnterFloatSpec(),
+                )
+                delay(2_000L)
+                launch {
+                    capsuleAlphaAnimatable.animateTo(0f, OjoMotion.microExitFadeSpec())
+                }
+                capsuleSlideAnimatable.animateTo(
+                    targetValue = capsuleHiddenOffsetPx,
+                    animationSpec = OjoMotion.microExitFloatSpec(),
+                )
+                refreshBannerText = null
+                relayPhase = RefreshRelayPhase.IDLE
+            }
+        }
     }
 
-    // Fallback to "全部关注" if selected group is hidden or removed, and auto-scroll group bar on startup
-    LaunchedEffect(initialGroupLoaded, feedGroups, selectedGroupId) {
+    fun commitSwitchFeedGroup(targetGroup: FeedGroupEntity) {
+        if (targetGroup.gid == selectedGroupId) return
+        val previousGroupId = selectedGroupId
+        val previousListState = feedListStateFor(previousGroupId)
+        val currentVisiblePosts = latestPosts
+        val topIndex = previousListState.firstVisibleItemIndex
+        val topOffset = previousListState.firstVisibleItemScrollOffset
+        val oldAnchorPost = currentVisiblePosts
+            .drop(topIndex)
+            .firstOrNull { !it.isGapMarker }
+
+        // Cancel any in-flight refresh/capsule relay from previous group
+        relayAnimationJob?.cancel()
+        isRefreshing = false
+        refreshBannerText = null
+        relayPhase = RefreshRelayPhase.IDLE
+        pendingCompensation = null
+
+        val nowMs = SystemClock.elapsedRealtime()
+        val lastRefreshed = groupLastRefreshedAtMs[targetGroup.gid] ?: 0L
+        val withinCooldown = lastRefreshed > 0L &&
+            (nowMs - lastRefreshed) < FEED_GROUP_SWITCH_REFRESH_COOLDOWN_MS
+        pendingSwitchAutoRefreshGroupId = if (withinCooldown) {
+            OjoAppLogger.d(
+                "Feed",
+                "分组(${targetGroup.gid})处于 30s 刷新冷却期内(${(nowMs - lastRefreshed) / 1000L}s)，仅恢复本地缓存与阅读锚点",
+            )
+            null
+        } else {
+            targetGroup.gid
+        }
+
+        selectedGroupId = targetGroup.gid
+        headerOffsetPx = 0f
+        bottomBarVisible = true
+        scope.launch {
+            if (oldAnchorPost != null) {
+                feedRepository.saveReadingAnchor(
+                    groupId = previousGroupId,
+                    anchorPostId = oldAnchorPost.id,
+                    firstVisibleItemIndex = topIndex,
+                    firstVisibleItemScrollOffset = topOffset,
+                )
+            }
+            indicatorSlideAnimatable.snapTo(indicatorHiddenOffsetPx)
+            capsuleSlideAnimatable.snapTo(capsuleHiddenOffsetPx)
+            capsuleAlphaAnimatable.snapTo(0f)
+            feedPreferences.setLastSelectedGroupId(targetGroup.gid)
+        }
+    }
+
+    // Restore persisted lastSelectedGroupId once on startup, falling back safely to visibleGroups.first()
+    LaunchedEffect(Unit) {
+        feedRepository.ensureDefaultGroup()
+        val visible = feedRepository.getVisibleFeedGroups()
+        val savedGroupId = runCatching { feedPreferences.getLastSelectedGroupId() }
+            .getOrDefault(PostEntity.GROUP_ALL_FOLLOWING)
+        val resolvedGroupId = when {
+            visible.any { it.gid == savedGroupId } -> savedGroupId
+            visible.isNotEmpty() -> visible.first().gid
+            else -> PostEntity.GROUP_ALL_FOLLOWING
+        }
+        selectedGroupId = resolvedGroupId
+        if (resolvedGroupId != savedGroupId) {
+            feedPreferences.setLastSelectedGroupId(resolvedGroupId)
+        }
+        initialGroupLoaded = true
+        OjoAppLogger.d("FeedGroup", "启动选定关注分组: $resolvedGroupId (saved=$savedGroupId)")
+    }
+
+    // Safe fallback to visibleGroups.first() & pager re-alignment whenever groups change (hide/delete/reorder)
+    LaunchedEffect(initialGroupLoaded, feedGroups) {
         if (!initialGroupLoaded || feedGroups.isEmpty()) return@LaunchedEffect
         val selectedIndex = feedGroups.indexOfFirst { it.gid == selectedGroupId }
         if (selectedIndex < 0) {
-            selectedGroupId = PostEntity.GROUP_ALL_FOLLOWING
-            feedPreferences.setLastSelectedGroupId(PostEntity.GROUP_ALL_FOLLOWING)
-            groupListState.scrollToItem(0)
-            OjoAppLogger.i("FeedGroup", "上次选中的分组已隐藏或不存在，回退至全部关注")
-        } else if (!initialGroupBarScrolled) {
-            initialGroupBarScrolled = true
-            val visibleInfo = groupListState.layoutInfo
-            val targetItem = visibleInfo.visibleItemsInfo.firstOrNull { it.index == selectedIndex }
-            val isFullyVisible = targetItem != null &&
-                targetItem.offset >= visibleInfo.viewportStartOffset &&
-                (targetItem.offset + targetItem.size) <= visibleInfo.viewportEndOffset
-            if (!isFullyVisible) {
-                groupListState.scrollToItem(selectedIndex)
+            val fallback = feedGroups.first()
+            OjoAppLogger.i(
+                "FeedGroup",
+                "上次选中的分组($selectedGroupId)已隐藏或不存在，安全回退至首位可见分组: ${fallback.title}(${fallback.gid})",
+            )
+            isSyncingFeedPagerToGroups = true
+            try {
+                selectedGroupId = fallback.gid
+                feedPreferences.setLastSelectedGroupId(fallback.gid)
+                if (feedPagerState.currentPage != 0) {
+                    feedPagerState.scrollToPage(0)
+                }
+                groupListState.scrollToItem(0)
+            } finally {
+                isSyncingFeedPagerToGroups = false
+            }
+        } else {
+            if (!feedPagerState.isScrollInProgress && feedPagerState.currentPage != selectedIndex) {
+                isSyncingFeedPagerToGroups = true
+                try {
+                    feedPagerState.scrollToPage(selectedIndex)
+                } finally {
+                    isSyncingFeedPagerToGroups = false
+                }
+            }
+            if (!initialGroupBarScrolled) {
+                initialGroupBarScrolled = true
+                val visibleInfo = groupListState.layoutInfo
+                val targetItem = visibleInfo.visibleItemsInfo.firstOrNull { it.index == selectedIndex }
+                val isFullyVisible = targetItem != null &&
+                    targetItem.offset >= visibleInfo.viewportStartOffset &&
+                    (targetItem.offset + targetItem.size) <= visibleInfo.viewportEndOffset
+                if (!isFullyVisible) {
+                    groupListState.scrollToItem(selectedIndex)
+                }
             }
         }
+    }
+
+    // Auto-reveal top group pill whenever user swipes or taps to another page
+    LaunchedEffect(initialGroupLoaded, feedPagerState.currentPage, effectiveGroups.size) {
+        if (!initialGroupLoaded || effectiveGroups.isEmpty()) return@LaunchedEffect
+        val idx = feedPagerState.currentPage.coerceIn(0, effectiveGroups.lastIndex)
+        val layoutInfo = groupListState.layoutInfo
+        val itemInfo = layoutInfo.visibleItemsInfo.firstOrNull { it.index == idx }
+        val fullyVisible = itemInfo != null &&
+            itemInfo.offset >= layoutInfo.viewportStartOffset &&
+            (itemInfo.offset + itemInfo.size) <= layoutInfo.viewportEndOffset
+        if (!fullyVisible) {
+            groupListState.animateScrollToItem(idx)
+        }
+    }
+
+    // Commit group switch only after HorizontalPager settles + light debounce (no requests while swiping past tabs)
+    LaunchedEffect(initialGroupLoaded, effectiveGroups) {
+        if (!initialGroupLoaded || effectiveGroups.isEmpty()) return@LaunchedEffect
+        snapshotFlow { feedPagerState.settledPage to feedPagerState.isScrollInProgress }
+            .distinctUntilChanged()
+            .collect { (settledIdx, scrolling) ->
+                if (scrolling || isSyncingFeedPagerToGroups) return@collect
+                val targetGroup = effectiveGroups.getOrNull(settledIdx) ?: return@collect
+                if (targetGroup.gid == selectedGroupId) return@collect
+
+                delay(FEED_PAGER_SETTLE_DEBOUNCE_MS)
+                if (feedPagerState.isScrollInProgress ||
+                    isSyncingFeedPagerToGroups ||
+                    feedPagerState.settledPage != settledIdx
+                ) {
+                    return@collect
+                }
+                val confirmedGroup = effectiveGroups.getOrNull(settledIdx) ?: return@collect
+                if (confirmedGroup.gid != selectedGroupId) {
+                    commitSwitchFeedGroup(confirmedGroup)
+                }
+            }
     }
 
     // Sync custom following groups in background on startup (preserves user visibility & sortOrder)
@@ -618,16 +838,18 @@ fun OjoHomeScreen(
         }
     }
 
-    // Reset anchor restoration gate whenever selected group changes; fetch only if local cache is empty
+    // Fetch only if local cache for selected group is empty
     LaunchedEffect(initialGroupLoaded, selectedGroupId) {
         if (!initialGroupLoaded) return@LaunchedEffect
-        anchorRestoredForGroup = null
         val cachedPosts = feedRepository.observeGroupFeed(selectedGroupId).first()
         if (cachedPosts.isEmpty() && !isRefreshing) {
             pendingSwitchAutoRefreshGroupId = null
             isRefreshing = true
             OjoAppLogger.i("Feed", "触发刷新 groupId=$selectedGroupId, reason=initial_empty")
             runCatching { feedRepository.refreshGroupFeed(selectedGroupId) }
+                .onSuccess {
+                    groupLastRefreshedAtMs[selectedGroupId] = SystemClock.elapsedRealtime()
+                }
                 .onFailure { t ->
                     OjoAppLogger.w("Feed", "首次拉取分组($selectedGroupId)失败: ${t.message}")
                     snackbarHostState.showSnackbar(t.message ?: "刷新失败，请稍后重试")
@@ -636,106 +858,77 @@ fun OjoHomeScreen(
         }
     }
 
-    // Restore reading anchor ONLY AFTER Room posts for the selected group have been composed non-empty
-    LaunchedEffect(initialGroupLoaded, selectedGroupId, posts.isNotEmpty()) {
-        if (!initialGroupLoaded || anchorRestoredForGroup == selectedGroupId || posts.isEmpty()) {
+    // Restore reading anchor once per group when Room posts first become non-empty, and trigger group-switch refresh when due
+    LaunchedEffect(initialGroupLoaded, selectedGroupId, posts.isNotEmpty(), pendingSwitchAutoRefreshGroupId) {
+        if (!initialGroupLoaded || posts.isEmpty()) {
             return@LaunchedEffect
         }
-        val anchor = feedRepository.getReadingAnchor(selectedGroupId)
-        val restoredAnchorPostId: String?
-        val restoredOffset: Int
-        if (anchor != null) {
-            val targetIdx = posts.indexOfFirst { it.id == anchor.anchorPostId }
-                .takeIf { it >= 0 }
-                ?: anchor.firstVisibleItemIndex.coerceIn(0, posts.lastIndex)
-            listState.scrollToItem(targetIdx, anchor.firstVisibleItemScrollOffset)
-            restoredAnchorPostId = posts.getOrNull(targetIdx)?.takeIf { !it.isGapMarker }?.id
-            restoredOffset = anchor.firstVisibleItemScrollOffset
-            OjoAppLogger.i(
-                "Anchor",
-                "已恢复分组($selectedGroupId)阅读锚点 idx=$targetIdx offset=${anchor.firstVisibleItemScrollOffset} id=${anchor.anchorPostId}",
-            )
-        } else {
-            listState.scrollToItem(0, 0)
-            restoredAnchorPostId = posts.firstOrNull { !it.isGapMarker }?.id
-            restoredOffset = 0
-        }
-        anchorRestoredForGroup = selectedGroupId
+        val targetGroup = selectedGroupId
+        val targetListState = feedListStateFor(targetGroup)
+        val alreadyRestored = restoredAnchorGroups[targetGroup] == true
 
-        // If user actively switched to this group, auto-trigger in-place anchored refresh right after anchor settles
-        if (pendingSwitchAutoRefreshGroupId == selectedGroupId) {
-            pendingSwitchAutoRefreshGroupId = null
-            val targetGroup = selectedGroupId
-            relayAnimationJob?.cancel()
-            relayAnimationJob = scope.launch {
-                isRefreshing = true
-                OjoAppLogger.i("Feed", "触发刷新 groupId=$targetGroup, reason=group_switch")
-                val outcome = runCatching { feedRepository.refreshGroupFeed(targetGroup) }
-                isRefreshing = false
-                if (selectedGroupId != targetGroup) return@launch
-
-                var bannerMessage: String? = null
-                outcome.onSuccess { result ->
-                    if (result.newInsertedCount > 0 && restoredAnchorPostId != null) {
-                        pendingCompensation = PendingAnchorCompensation(
-                            anchorPostId = restoredAnchorPostId,
-                            anchorScrollOffset = restoredOffset,
-                        )
-                    }
-                    bannerMessage = if (result.newInsertedCount > 0) {
-                        "↑ 获取了 ${result.newInsertedCount} 条新微博"
-                    } else {
-                        "已是最新关注动态"
-                    }
-                }.onFailure { t ->
-                    OjoAppLogger.w("Feed", "切分组自动刷新失败($targetGroup): ${t.message}")
-                }
-
-                if (bannerMessage != null && selectedGroupId == targetGroup) {
-                    refreshBannerText = bannerMessage
-                    relayPhase = RefreshRelayPhase.CAPSULE_VISIBLE
-                    capsuleSlideAnimatable.snapTo(capsuleHiddenOffsetPx)
-                    capsuleAlphaAnimatable.snapTo(0f)
-                    launch {
-                        capsuleAlphaAnimatable.animateTo(1f, OjoMotion.microEnterFadeSpec())
-                    }
-                    capsuleSlideAnimatable.animateTo(
-                        targetValue = 0f,
-                        animationSpec = OjoMotion.microEnterFloatSpec(),
-                    )
-                    delay(2_000L)
-                    launch {
-                        capsuleAlphaAnimatable.animateTo(0f, OjoMotion.microExitFadeSpec())
-                    }
-                    capsuleSlideAnimatable.animateTo(
-                        targetValue = capsuleHiddenOffsetPx,
-                        animationSpec = OjoMotion.microExitFloatSpec(),
-                    )
-                    refreshBannerText = null
-                    relayPhase = RefreshRelayPhase.IDLE
-                }
+        if (!alreadyRestored) {
+            val anchor = feedRepository.getReadingAnchor(targetGroup)
+            val restoredAnchorPostId: String?
+            val restoredOffset: Int
+            if (anchor != null) {
+                val targetIdx = posts.indexOfFirst { it.id == anchor.anchorPostId }
+                    .takeIf { it >= 0 }
+                    ?: anchor.firstVisibleItemIndex.coerceIn(0, posts.lastIndex)
+                targetListState.scrollToItem(targetIdx, anchor.firstVisibleItemScrollOffset)
+                restoredAnchorPostId = posts.getOrNull(targetIdx)?.takeIf { !it.isGapMarker }?.id
+                restoredOffset = anchor.firstVisibleItemScrollOffset
+                OjoAppLogger.i(
+                    "Anchor",
+                    "已恢复分组($targetGroup)阅读锚点 idx=$targetIdx offset=${anchor.firstVisibleItemScrollOffset} id=${anchor.anchorPostId}",
+                )
+            } else {
+                targetListState.scrollToItem(0, 0)
+                restoredAnchorPostId = posts.firstOrNull { !it.isGapMarker }?.id
+                restoredOffset = 0
             }
+            restoredAnchorGroups[targetGroup] = true
+
+            if (pendingSwitchAutoRefreshGroupId == targetGroup) {
+                pendingSwitchAutoRefreshGroupId = null
+                launchSwitchGroupAnchoredRefresh(
+                    targetGroup = targetGroup,
+                    anchorPostId = restoredAnchorPostId,
+                    anchorOffset = restoredOffset,
+                )
+            }
+        } else if (pendingSwitchAutoRefreshGroupId == targetGroup) {
+            pendingSwitchAutoRefreshGroupId = null
+            val currentTopIdx = targetListState.firstVisibleItemIndex
+            val currentTopOffset = targetListState.firstVisibleItemScrollOffset
+            val currentAnchorId = posts.drop(currentTopIdx).firstOrNull { !it.isGapMarker }?.id
+            launchSwitchGroupAnchoredRefresh(
+                targetGroup = targetGroup,
+                anchorPostId = currentAnchorId,
+                anchorOffset = currentTopOffset,
+            )
         }
     }
 
     // In-place anchored refresh compensation: keep exact top visible post locked after new items prepend
-    LaunchedEffect(posts, pendingCompensation) {
+    LaunchedEffect(selectedGroupId, posts, pendingCompensation) {
         val comp = pendingCompensation ?: return@LaunchedEffect
+        if (comp.groupId != selectedGroupId) return@LaunchedEffect
         val newIndex = posts.indexOfFirst { it.id == comp.anchorPostId }
         if (newIndex >= 0) {
-            listState.scrollToItem(newIndex, comp.anchorScrollOffset)
+            activeFeedListState.scrollToItem(newIndex, comp.anchorScrollOffset)
             pendingCompensation = null
         }
     }
 
     // Persist reading anchor & trigger 4-valve LongTextPreloader whenever feed scrolling settles
-    LaunchedEffect(selectedGroupId, listState) {
-        snapshotFlow { listState.isScrollInProgress }
+    LaunchedEffect(selectedGroupId, activeFeedListState) {
+        snapshotFlow { activeFeedListState.isScrollInProgress }
             .distinctUntilChanged()
             .filter { !it }
             .collect {
-                if (anchorRestoredForGroup != selectedGroupId) return@collect
-                val visible = listState.layoutInfo.visibleItemsInfo
+                if (restoredAnchorGroups[selectedGroupId] != true) return@collect
+                val visible = activeFeedListState.layoutInfo.visibleItemsInfo
                 val currentPosts = latestPosts
                 if (visible.isEmpty() || currentPosts.isEmpty()) return@collect
 
@@ -747,8 +940,8 @@ fun OjoHomeScreen(
                     feedRepository.saveReadingAnchor(
                         groupId = selectedGroupId,
                         anchorPostId = anchorPost.id,
-                        firstVisibleItemIndex = listState.firstVisibleItemIndex,
-                        firstVisibleItemScrollOffset = listState.firstVisibleItemScrollOffset,
+                        firstVisibleItemIndex = activeFeedListState.firstVisibleItemIndex,
+                        firstVisibleItemScrollOffset = activeFeedListState.firstVisibleItemScrollOffset,
                     )
                 }
 
@@ -760,9 +953,9 @@ fun OjoHomeScreen(
     }
 
     // Load older posts automatically when nearing the bottom of the list
-    LaunchedEffect(selectedGroupId, listState, posts.size) {
+    LaunchedEffect(selectedGroupId, activeFeedListState, posts.size) {
         snapshotFlow {
-            val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
+            val lastVisible = activeFeedListState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
             lastVisible to posts.size
         }
             .distinctUntilChanged()
@@ -775,14 +968,6 @@ fun OjoHomeScreen(
                 }
             }
     }
-
-    // Unified collapsible top header (status bar space + CenterAlignedTopAppBar + FeedGroupBar)
-    var headerHeightPx by remember { mutableFloatStateOf(0f) }
-    var headerOffsetPx by remember { mutableFloatStateOf(0f) }
-
-    // Bottom navigation hide-on-scroll state
-    var bottomBarVisible by remember { mutableStateOf(true) }
-    var bottomBarHeightPx by remember { mutableFloatStateOf(0f) }
 
     val backgroundColor = MaterialTheme.colorScheme.background
     val barSurfaceColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f)
@@ -1240,7 +1425,7 @@ fun OjoHomeScreen(
         activeVideoPlayer == null &&
         !drawerState.isOpen
 
-    LaunchedEffect(feedTabVisible, canAutoPlayInline, selectedGroupId) {
+    LaunchedEffect(feedTabVisible, canAutoPlayInline, selectedGroupId, activeFeedListState) {
         if (!feedTabVisible || !canAutoPlayInline) {
             activeInlineVideoPostId = null
             if (activeVideoPlayer == null) {
@@ -1250,16 +1435,18 @@ fun OjoHomeScreen(
         }
         snapshotFlow {
             Triple(
-                listState.isScrollInProgress,
-                listState.layoutInfo.visibleItemsInfo,
-                listState.layoutInfo.viewportSize.height,
+                activeFeedListState.isScrollInProgress || feedPagerState.isScrollInProgress,
+                activeFeedListState.layoutInfo.visibleItemsInfo,
+                activeFeedListState.layoutInfo.viewportSize.height,
             )
         }.collect { (scrolling, visibleItems, viewportHeight) ->
             if (scrolling) {
                 return@collect
             }
             delay(250L)
-            if (listState.isScrollInProgress || viewportHeight <= 0) return@collect
+            if (activeFeedListState.isScrollInProgress || feedPagerState.isScrollInProgress || viewportHeight <= 0) {
+                return@collect
+            }
 
             val viewportCenter = viewportHeight / 2f
             val currentPosts = latestPosts
@@ -1320,8 +1507,10 @@ fun OjoHomeScreen(
             relayAnimationJob?.cancel()
             isRefreshing = true
             relayPhase = RefreshRelayPhase.REFRESHING
-            val currentTopIndex = listState.firstVisibleItemIndex
-            val currentTopOffset = listState.firstVisibleItemScrollOffset
+            val refreshGroup = selectedGroupId
+            val currentListState = feedListStateFor(refreshGroup)
+            val currentTopIndex = currentListState.firstVisibleItemIndex
+            val currentTopOffset = currentListState.firstVisibleItemScrollOffset
             val anchorPostBeforeRefresh = latestPosts
                 .drop(currentTopIndex)
                 .firstOrNull { !it.isGapMarker }
@@ -1344,12 +1533,14 @@ fun OjoHomeScreen(
                 capsuleSlideAnimatable.snapTo(capsuleHiddenOffsetPx)
                 capsuleAlphaAnimatable.snapTo(0f)
 
-                val refreshGroup = selectedGroupId
                 OjoAppLogger.i("Feed", "触发刷新 groupId=$refreshGroup, reason=$reason")
                 val outcome = runCatching {
                     feedRepository.refreshGroupFeed(refreshGroup)
                 }
                 isRefreshing = false
+                if (outcome.isSuccess) {
+                    groupLastRefreshedAtMs[refreshGroup] = SystemClock.elapsedRealtime()
+                }
 
                 // Lightweight member-set reconciliation ONLY on manual pull-to-refresh (5-min per-group cooldown)
                 if (refreshGroup != PostEntity.GROUP_ALL_FOLLOWING) {
@@ -1362,6 +1553,7 @@ fun OjoHomeScreen(
                 outcome.onSuccess { result ->
                     if (result.newInsertedCount > 0 && anchorPostBeforeRefresh != null) {
                         pendingCompensation = PendingAnchorCompensation(
+                            groupId = refreshGroup,
                             anchorPostId = anchorPostBeforeRefresh.id,
                             anchorScrollOffset = currentTopOffset,
                         )
@@ -1602,9 +1794,28 @@ fun OjoHomeScreen(
                     .fillMaxSize()
                     .zIndex(0f),
             ) {
+                    val canOpenDrawerBySwipe by remember(
+                        selectedTabIndex,
+                        feedPagerState,
+                        discoverPagerState,
+                        messagePagerState,
+                    ) {
+                        derivedStateOf {
+                            val activePager = when (HomeNavTab.entries[selectedTabIndex]) {
+                                HomeNavTab.FEED -> feedPagerState
+                                HomeNavTab.DISCOVER -> discoverPagerState
+                                HomeNavTab.MESSAGES -> messagePagerState
+                            }
+                            activePager.currentPage == 0 &&
+                                activePager.settledPage == 0 &&
+                                kotlin.math.abs(activePager.currentPageOffsetFraction) <= 0.001f
+                        }
+                    }
+
                     OjoParallaxDrawerLayout(
                         drawerState = drawerState,
                         gesturesEnabled = !showSettings && activeInteractionsTab == null && navStack.isEmpty(),
+                        canOpenBySwipe = canOpenDrawerBySwipe,
             drawerContent = {
                 OjoDrawerContent(
                     userProfile = session.userProfile,
@@ -1672,144 +1883,112 @@ fun OjoHomeScreen(
                                         .fillMaxSize()
                                         .nestedScroll(pullRefreshScrollConnection),
                                 ) {
-                                    if (posts.isEmpty() && !isRefreshing) {
-                                        EmptyFeedPlaceholder(
+                                    HorizontalPager(
+                                        state = feedPagerState,
+                                        key = { idx -> effectiveGroups.getOrNull(idx)?.gid ?: "fallback_$idx" },
+                                        beyondViewportPageCount = 1,
+                                        modifier = Modifier.fillMaxSize(),
+                                    ) { pageIndex ->
+                                        val pageGroup = effectiveGroups.getOrNull(pageIndex) ?: return@HorizontalPager
+                                        val isPageActive = pageGroup.gid == selectedGroupId
+                                        FeedGroupPage(
+                                            group = pageGroup,
+                                            isActivePage = isPageActive,
+                                            listState = feedListStateFor(pageGroup.gid),
+                                            feedRepository = feedRepository,
+                                            anchorAlreadyRestored = restoredAnchorGroups[pageGroup.gid] == true,
+                                            onAnchorRestored = { restoredAnchorGroups[pageGroup.gid] = true },
+                                            isRefreshing = isPageActive && isRefreshing,
+                                            isLoadingMore = isPageActive && isLoadingMore,
+                                            loadingGapId = if (isPageActive) loadingGapId else null,
+                                            pullOffsetPx = if (isPageActive) pullOffsetAnimatable.value else 0f,
                                             topPadding = feedTopPadding,
                                             bottomPadding = feedBottomPadding,
                                             onRetry = { triggerAnchoredRefresh("manual") },
-                                        )
-                                    } else {
-                                        LazyColumn(
-                                            state = listState,
-                                            modifier = Modifier
-                                                .fillMaxSize()
-                                                .graphicsLayer {
-                                                    translationY = pullOffsetAnimatable.value
-                                                },
-                                            contentPadding = PaddingValues(
-                                                top = feedTopPadding,
-                                                bottom = feedBottomPadding,
-                                            ),
-                                        ) {
-                                            items(
-                                                items = posts,
-                                                key = { "${it.groupId}_${it.id}" },
-                                                contentType = { if (it.isGapMarker) "gap" else "post" },
-                                            ) { post ->
-                                                if (post.isGapMarker) {
-                                                    FeedGapItem(
-                                                        isLoading = loadingGapId == post.id,
-                                                        onClick = {
-                                                            if (loadingGapId == null) {
-                                                                loadingGapId = post.id
-                                                                scope.launch {
-                                                                    runCatching {
-                                                                        feedRepository.loadGap(selectedGroupId, post)
-                                                                    }.onFailure { t ->
-                                                                        showHint(t.message ?: "补齐断层失败")
-                                                                    }
-                                                                    loadingGapId = null
-                                                                }
-                                                            }
-                                                        },
-                                                    )
-                                                } else {
-                                                    FeedPostItem(
-                                                        post = post,
-                                                        onPostClick = {
-                                                            pushDetailRoute(
-                                                                HomeSubRoute.Detail(
-                                                                    postId = post.id,
-                                                                    initialTab = DetailTab.COMMENTS,
-                                                                ),
-                                                            )
-                                                        },
-                                                        onCommentClick = {
-                                                            pushDetailRoute(
-                                                                HomeSubRoute.Detail(
-                                                                    postId = post.id,
-                                                                    initialTab = DetailTab.COMMENTS,
-                                                                ),
-                                                            )
-                                                        },
-                                                        onRepostClick = {
-                                                            pushDetailRoute(
-                                                                HomeSubRoute.Detail(
-                                                                    postId = post.id,
-                                                                    initialTab = DetailTab.REPOSTS,
-                                                                ),
-                                                            )
-                                                        },
-                                                        onRetweetClick = { rt ->
-                                                            if (rt.id.isNotBlank()) {
-                                                                pushDetailRoute(
-                                                                    HomeSubRoute.Detail(
-                                                                        postId = rt.id,
-                                                                        initialTab = DetailTab.COMMENTS,
-                                                                    ),
-                                                                )
-                                                            }
-                                                        },
-                                                        onAuthorClick = { authorUid ->
-                                                            if (authorUid.isNotBlank()) {
-                                                                pushRoute(HomeSubRoute.Profile(authorUid), "feed_author")
-                                                            }
-                                                        },
-                                                        onRetweetAuthorClick = { rtUid ->
-                                                            if (rtUid.isNotBlank()) {
-                                                                pushRoute(HomeSubRoute.Profile(rtUid), "feed_rt_author")
-                                                            }
-                                                        },
-                                                        onImageClick = openImageViewer,
-                                                        onDownloadImageClick = saveSingleImage,
-                                                        onActionClick = showHint,
-                                                        onLikeClick = {
-                                                            scope.launch {
-                                                                feedRepository.toggleLike(post)
-                                                                    .onFailure { t ->
-                                                                        showHint(t.message ?: "点赞操作失败，已恢复原状态")
-                                                                    }
-                                                            }
-                                                        },
-                                                        onFavoriteClick = {
-                                                            scope.launch {
-                                                                feedRepository.toggleFavorite(post)
-                                                                    .onFailure { t ->
-                                                                        showHint(t.message ?: "收藏操作失败，已恢复原状态")
-                                                                    }
-                                                            }
-                                                        },
-                                                        onRequestLongText = { postId ->
-                                                            feedRepository.longTextPreloader.enqueuePostIds(listOf(postId))
-                                                        },
-                                                        onFetchRetweetLongText = { rtId ->
-                                                            feedRepository.fetchLongTextDirect(rtId)
-                                                        },
-                                                        onMoreClick = { moreSheetPost = post },
-                                                    )
-                                                }
-                                            }
-
-                                            if (isLoadingMore) {
-                                                item(key = "loading_more_footer") {
-                                                    Row(
-                                                        modifier = Modifier
-                                                            .fillMaxWidth()
-                                                            .padding(vertical = 18.dp),
-                                                        horizontalArrangement = Arrangement.Center,
-                                                        verticalAlignment = Alignment.CenterVertically,
-                                                    ) {
-                                                        OjoDangoWaveLoadingIndicator(compact = true)
-                                                        Spacer(modifier = Modifier.width(8.dp))
-                                                        Text(
-                                                            text = "正在加载更早的关注动态…",
-                                                            style = MaterialTheme.typography.bodySmall,
-                                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                        )
+                                            onLoadGap = { gapPost ->
+                                                if (loadingGapId == null) {
+                                                    loadingGapId = gapPost.id
+                                                    scope.launch {
+                                                        runCatching {
+                                                            feedRepository.loadGap(pageGroup.gid, gapPost)
+                                                        }.onFailure { t ->
+                                                            showHint(t.message ?: "补齐断层失败")
+                                                        }
+                                                        loadingGapId = null
                                                     }
                                                 }
-                                            }
-                                        }
+                                            },
+                                            onPostClick = { post ->
+                                                pushDetailRoute(
+                                                    HomeSubRoute.Detail(
+                                                        postId = post.id,
+                                                        initialTab = DetailTab.COMMENTS,
+                                                    ),
+                                                )
+                                            },
+                                            onCommentClick = { post ->
+                                                pushDetailRoute(
+                                                    HomeSubRoute.Detail(
+                                                        postId = post.id,
+                                                        initialTab = DetailTab.COMMENTS,
+                                                    ),
+                                                )
+                                            },
+                                            onRepostClick = { post ->
+                                                pushDetailRoute(
+                                                    HomeSubRoute.Detail(
+                                                        postId = post.id,
+                                                        initialTab = DetailTab.REPOSTS,
+                                                    ),
+                                                )
+                                            },
+                                            onRetweetClick = { rt ->
+                                                if (rt.id.isNotBlank()) {
+                                                    pushDetailRoute(
+                                                        HomeSubRoute.Detail(
+                                                            postId = rt.id,
+                                                            initialTab = DetailTab.COMMENTS,
+                                                        ),
+                                                    )
+                                                }
+                                            },
+                                            onAuthorClick = { authorUid ->
+                                                if (authorUid.isNotBlank()) {
+                                                    pushRoute(HomeSubRoute.Profile(authorUid), "feed_author")
+                                                }
+                                            },
+                                            onRetweetAuthorClick = { rtUid ->
+                                                if (rtUid.isNotBlank()) {
+                                                    pushRoute(HomeSubRoute.Profile(rtUid), "feed_rt_author")
+                                                }
+                                            },
+                                            onImageClick = openImageViewer,
+                                            onDownloadImageClick = saveSingleImage,
+                                            onActionClick = showHint,
+                                            onLikeClick = { post ->
+                                                scope.launch {
+                                                    feedRepository.toggleLike(post)
+                                                        .onFailure { t ->
+                                                            showHint(t.message ?: "点赞操作失败，已恢复原状态")
+                                                        }
+                                                }
+                                            },
+                                            onFavoriteClick = { post ->
+                                                scope.launch {
+                                                    feedRepository.toggleFavorite(post)
+                                                        .onFailure { t ->
+                                                            showHint(t.message ?: "收藏操作失败，已恢复原状态")
+                                                        }
+                                                }
+                                            },
+                                            onRequestLongText = { postId ->
+                                                feedRepository.longTextPreloader.enqueuePostIds(listOf(postId))
+                                            },
+                                            onFetchRetweetLongText = { rtId ->
+                                                feedRepository.fetchLongTextDirect(rtId)
+                                            },
+                                            onMoreClick = { post -> moreSheetPost = post },
+                                        )
                                     }
 
                                     // Clipped top-bar exit/entry track directly beneath the collapsible header
@@ -1867,7 +2046,7 @@ fun OjoHomeScreen(
                                                             relayPhase = RefreshRelayPhase.IDLE
                                                             headerOffsetPx = 0f
                                                             bottomBarVisible = true
-                                                            listState.animateScrollToItem(0)
+                                                            activeFeedListState.animateScrollToItem(0)
                                                         }
                                                     },
                                             ) {
@@ -1890,10 +2069,9 @@ fun OjoHomeScreen(
                                     topPadding = feedTopPadding,
                                     bottomPadding = feedBottomPadding,
                                     stateHolder = discoverStateHolder,
+                                    pagerState = discoverPagerState,
                                     doubleTapRefreshTick = discoverDoubleTapTick,
-                                    onOpenSearch = {
-                                        pushRoute(HomeSubRoute.Search(SearchMode.FreeSearch), "discover_search")
-                                    },
+                                    reselectCategoryTick = discoverReselectCategoryTick,
                                     onOpenTopic = openTopic,
                                     onMessage = showHint,
                                 )
@@ -1908,6 +2086,7 @@ fun OjoHomeScreen(
                                     unreadSummary = messageUnreadSummary,
                                     requestedInitialTab = requestedMessageTab,
                                     stateHolder = messageStateHolder,
+                                    pagerState = messagePagerState,
                                     doubleTapRefreshTick = messageDoubleTapTick,
                                     onInitialTabConsumed = { requestedMessageTab = null },
                                     onOpenPost = { postId, initialTab ->
@@ -2007,60 +2186,55 @@ fun OjoHomeScreen(
                             )
                         }
 
-                        if (HomeNavTab.entries[selectedTabIndex] == HomeNavTab.FEED) {
-                            FeedGroupBar(
-                                groups = effectiveGroups,
-                                selectedGroupId = selectedGroupId,
-                                listState = groupListState,
-                                onSelectGroup = { group, index ->
-                                    if (group.gid != selectedGroupId) {
-                                        val previousGroupId = selectedGroupId
-                                        val currentVisiblePosts = latestPosts
-                                        val topIndex = listState.firstVisibleItemIndex
-                                        val topOffset = listState.firstVisibleItemScrollOffset
-                                        val oldAnchorPost = currentVisiblePosts
-                                            .drop(topIndex)
-                                            .firstOrNull { !it.isGapMarker }
-
-                                        // Cancel any in-flight refresh/capsule relay from previous group
-                                        relayAnimationJob?.cancel()
-                                        isRefreshing = false
-                                        refreshBannerText = null
-                                        relayPhase = RefreshRelayPhase.IDLE
-                                        pendingCompensation = null
-                                        pendingSwitchAutoRefreshGroupId = group.gid
-
-                                        selectedGroupId = group.gid
-                                        headerOffsetPx = 0f
-                                        bottomBarVisible = true
-                                        scope.launch {
-                                            if (oldAnchorPost != null) {
-                                                feedRepository.saveReadingAnchor(
-                                                    groupId = previousGroupId,
-                                                    anchorPostId = oldAnchorPost.id,
-                                                    firstVisibleItemIndex = topIndex,
-                                                    firstVisibleItemScrollOffset = topOffset,
-                                                )
-                                            }
-                                            indicatorSlideAnimatable.snapTo(indicatorHiddenOffsetPx)
-                                            capsuleSlideAnimatable.snapTo(capsuleHiddenOffsetPx)
-                                            capsuleAlphaAnimatable.snapTo(0f)
-                                            feedPreferences.setLastSelectedGroupId(group.gid)
+                        when (HomeNavTab.entries[selectedTabIndex]) {
+                            HomeNavTab.FEED -> {
+                                val visualSelectedGroupId = effectiveGroups
+                                    .getOrNull(feedPagerState.currentPage)
+                                    ?.gid
+                                    ?: selectedGroupId
+                                FeedGroupBar(
+                                    groups = effectiveGroups,
+                                    selectedGroupId = visualSelectedGroupId,
+                                    listState = groupListState,
+                                    onSelectGroup = { group, index ->
+                                        val safeIdx = index.coerceIn(0, effectiveGroups.lastIndex)
+                                        if (group.gid == selectedGroupId && feedPagerState.currentPage == safeIdx) {
+                                            scope.launch { activeFeedListState.animateScrollToItem(0) }
+                                        } else {
+                                            scope.launch { feedPagerState.animateScrollToPage(safeIdx) }
                                         }
-                                    } else {
-                                        scope.launch { listState.animateScrollToItem(0) }
-                                    }
-                                    // Smoothly reveal selected group pill if partially clipped at viewport edge
-                                    val layoutInfo = groupListState.layoutInfo
-                                    val itemInfo = layoutInfo.visibleItemsInfo.firstOrNull { it.index == index }
-                                    val fullyVisible = itemInfo != null &&
-                                        itemInfo.offset >= layoutInfo.viewportStartOffset &&
-                                        (itemInfo.offset + itemInfo.size) <= layoutInfo.viewportEndOffset
-                                    if (!fullyVisible) {
-                                        scope.launch { groupListState.animateScrollToItem(index) }
-                                    }
-                                },
-                            )
+                                        // Smoothly reveal selected group pill if partially clipped at viewport edge
+                                        val layoutInfo = groupListState.layoutInfo
+                                        val itemInfo = layoutInfo.visibleItemsInfo.firstOrNull { it.index == safeIdx }
+                                        val fullyVisible = itemInfo != null &&
+                                            itemInfo.offset >= layoutInfo.viewportStartOffset &&
+                                            (itemInfo.offset + itemInfo.size) <= layoutInfo.viewportEndOffset
+                                        if (!fullyVisible) {
+                                            scope.launch { groupListState.animateScrollToItem(safeIdx) }
+                                        }
+                                    },
+                                )
+                            }
+
+                            HomeNavTab.DISCOVER -> {
+                                DiscoverHeaderBar(
+                                    pagerState = discoverPagerState,
+                                    categoryListState = discoverStateHolder.categoryListState,
+                                    onOpenSearch = {
+                                        pushRoute(HomeSubRoute.Search(SearchMode.FreeSearch), "discover_search")
+                                    },
+                                    onSelectCategory = { _, index ->
+                                        val safeIdx = index.coerceIn(0, HotSearchCategory.entries.lastIndex)
+                                        if (discoverPagerState.currentPage == safeIdx) {
+                                            discoverReselectCategoryTick++
+                                        } else {
+                                            scope.launch { discoverPagerState.animateScrollToPage(safeIdx) }
+                                        }
+                                    },
+                                )
+                            }
+
+                            HomeNavTab.MESSAGES -> Unit
                         }
                     }
 
@@ -2094,7 +2268,7 @@ fun OjoHomeScreen(
                                             headerOffsetPx = 0f
                                             bottomBarVisible = true
                                             scope.launch {
-                                                listState.smoothScrollToTop()
+                                                activeFeedListState.smoothScrollToTop()
                                                 if (!isRefreshing) {
                                                     triggerAnchoredRefresh("tab_double_tap")
                                                 }
@@ -2849,44 +3023,171 @@ private fun SheetActionRow(
 }
 
 @Composable
+private fun FeedGroupPage(
+    group: FeedGroupEntity,
+    isActivePage: Boolean,
+    listState: LazyListState,
+    feedRepository: FeedRepository,
+    anchorAlreadyRestored: Boolean,
+    onAnchorRestored: () -> Unit,
+    isRefreshing: Boolean,
+    isLoadingMore: Boolean,
+    loadingGapId: String?,
+    pullOffsetPx: Float,
+    topPadding: Dp,
+    bottomPadding: Dp,
+    onRetry: () -> Unit,
+    onLoadGap: (PostEntity) -> Unit,
+    onPostClick: (PostEntity) -> Unit,
+    onCommentClick: (PostEntity) -> Unit,
+    onRepostClick: (PostEntity) -> Unit,
+    onRetweetClick: (RetweetedPostPayload) -> Unit,
+    onAuthorClick: (String) -> Unit,
+    onRetweetAuthorClick: (String) -> Unit,
+    onImageClick: (List<PostMediaItem>, Int) -> Unit,
+    onDownloadImageClick: (PostMediaItem) -> Unit,
+    onActionClick: (String) -> Unit,
+    onLikeClick: (PostEntity) -> Unit,
+    onFavoriteClick: (PostEntity) -> Unit,
+    onRequestLongText: (String) -> Unit,
+    onFetchRetweetLongText: suspend (String) -> Result<String>,
+    onMoreClick: (PostEntity) -> Unit,
+) {
+    val pagePosts by remember(group.gid) {
+        feedRepository.observeGroupFeed(group.gid)
+    }.collectAsStateWithLifecycle(initialValue = emptyList())
+
+    // Pre-restore adjacent page reading anchor before user swipes onto it to avoid post-settle scroll jump
+    LaunchedEffect(group.gid, pagePosts.isNotEmpty(), anchorAlreadyRestored) {
+        if (anchorAlreadyRestored || pagePosts.isEmpty()) return@LaunchedEffect
+        val anchor = feedRepository.getReadingAnchor(group.gid)
+        if (anchor != null) {
+            val targetIdx = pagePosts.indexOfFirst { it.id == anchor.anchorPostId }
+                .takeIf { it >= 0 }
+                ?: anchor.firstVisibleItemIndex.coerceIn(0, pagePosts.lastIndex)
+            listState.scrollToItem(targetIdx, anchor.firstVisibleItemScrollOffset)
+        }
+        onAnchorRestored()
+    }
+
+    if (pagePosts.isEmpty() && !isRefreshing) {
+        EmptyFeedPlaceholder(
+            topPadding = topPadding,
+            bottomPadding = bottomPadding,
+            onRetry = onRetry,
+        )
+    } else {
+        LazyColumn(
+            state = listState,
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    translationY = if (isActivePage) pullOffsetPx else 0f
+                },
+            contentPadding = PaddingValues(
+                top = topPadding,
+                bottom = bottomPadding,
+            ),
+        ) {
+            items(
+                items = pagePosts,
+                key = { "${it.groupId}_${it.id}" },
+                contentType = { if (it.isGapMarker) "gap" else "post" },
+            ) { post ->
+                if (post.isGapMarker) {
+                    FeedGapItem(
+                        isLoading = loadingGapId == post.id,
+                        onClick = { onLoadGap(post) },
+                    )
+                } else {
+                    FeedPostItem(
+                        post = post,
+                        onPostClick = { onPostClick(post) },
+                        onCommentClick = { onCommentClick(post) },
+                        onRepostClick = { onRepostClick(post) },
+                        onRetweetClick = onRetweetClick,
+                        onAuthorClick = onAuthorClick,
+                        onRetweetAuthorClick = onRetweetAuthorClick,
+                        onImageClick = onImageClick,
+                        onDownloadImageClick = onDownloadImageClick,
+                        onActionClick = onActionClick,
+                        onLikeClick = { onLikeClick(post) },
+                        onFavoriteClick = { onFavoriteClick(post) },
+                        onRequestLongText = onRequestLongText,
+                        onFetchRetweetLongText = onFetchRetweetLongText,
+                        onMoreClick = { onMoreClick(post) },
+                    )
+                }
+            }
+
+            if (isLoadingMore) {
+                item(key = "loading_more_footer_${group.gid}") {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 18.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        OjoDangoWaveLoadingIndicator(compact = true)
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "正在加载更早的关注动态…",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun FeedGroupBar(
     groups: List<FeedGroupEntity>,
     selectedGroupId: String,
     listState: LazyListState,
     onSelectGroup: (FeedGroupEntity, Int) -> Unit,
 ) {
-    LazyRow(
-        state = listState,
+    Box(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 8.dp),
-        contentPadding = PaddingValues(horizontal = 20.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+            .isolateHorizontalScroll(),
     ) {
-        itemsIndexed(groups, key = { _, item -> item.gid }) { index, group ->
-            val selected = group.gid == selectedGroupId
-            Surface(
-                shape = RoundedCornerShape(18.dp),
-                color = if (selected) {
-                    MaterialTheme.colorScheme.primaryContainer
-                } else {
-                    MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.72f)
-                },
-                modifier = Modifier
-                    .clip(RoundedCornerShape(18.dp))
-                    .clickable { onSelectGroup(group, index) },
-            ) {
-                Text(
-                    text = group.title,
-                    style = MaterialTheme.typography.labelLarge,
+        LazyRow(
+            state = listState,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 8.dp),
+            contentPadding = PaddingValues(horizontal = 20.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            itemsIndexed(groups, key = { _, item -> item.gid }) { index, group ->
+                val selected = group.gid == selectedGroupId
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
                     color = if (selected) {
-                        MaterialTheme.colorScheme.onPrimaryContainer
+                        MaterialTheme.colorScheme.primaryContainer
                     } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
+                        MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.72f)
                     },
-                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
-                )
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(18.dp))
+                        .clickable { onSelectGroup(group, index) },
+                ) {
+                    Text(
+                        text = group.title,
+                        style = MaterialTheme.typography.labelLarge,
+                        color = if (selected) {
+                            MaterialTheme.colorScheme.onPrimaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                    )
+                }
             }
         }
     }

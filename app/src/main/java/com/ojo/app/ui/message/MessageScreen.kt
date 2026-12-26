@@ -26,6 +26,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -45,7 +46,9 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -82,9 +85,13 @@ import com.ojo.app.diagnostics.OjoAppLogger
 import com.ojo.app.ui.components.OjoDangoWaveLoadingIndicator
 import com.ojo.app.ui.components.OjoVerifiedBadge
 import com.ojo.app.ui.components.smoothScrollToTop
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlin.math.exp
 import kotlin.math.roundToInt
+
+private const val MESSAGE_PAGER_SETTLE_DEBOUNCE_MS = 140L
 
 data class NotificationTabBucket(
     val items: List<MessageNotificationItem> = emptyList(),
@@ -143,6 +150,10 @@ fun MessageScreen(
     unreadSummary: MessageUnreadSummary,
     requestedInitialTab: MessageCategory?,
     stateHolder: MessageUiStateHolder = remember { MessageUiStateHolder() },
+    pagerState: PagerState = rememberPagerState(
+        initialPage = stateHolder.currentTabIndex.coerceIn(0, MessageCategory.entries.lastIndex),
+        pageCount = { MessageCategory.entries.size },
+    ),
     doubleTapRefreshTick: Int = 0,
     onInitialTabConsumed: () -> Unit,
     onOpenPost: (postId: String, initialTab: DetailTab) -> Unit,
@@ -153,13 +164,10 @@ fun MessageScreen(
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
     val categories = MessageCategory.entries // COMMENT, LIKE, DM, MENTION
-    val pagerState = rememberPagerState(
-        initialPage = stateHolder.currentTabIndex.coerceIn(0, categories.lastIndex),
-        pageCount = { categories.size },
-    )
 
     val notifBuckets = stateHolder.notifBuckets
     val dmBucket = stateHolder.dmBucket
+    val latestUnreadSummary by rememberUpdatedState(unreadSummary)
 
     fun markNotificationReadIfLoaded(category: MessageCategory, items: List<MessageNotificationItem>) {
         val top = items.firstOrNull()
@@ -310,28 +318,40 @@ fun MessageScreen(
         }
     }
 
-    LaunchedEffect(pagerState.currentPage) {
-        stateHolder.currentTabIndex = pagerState.currentPage
-        val activeCategory = categories[pagerState.currentPage]
-        pollingManager.setViewingMessageScreen(active = true, activeTab = activeCategory)
-        OjoAppLogger.setCurrentRoute("messages/${activeCategory.dbKey.lowercase()}")
+    // Only trigger load/read-mark once pager settles (debounced after initial entry) so swiping past intermediate tabs never fires extra requests
+    LaunchedEffect(pagerState) {
+        var initialHandled = false
+        snapshotFlow { pagerState.settledPage to pagerState.isScrollInProgress }
+            .distinctUntilChanged()
+            .collect { (settledIdx, scrolling) ->
+                if (scrolling) return@collect
+                if (initialHandled) {
+                    delay(MESSAGE_PAGER_SETTLE_DEBOUNCE_MS)
+                    if (pagerState.isScrollInProgress || pagerState.settledPage != settledIdx) return@collect
+                }
+                initialHandled = true
+                stateHolder.currentTabIndex = settledIdx
+                val activeCategory = categories.getOrNull(settledIdx) ?: return@collect
+                pollingManager.setViewingMessageScreen(active = true, activeTab = activeCategory)
+                OjoAppLogger.setCurrentRoute("messages/${activeCategory.dbKey.lowercase()}")
 
-        if (activeCategory == MessageCategory.DM) {
-            val currentDm = stateHolder.dmBucket
-            if (!currentDm.loaded && !currentDm.isLoading) {
-                loadDmConversations(markReadOnSuccess = true)
-            } else if (currentDm.loaded && unreadSummary.dmUnread > 0) {
-                loadDmConversations(fromPullRefresh = false, markReadOnSuccess = true)
+                if (activeCategory == MessageCategory.DM) {
+                    val currentDm = stateHolder.dmBucket
+                    if (!currentDm.loaded && !currentDm.isLoading) {
+                        loadDmConversations(markReadOnSuccess = true)
+                    } else if (currentDm.loaded && latestUnreadSummary.dmUnread > 0) {
+                        loadDmConversations(fromPullRefresh = false, markReadOnSuccess = true)
+                    }
+                } else {
+                    val bucket = notifBuckets[activeCategory]
+                    val hasUnread = latestUnreadSummary.unreadFor(activeCategory) > 0
+                    if (bucket == null || (!bucket.loaded && !bucket.isLoading)) {
+                        loadNotificationCategory(activeCategory, append = false, markReadOnSuccess = true)
+                    } else if (hasUnread) {
+                        loadNotificationCategory(activeCategory, append = false, markReadOnSuccess = true)
+                    }
+                }
             }
-        } else {
-            val bucket = notifBuckets[activeCategory]
-            val hasUnread = unreadSummary.unreadFor(activeCategory) > 0
-            if (bucket == null || (!bucket.loaded && !bucket.isLoading)) {
-                loadNotificationCategory(activeCategory, append = false, markReadOnSuccess = true)
-            } else if (hasUnread) {
-                loadNotificationCategory(activeCategory, append = false, markReadOnSuccess = true)
-            }
-        }
     }
 
     LaunchedEffect(doubleTapRefreshTick) {

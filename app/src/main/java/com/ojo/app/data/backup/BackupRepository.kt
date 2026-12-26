@@ -398,10 +398,10 @@ class BackupRepository(
                 }
             }
 
-            // 2. Group preferences (visibility & sort order overwritten from backup; default "全部关注" stays locked visible)
+            // 2. Group preferences (visibility & sort order overwritten from backup; at least 1 group stays visible)
             val existingGroups = groupDao.getGroups().associateBy { it.gid }
             val now = System.currentTimeMillis()
-            val updatedGroups = payload.groupPreferences
+            val updatedGroupsRaw = payload.groupPreferences
                 .filter { it.groupId.isNotBlank() }
                 .distinctBy { it.groupId }
                 .map { item ->
@@ -410,9 +410,9 @@ class BackupRepository(
                     if (existing != null) {
                         existing.copy(
                             title = if (isDefault) existing.title else item.title.ifBlank { existing.title },
-                            isVisible = if (isDefault) true else item.isVisible,
-                            sortOrder = if (isDefault) 0 else item.sortOrder.coerceAtLeast(1),
-                            userCustomized = if (isDefault) false else item.userCustomized,
+                            isVisible = item.isVisible,
+                            sortOrder = item.sortOrder.coerceAtLeast(0),
+                            userCustomized = item.userCustomized,
                             updatedAtMillis = now,
                         )
                     } else {
@@ -420,15 +420,21 @@ class BackupRepository(
                             gid = item.groupId,
                             title = if (isDefault) "全部关注" else item.title.ifBlank { item.groupId },
                             containerId = "",
-                            sortOrder = if (isDefault) 0 else item.sortOrder.coerceAtLeast(1),
+                            sortOrder = item.sortOrder.coerceAtLeast(0),
                             isDefault = isDefault,
                             isCustom = !isDefault,
-                            isVisible = if (isDefault) true else item.isVisible,
-                            userCustomized = if (isDefault) false else item.userCustomized,
+                            isVisible = item.isVisible,
+                            userCustomized = item.userCustomized,
                             updatedAtMillis = now,
                         )
                     }
                 }
+            val updatedGroups = if (updatedGroupsRaw.isNotEmpty() && updatedGroupsRaw.none { it.isVisible }) {
+                val firstGid = updatedGroupsRaw.minWith(compareBy<FeedGroupEntity> { it.sortOrder }.thenBy { it.gid }).gid
+                updatedGroupsRaw.map { if (it.gid == firstGid) it.copy(isVisible = true) else it }
+            } else {
+                updatedGroupsRaw
+            }
             if (updatedGroups.isNotEmpty()) {
                 groupDao.upsertAll(updatedGroups)
                 appliedGroups = updatedGroups.size

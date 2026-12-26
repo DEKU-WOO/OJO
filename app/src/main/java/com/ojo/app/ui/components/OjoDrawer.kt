@@ -46,14 +46,19 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
@@ -63,6 +68,7 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
@@ -136,17 +142,44 @@ fun rememberOjoParallaxDrawerState(): OjoParallaxDrawerState = remember {
 }
 
 /**
+ * Isolates horizontal overscroll from propagating to parent HorizontalPager / parallax drawer,
+ * while leaving vertical scroll gestures 100% untouched for parent LazyColumn.
+ */
+@Composable
+fun Modifier.isolateHorizontalScroll(): Modifier {
+    val connection = remember {
+        object : NestedScrollConnection {
+            override fun onPostScroll(
+                consumed: Offset,
+                available: Offset,
+                source: NestedScrollSource,
+            ): Offset = Offset(x = available.x, y = 0f)
+
+            override suspend fun onPostFling(
+                consumed: Velocity,
+                available: Velocity,
+            ): Velocity = Velocity(x = available.x, y = 0f)
+        }
+    }
+    return this.nestedScroll(connection)
+}
+
+/**
  * Dual-layer parallax push drawer:
  * - Bottom layer: fixed full-screen menu that smoothly scales from 95% -> 100% with gentle alpha reveal.
  * - Top layer: main screen translates horizontally to ~83% width, leaving ~17% exposed edge on the right
  *   with hardware-aligned dynamic display corner radius and subtle elevation shadow.
- * - Gesture routing: operates on Main pass after child horizontal scrollables (LazyRow galleries),
- *   and immediately yields on any vertical scroll intent so upward feed scrolling has zero touchSlop delay.
+ * - Gesture routing:
+ *   1) When nested inside/above a HorizontalPager, right-swipe handoff occurs ONLY when [canOpenBySwipe]
+ *      is true (settled at page == 0) via NestedScrollConnection without breaking child horizontal galleries.
+ *   2) Non-scrollable areas (e.g. top bar) and close-drag on the exposed right edge still run on Main pass
+ *      and immediately yield on vertical intent so upward feed scrolling has zero touchSlop delay.
  */
 @Composable
 fun OjoParallaxDrawerLayout(
     drawerState: OjoParallaxDrawerState,
     gesturesEnabled: Boolean = true,
+    canOpenBySwipe: Boolean = true,
     drawerContent: @Composable () -> Unit,
     content: @Composable () -> Unit,
 ) {
@@ -160,6 +193,82 @@ fun OjoParallaxDrawerLayout(
 
     var containerWidthPx by remember { mutableFloatStateOf(0f) }
     val maxOffsetPx = containerWidthPx * DRAWER_OPEN_WIDTH_FRACTION
+
+    val latestGesturesEnabled by rememberUpdatedState(gesturesEnabled)
+    val latestCanOpenBySwipe by rememberUpdatedState(canOpenBySwipe)
+
+    var nestedGestureEvaluated by remember { mutableStateOf(false) }
+    var nestedGestureEligible by remember { mutableStateOf(false) }
+    var nestedDownEligible by remember { mutableStateOf(false) }
+    var isNestedDrawerDragging by remember { mutableStateOf(false) }
+
+    val drawerNestedScrollConnection = remember(maxOffsetPx, drawerState) {
+        object : NestedScrollConnection {
+            private fun resetNestedState() {
+                nestedGestureEvaluated = false
+                nestedGestureEligible = false
+                isNestedDrawerDragging = false
+            }
+
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (!latestGesturesEnabled || maxOffsetPx <= 0f) return Offset.Zero
+                if (source != NestedScrollSource.UserInput) return Offset.Zero
+
+                if (isNestedDrawerDragging || drawerState.progress > 0.001f) {
+                    if (available.x != 0f) {
+                        val nextProgress = (drawerState.progress + available.x / maxOffsetPx).coerceIn(0f, 1f)
+                        scope.launch { drawerState.snapTo(nextProgress) }
+                        if (nextProgress <= 0.0001f && available.x < 0f) {
+                            isNestedDrawerDragging = false
+                        }
+                        return Offset(x = available.x, y = 0f)
+                    }
+                }
+                return Offset.Zero
+            }
+
+            override fun onPostScroll(
+                consumed: Offset,
+                available: Offset,
+                source: NestedScrollSource,
+            ): Offset {
+                if (!latestGesturesEnabled || maxOffsetPx <= 0f) return Offset.Zero
+                if (source != NestedScrollSource.UserInput) return Offset.Zero
+
+                if (!nestedGestureEvaluated && (consumed.x != 0f || available.x != 0f)) {
+                    nestedGestureEvaluated = true
+                    nestedGestureEligible = nestedDownEligible &&
+                        latestCanOpenBySwipe &&
+                        consumed.x == 0f &&
+                        available.x > 0f &&
+                        drawerState.progress <= 0.5f
+                }
+
+                if (nestedGestureEligible && available.x > 0f) {
+                    isNestedDrawerDragging = true
+                    val nextProgress = (drawerState.progress + available.x / maxOffsetPx).coerceIn(0f, 1f)
+                    scope.launch { drawerState.snapTo(nextProgress) }
+                    return Offset(x = available.x, y = 0f)
+                }
+                return Offset.Zero
+            }
+
+            override suspend fun onPreFling(available: Velocity): Velocity {
+                val shouldSettle = isNestedDrawerDragging || drawerState.progress > 0.001f
+                resetNestedState()
+                if (shouldSettle && latestGesturesEnabled) {
+                    scope.launch { drawerState.settle(available.x) }
+                    return Velocity(x = available.x, y = 0f)
+                }
+                return Velocity.Zero
+            }
+
+            override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
+                resetNestedState()
+                return Velocity.Zero
+            }
+        }
+    }
 
     BackHandler(enabled = drawerState.isOpen) {
         scope.launch { drawerState.close() }
@@ -179,6 +288,7 @@ fun OjoParallaxDrawerLayout(
                     val down = awaitFirstDown(requireUnconsumed = false)
                     val pointerId = down.id
                     val wasOpen = drawerState.progress > 0.5f
+                    val canOpenOnThisGesture = latestCanOpenBySwipe
                     var totalDx = 0f
                     var totalDy = 0f
                     var draggingDrawer = false
@@ -199,7 +309,7 @@ fun OjoParallaxDrawerLayout(
                         }
 
                         if (!draggingDrawer && change.isConsumed) {
-                            // Yield immediately to child scrollables (e.g., horizontal media LazyRow or feed LazyColumn)
+                            // Yield immediately to child scrollables (e.g., horizontal media LazyRow, HorizontalPager or LazyColumn)
                             break
                         }
 
@@ -214,6 +324,7 @@ fun OjoParallaxDrawerLayout(
                             }
 
                             val shouldStartOpenDrag = !wasOpen &&
+                                canOpenOnThisGesture &&
                                 totalDx > touchSlop &&
                                 totalDx > abs(totalDy) * 1.35f
                             val shouldStartCloseDrag = wasOpen &&
@@ -284,7 +395,19 @@ fun OjoParallaxDrawerLayout(
                         clip = false
                         shadowElevation = 0f
                     }
-                },
+                }
+                .pointerInput(Unit) {
+                    awaitEachGesture {
+                        awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                        nestedGestureEvaluated = false
+                        nestedGestureEligible = false
+                        nestedDownEligible = latestCanOpenBySwipe && drawerState.progress <= 0.5f
+                        if (drawerState.progress <= 0.001f) {
+                            isNestedDrawerDragging = false
+                        }
+                    }
+                }
+                .nestedScroll(drawerNestedScrollConnection),
         ) {
             content()
 

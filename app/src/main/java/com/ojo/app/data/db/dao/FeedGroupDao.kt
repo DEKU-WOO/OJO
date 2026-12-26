@@ -30,7 +30,7 @@ interface FeedGroupDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(group: FeedGroupEntity)
 
-    @Query("UPDATE feed_groups SET isVisible = :isVisible, userCustomized = 1 WHERE gid = :gid AND isDefault = 0")
+    @Query("UPDATE feed_groups SET isVisible = :isVisible, userCustomized = 1 WHERE gid = :gid")
     suspend fun updateVisibility(gid: String, isVisible: Boolean)
 
     @Query("DELETE FROM feed_groups WHERE isDefault = 0 AND gid IN (:gids)")

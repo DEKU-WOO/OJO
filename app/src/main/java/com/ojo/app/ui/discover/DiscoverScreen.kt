@@ -6,6 +6,7 @@ import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -25,6 +26,9 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.PagerState
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Search
@@ -44,6 +48,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -67,10 +72,15 @@ import com.ojo.app.data.discover.DiscoverRepository
 import com.ojo.app.data.discover.HotSearchCategory
 import com.ojo.app.data.discover.HotSearchItem
 import com.ojo.app.ui.components.OjoDangoWaveLoadingIndicator
+import com.ojo.app.ui.components.isolateHorizontalScroll
 import com.ojo.app.ui.components.smoothScrollToTop
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import java.util.Locale
 import kotlin.math.exp
+
+private const val DISCOVER_PAGER_SETTLE_DEBOUNCE_MS = 140L
 
 data class HotBoardBucket(
     val items: List<HotSearchItem> = emptyList(),
@@ -89,6 +99,7 @@ class DiscoverUiStateHolder {
     val buckets = mutableStateMapOf<HotSearchCategory, HotBoardBucket>()
     val categoryListState = LazyListState()
     var lastHandledDoubleTapTick by mutableIntStateOf(0)
+    var lastHandledReselectTick by mutableIntStateOf(0)
     private val boardListStates = mutableMapOf<HotSearchCategory, LazyListState>()
 
     fun listStateFor(category: HotSearchCategory): LazyListState =
@@ -96,27 +107,153 @@ class DiscoverUiStateHolder {
 }
 
 /**
+ * Rigid header section for Discover tab (search bar + horizontal 7-board category pills).
+ * Mounted inside Home's collapsible top bar so category pills stay pinned during HorizontalPager swipes
+ * and never leak horizontal scroll into page swiping or the parallax drawer.
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+fun DiscoverHeaderBar(
+    pagerState: PagerState,
+    categoryListState: LazyListState,
+    onOpenSearch: () -> Unit,
+    onSelectCategory: (HotSearchCategory, Int) -> Unit,
+) {
+    val categories = HotSearchCategory.entries
+    val visualCategory = categories.getOrNull(pagerState.currentPage) ?: HotSearchCategory.REALTIME
+
+    LaunchedEffect(pagerState.currentPage) {
+        val idx = pagerState.currentPage.coerceIn(0, categories.lastIndex)
+        val layoutInfo = categoryListState.layoutInfo
+        val itemInfo = layoutInfo.visibleItemsInfo.firstOrNull { it.index == idx }
+        val fullyVisible = itemInfo != null &&
+            itemInfo.offset >= layoutInfo.viewportStartOffset &&
+            (itemInfo.offset + itemInfo.size) <= layoutInfo.viewportEndOffset
+        if (!fullyVisible) {
+            categoryListState.animateScrollToItem(idx)
+        }
+    }
+
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Spacer(modifier = Modifier.height(6.dp))
+        Surface(
+            shape = RoundedCornerShape(24.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .height(44.dp)
+                .clip(RoundedCornerShape(24.dp))
+                .clickable(onClick = onOpenSearch),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Search,
+                    contentDescription = "搜索",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(19.dp),
+                )
+                Spacer(modifier = Modifier.width(10.dp))
+                Text(
+                    text = "搜索微博、话题或用户",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(10.dp))
+
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .isolateHorizontalScroll(),
+        ) {
+            LazyRow(
+                state = categoryListState,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 8.dp),
+                contentPadding = PaddingValues(horizontal = 20.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                itemsIndexed(
+                    items = categories,
+                    key = { _, item -> item.name },
+                ) { index, category ->
+                    val selected = category == visualCategory
+                    val chipBg by animateColorAsState(
+                        targetValue = if (selected) {
+                            MaterialTheme.colorScheme.primaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.72f)
+                        },
+                        animationSpec = tween(durationMillis = 160),
+                        label = "hotCategoryBg",
+                    )
+                    val chipText by animateColorAsState(
+                        targetValue = if (selected) {
+                            MaterialTheme.colorScheme.onPrimaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        animationSpec = tween(durationMillis = 160),
+                        label = "hotCategoryText",
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
+                        color = chipBg,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(18.dp))
+                            .clickable { onSelectCategory(category, index) },
+                    ) {
+                        Text(
+                            text = category.label,
+                            style = MaterialTheme.typography.labelLarge,
+                            color = chipText,
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
  * Minimal high-density hot search discovery tab:
- * - Fixed rounded MD3 search bar launching native multi-dimension search
- * - Horizontal category bar across 7 boards
+ * - HorizontalPager across 7 boards with settled-page debounced loading
  * - Pure text ranked hot search rows with subtle label tags (no banners, no ads)
  * - Tray-less 4-dango pull-to-refresh strictly mutually exclusive with empty-state loader
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun DiscoverScreen(
     repository: DiscoverRepository,
     topPadding: Dp,
     bottomPadding: Dp,
     stateHolder: DiscoverUiStateHolder = remember { DiscoverUiStateHolder() },
+    pagerState: PagerState = rememberPagerState(
+        initialPage = HotSearchCategory.entries.indexOf(stateHolder.activeCategory).coerceAtLeast(0),
+        pageCount = { HotSearchCategory.entries.size },
+    ),
     doubleTapRefreshTick: Int = 0,
-    onOpenSearch: () -> Unit,
+    reselectCategoryTick: Int = 0,
     onOpenTopic: (String) -> Unit,
     onMessage: (String) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
     val haptic = LocalHapticFeedback.current
-    val categoryListState = stateHolder.categoryListState
+    val categories = HotSearchCategory.entries
 
     val activeCategory = stateHolder.activeCategory
     val buckets = stateHolder.buckets
@@ -163,6 +300,21 @@ fun DiscoverScreen(
         }
     }
 
+    // Only commit activeCategory after pager settles + light debounce so passing intermediate tabs never triggers fetches
+    LaunchedEffect(pagerState) {
+        snapshotFlow { pagerState.settledPage to pagerState.isScrollInProgress }
+            .distinctUntilChanged()
+            .collect { (settledIdx, scrolling) ->
+                if (scrolling) return@collect
+                val target = categories.getOrNull(settledIdx) ?: return@collect
+                if (stateHolder.activeCategory != target) {
+                    delay(DISCOVER_PAGER_SETTLE_DEBOUNCE_MS)
+                    if (pagerState.isScrollInProgress || pagerState.settledPage != settledIdx) return@collect
+                    stateHolder.activeCategory = target
+                }
+            }
+    }
+
     LaunchedEffect(activeCategory) {
         val bucket = buckets[activeCategory]
         if (bucket == null || (!bucket.loaded && !bucket.isLoading)) {
@@ -178,7 +330,14 @@ fun DiscoverScreen(
         loadCategory(category, fromPullRefresh = true)
     }
 
-    val pullNestedScroll = remember(listState, maxPullOffsetPx, triggerThresholdPx) {
+    LaunchedEffect(reselectCategoryTick) {
+        if (reselectCategoryTick <= stateHolder.lastHandledReselectTick) return@LaunchedEffect
+        stateHolder.lastHandledReselectTick = reselectCategoryTick
+        val category = categories.getOrNull(pagerState.currentPage) ?: stateHolder.activeCategory
+        loadCategory(category, fromPullRefresh = true)
+    }
+
+    val pullNestedScroll = remember(listState, activeCategory, maxPullOffsetPx, triggerThresholdPx) {
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
                 if (source == NestedScrollSource.UserInput && available.y < 0f && pullOffsetAnimatable.value > 0f) {
@@ -248,200 +407,111 @@ fun DiscoverScreen(
     ) {
         val showTopRefreshIndicator = isPullRefreshing ||
             (pullOffsetAnimatable.value > 8f && currentBucket.items.isNotEmpty())
-        val showEmptyCenterLoader = currentBucket.isLoading &&
-            currentBucket.items.isEmpty() &&
-            !showTopRefreshIndicator
 
-        LazyColumn(
-            state = listState,
-            modifier = Modifier
-                .fillMaxSize()
-                .graphicsLayer {
-                    translationY = pullOffsetAnimatable.value
-                },
-            contentPadding = PaddingValues(
-                top = topPadding + 6.dp,
-                bottom = bottomPadding + 16.dp,
-            ),
-        ) {
-            // Fixed rounded MD3 search bar entry
-            item(key = "discover_search_bar") {
-                Surface(
-                    shape = RoundedCornerShape(24.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 20.dp)
-                        .height(44.dp)
-                        .clip(RoundedCornerShape(24.dp))
-                        .clickable(onClick = onOpenSearch),
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(horizontal = 16.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Search,
-                            contentDescription = "搜索",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(19.dp),
-                        )
-                        Spacer(modifier = Modifier.width(10.dp))
-                        Text(
-                            text = "搜索微博、话题或用户",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
-                Spacer(modifier = Modifier.height(12.dp))
-            }
+        HorizontalPager(
+            state = pagerState,
+            beyondViewportPageCount = 1,
+            modifier = Modifier.fillMaxSize(),
+        ) { pageIndex ->
+            val pageCategory = categories.getOrNull(pageIndex) ?: return@HorizontalPager
+            val pageBucket = buckets[pageCategory] ?: HotBoardBucket()
+            val pageListState = stateHolder.listStateFor(pageCategory)
+            val isPageActive = pageCategory == activeCategory
+            val showEmptyCenterLoader = pageBucket.isLoading &&
+                pageBucket.items.isEmpty() &&
+                !(isPageActive && showTopRefreshIndicator)
 
-            // Horizontal category switch bar
-            item(key = "discover_categories") {
-                LazyRow(
-                    state = categoryListState,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(bottom = 8.dp),
-                    contentPadding = PaddingValues(horizontal = 20.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    itemsIndexed(
-                        items = HotSearchCategory.entries,
-                        key = { _, item -> item.name },
-                    ) { index, category ->
-                        val selected = category == activeCategory
-                        val chipBg by animateColorAsState(
-                            targetValue = if (selected) {
-                                MaterialTheme.colorScheme.primaryContainer
-                            } else {
-                                MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.72f)
-                            },
-                            animationSpec = tween(durationMillis = 160),
-                            label = "hotCategoryBg",
-                        )
-                        val chipText by animateColorAsState(
-                            targetValue = if (selected) {
-                                MaterialTheme.colorScheme.onPrimaryContainer
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            },
-                            animationSpec = tween(durationMillis = 160),
-                            label = "hotCategoryText",
-                        )
-                        Surface(
-                            shape = RoundedCornerShape(18.dp),
-                            color = chipBg,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(18.dp))
-                                .clickable {
-                                    if (category != activeCategory) {
-                                        stateHolder.activeCategory = category
-                                        scope.launch {
-                                            categoryListState.animateScrollToItem(
-                                                index.coerceAtLeast(0),
-                                            )
-                                        }
-                                    } else {
-                                        loadCategory(category, fromPullRefresh = true)
-                                    }
-                                },
-                        ) {
-                            Text(
-                                text = category.label,
-                                style = MaterialTheme.typography.labelLarge,
-                                color = chipText,
-                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
-                            )
-                        }
-                    }
-                }
-            }
-
-            when {
-                showEmptyCenterLoader -> {
-                    item(key = "discover_loading") {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 84.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                        ) {
-                            OjoDangoWaveLoadingIndicator()
-                            Spacer(modifier = Modifier.height(12.dp))
-                            Text(
-                                text = "正在获取${activeCategory.label}…",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                    }
-                }
-
-                currentBucket.errorMessage != null && currentBucket.items.isEmpty() -> {
-                    item(key = "discover_error") {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 32.dp, vertical = 80.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                        ) {
-                            Text(
-                                text = currentBucket.errorMessage,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            Spacer(modifier = Modifier.height(10.dp))
-                            TextButton(onClick = { loadCategory(activeCategory) }) {
-                                Text("点击重试")
+            LazyColumn(
+                state = pageListState,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        translationY = if (isPageActive) pullOffsetAnimatable.value else 0f
+                    },
+                contentPadding = PaddingValues(
+                    top = topPadding + 4.dp,
+                    bottom = bottomPadding + 16.dp,
+                ),
+            ) {
+                when {
+                    showEmptyCenterLoader -> {
+                        item(key = "discover_loading_${pageCategory.name}") {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 84.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                            ) {
+                                OjoDangoWaveLoadingIndicator()
+                                Spacer(modifier = Modifier.height(12.dp))
+                                Text(
+                                    text = "正在获取${pageCategory.label}…",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
                             }
                         }
                     }
-                }
 
-                currentBucket.loaded && currentBucket.items.isEmpty() -> {
-                    item(key = "discover_empty") {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 32.dp, vertical = 80.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                        ) {
-                            Text(
-                                text = "当前分榜暂无可用词条",
-                                style = MaterialTheme.typography.titleSmall,
-                                color = MaterialTheme.colorScheme.onSurface,
-                            )
-                            Spacer(modifier = Modifier.height(6.dp))
-                            Text(
-                                text = "微博接口可能暂时受限或返回为空，可稍后重试或切换热搜总榜。",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            Spacer(modifier = Modifier.height(10.dp))
-                            TextButton(onClick = { loadCategory(activeCategory) }) {
-                                Text("重新加载")
+                    pageBucket.errorMessage != null && pageBucket.items.isEmpty() -> {
+                        item(key = "discover_error_${pageCategory.name}") {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 32.dp, vertical = 80.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                            ) {
+                                Text(
+                                    text = pageBucket.errorMessage,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                Spacer(modifier = Modifier.height(10.dp))
+                                TextButton(onClick = { loadCategory(pageCategory) }) {
+                                    Text("点击重试")
+                                }
                             }
                         }
                     }
-                }
 
-                else -> {
-                    items(
-                        items = currentBucket.items,
-                        key = { "${activeCategory.name}_${it.rank}_${it.word}" },
-                        contentType = { "hot_row" },
-                    ) { item ->
-                        HotSearchRow(
-                            item = item,
-                            onClick = { onOpenTopic(item.word) },
-                        )
+                    pageBucket.loaded && pageBucket.items.isEmpty() -> {
+                        item(key = "discover_empty_${pageCategory.name}") {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 32.dp, vertical = 80.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                            ) {
+                                Text(
+                                    text = "当前分榜暂无可用词条",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                                Spacer(modifier = Modifier.height(6.dp))
+                                Text(
+                                    text = "微博接口可能暂时受限或返回为空，可稍后重试或切换热搜总榜。",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                Spacer(modifier = Modifier.height(10.dp))
+                                TextButton(onClick = { loadCategory(pageCategory) }) {
+                                    Text("重新加载")
+                                }
+                            }
+                        }
+                    }
+
+                    else -> {
+                        items(
+                            items = pageBucket.items,
+                            key = { "${pageCategory.name}_${it.rank}_${it.word}" },
+                            contentType = { "hot_row" },
+                        ) { item ->
+                            HotSearchRow(
+                                item = item,
+                                onClick = { onOpenTopic(item.word) },
+                            )
+                        }
                     }
                 }
             }

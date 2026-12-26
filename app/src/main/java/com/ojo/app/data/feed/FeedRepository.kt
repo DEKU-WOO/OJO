@@ -92,10 +92,32 @@ class FeedRepository(
 
     fun observeAllFeedGroups(): Flow<List<FeedGroupEntity>> = groupDao.observeGroups()
 
-    suspend fun setGroupVisibility(gid: String, isVisible: Boolean) = withContext(Dispatchers.IO) {
-        if (gid == PostEntity.GROUP_ALL_FOLLOWING) return@withContext
-        groupDao.updateVisibility(gid = gid, isVisible = isVisible)
-        OjoAppLogger.i("FeedGroup", "更新分组显隐: gid=$gid -> visible=$isVisible")
+    suspend fun getVisibleFeedGroups(): List<FeedGroupEntity> = withContext(Dispatchers.IO) {
+        groupDao.getVisibleGroups()
+    }
+
+    /**
+     * Updates visibility for any feed group (including "全部关注").
+     * Enforces the guard rule that at least 1 visible group must remain enabled.
+     * @return `true` if updated, `false` if blocked by the last-visible-group guard.
+     */
+    suspend fun setGroupVisibility(gid: String, isVisible: Boolean): Boolean = withContext(Dispatchers.IO) {
+        val updated = database.withTransaction {
+            if (!isVisible) {
+                val visibleGroups = groupDao.getVisibleGroups()
+                if (visibleGroups.size <= 1 && visibleGroups.any { it.gid == gid }) {
+                    return@withTransaction false
+                }
+            }
+            groupDao.updateVisibility(gid = gid, isVisible = isVisible)
+            true
+        }
+        if (updated) {
+            OjoAppLogger.i("FeedGroup", "更新分组显隐: gid=$gid -> visible=$isVisible")
+        } else {
+            OjoAppLogger.i("FeedGroup", "阻止关闭最后一个可见分组: gid=$gid")
+        }
+        updated
     }
 
     suspend fun destroyUserGroup(gid: String): Result<Unit> = withContext(Dispatchers.IO) {
@@ -109,7 +131,16 @@ class FeedRepository(
         }
         runCatching {
             httpClient.destroyUserGroup(safeGid)
-            val removed = groupDao.deleteByGids(listOf(safeGid))
+            val removed = database.withTransaction {
+                val count = groupDao.deleteByGids(listOf(safeGid))
+                if (groupDao.getVisibleGroups().isEmpty()) {
+                    val fallback = groupDao.getGroups().firstOrNull()
+                    if (fallback != null) {
+                        groupDao.updateVisibility(gid = fallback.gid, isVisible = true)
+                    }
+                }
+                count
+            }
             OjoAppLogger.i(
                 "FeedGroup",
                 "已同步移除本地自定义分组: gid=$safeGid, title=${group?.title.orEmpty()}, removed=$removed",
@@ -120,20 +151,15 @@ class FeedRepository(
     suspend fun saveGroupOrder(orderedGroups: List<FeedGroupEntity>) = withContext(Dispatchers.IO) {
         if (orderedGroups.isEmpty()) return@withContext
         val now = System.currentTimeMillis()
-        // Always lock default "全部关注" at sortOrder 0
-        val defaultGroup = orderedGroups.firstOrNull { it.isDefault } ?: FeedGroupEntity.defaultAllGroup()
-        val others = orderedGroups.filter { !it.isDefault }
-        val normalized = buildList {
-            add(defaultGroup.copy(sortOrder = 0, isVisible = true, updatedAtMillis = now))
-            others.forEachIndexed { idx, group ->
-                add(
-                    group.copy(
-                        sortOrder = idx + 1,
-                        userCustomized = true,
-                        updatedAtMillis = now,
-                    ),
-                )
-            }
+        val distinctGroups = orderedGroups.distinctBy { it.gid }
+        val hasAnyVisible = distinctGroups.any { it.isVisible }
+        val normalized = distinctGroups.mapIndexed { idx, group ->
+            group.copy(
+                sortOrder = idx,
+                isVisible = if (!hasAnyVisible && idx == 0) true else group.isVisible,
+                userCustomized = true,
+                updatedAtMillis = now,
+            )
         }
         groupDao.upsertAll(normalized)
         OjoAppLogger.i("FeedGroup", "已批量持久化拖拽后的分组排序（共 ${normalized.size} 项）")
@@ -623,28 +649,35 @@ class FeedRepository(
         }
 
         val remoteGroups = if (parsed.isEmpty()) listOf(FeedGroupEntity.defaultAllGroup()) else parsed
+        val hasAnyCustomized = existingByGid.values.any { it.userCustomized }
         var nextAppendOrder = maxExistingOrder + 1
-        val merged = remoteGroups.map { remote ->
-            if (remote.isDefault) {
-                FeedGroupEntity.defaultAllGroup()
+        val mergedRaw = remoteGroups.map { remote ->
+            val local = existingByGid[remote.gid]
+            val baseRemote = if (remote.isDefault) FeedGroupEntity.defaultAllGroup() else remote
+            if (local != null && local.userCustomized) {
+                baseRemote.copy(
+                    isVisible = local.isVisible,
+                    sortOrder = local.sortOrder,
+                    userCustomized = true,
+                )
+            } else if (hasAnyCustomized) {
+                // Preserve user's custom ordering when appending newly discovered groups
+                baseRemote.copy(
+                    isVisible = local?.isVisible ?: baseRemote.isVisible,
+                    sortOrder = local?.sortOrder ?: nextAppendOrder++,
+                    userCustomized = false,
+                )
             } else {
-                val local = existingByGid[remote.gid]
-                if (local != null && local.userCustomized) {
-                    remote.copy(
-                        isVisible = local.isVisible,
-                        sortOrder = local.sortOrder,
-                        userCustomized = true,
-                    )
-                } else if (existingByGid.values.any { it.userCustomized }) {
-                    // Preserve user's custom ordering when appending newly discovered groups
-                    remote.copy(
-                        sortOrder = local?.sortOrder ?: nextAppendOrder++,
-                        userCustomized = false,
-                    )
-                } else {
-                    remote
-                }
+                baseRemote.copy(
+                    isVisible = local?.isVisible ?: baseRemote.isVisible,
+                )
             }
+        }
+        val merged = if (mergedRaw.none { it.isVisible } && mergedRaw.isNotEmpty()) {
+            val firstGid = mergedRaw.minWith(compareBy<FeedGroupEntity> { it.sortOrder }.thenBy { it.gid }).gid
+            mergedRaw.map { if (it.gid == firstGid) it.copy(isVisible = true) else it }
+        } else {
+            mergedRaw
         }
 
         groupDao.upsertAll(merged)
