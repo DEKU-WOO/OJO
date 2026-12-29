@@ -15,14 +15,19 @@ import com.ojo.app.data.network.PostChangeBus
 import com.ojo.app.data.network.PostChangeEvent
 import com.ojo.app.data.network.WeiboHttpClient
 import com.ojo.app.diagnostics.OjoAppLogger
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import java.io.ByteArrayOutputStream
+import java.util.Locale
 
 class PostDetailRepository(
     private val postDao: PostDao,
@@ -30,6 +35,16 @@ class PostDetailRepository(
     private val feedRepository: FeedRepository,
     private val postChangeBus: PostChangeBus = httpClient.postChangeBus,
 ) {
+
+    private data class CachedDesktopStatus(
+        val statusObj: JsonObject,
+        val fetchedAtMillis: Long,
+    )
+
+    private val statusFetchMutex = Mutex()
+    private val inFlightDesktopStatuses = mutableMapOf<String, CompletableDeferred<JsonObject?>>()
+    private val recentDesktopStatuses = LinkedHashMap<String, CachedDesktopStatus>()
+    private val recentShowFetchedAt = LinkedHashMap<String, Long>()
 
     fun getCachedUid(): String = httpClient.getCachedUid()
 
@@ -54,7 +69,7 @@ class PostDetailRepository(
     suspend fun refreshPostFromNetwork(postId: String): Result<PostEntity> = withContext(Dispatchers.IO) {
         runCatching {
             val local = postDao.getAnyPostById(postId)
-            val freshRemote = fetchRemoteSingleStatus(postId)
+            val freshRemote = fetchRemoteSingleStatus(postId, forceRefresh = true)
                 ?: error("未能刷新微博详情")
             val merged = if (local != null) {
                 val resolvedLongText = local.longText ?: freshRemote.longText
@@ -116,12 +131,16 @@ class PostDetailRepository(
      * complete `playback_list` including 1080P, mobile `statuses/show` fallback), persists the
      * refreshed video media JSON back to Room [PostDao], and returns the updated video item.
      */
-    suspend fun refreshVideoMediaForPost(postId: String): PostMediaItem? = withContext(Dispatchers.IO) {
+    suspend fun refreshVideoMediaForPost(
+        postId: String,
+        forceRefresh: Boolean = false,
+    ): PostMediaItem? = withContext(Dispatchers.IO) {
         val isRetweetKey = postId.startsWith("rt_")
         val realStatusId = postId.removePrefix("rt_").trim()
         if (realStatusId.isBlank()) return@withContext null
 
-        val freshRemote = fetchRemoteSingleStatus(realStatusId) ?: return@withContext null
+        val freshRemote = fetchRemoteSingleStatus(realStatusId, forceRefresh = forceRefresh)
+            ?: return@withContext null
         val freshMediaList = runCatching {
             mediaJsonCodec.decodeFromString<List<PostMediaItem>>(freshRemote.mediaJson)
         }.getOrDefault(emptyList())
@@ -160,8 +179,84 @@ class PostDetailRepository(
                 "VideoRefresh",
                 "已静默刷新视频流 postId=$postId, variants=${freshVideo.videoVariants.joinToString { it.label }}",
             )
+        } else {
+            OjoAppLogger.w(
+                "VideoRefresh",
+                "静默刷新未提取到有效视频流 postId=$postId, mediaCount=${freshMediaList.size}",
+            )
         }
         freshVideo
+    }
+
+    /**
+     * Refreshes an expired/403 Live Photo companion video URL (including `f.video.weibocdn.com`
+     * entries inside `mix_media_info` or `pic_infos`) by querying `statuses/show` and matching
+     * by Sina image PID or normalized live-video path.
+     */
+    suspend fun refreshLivePhotoVideoUrl(
+        item: PostMediaItem,
+        fallbackPostId: String? = null,
+    ): String? = withContext(Dispatchers.IO) {
+        val picToken = extractMediaLookupToken(item.largeUrl.ifBlank { item.bmiddleUrl }.ifBlank { item.thumbnailUrl })
+        val liveToken = extractMediaLookupToken(item.livePhotoVideoUrl)
+        var targetPostId = item.sourcePostId.trim()
+            .ifBlank { fallbackPostId?.trim().orEmpty() }
+            .removePrefix("rt_")
+
+        if (targetPostId.isBlank() && picToken.isNotBlank()) {
+            targetPostId = runCatching { postDao.findPostIdByMediaToken(picToken) }.getOrNull().orEmpty()
+        }
+        if (targetPostId.isBlank() && liveToken.isNotBlank()) {
+            targetPostId = runCatching { postDao.findPostIdByMediaToken(liveToken) }.getOrNull().orEmpty()
+        }
+        if (targetPostId.isBlank()) {
+            OjoAppLogger.w("LiveRefresh", "实况视频刷新缺少关联 postId，跳过 statuses/show 回查")
+            return@withContext null
+        }
+
+        val freshRemote = fetchRemoteSingleStatus(targetPostId, forceRefresh = true) ?: return@withContext null
+        val freshMainMedia = runCatching {
+            mediaJsonCodec.decodeFromString<List<PostMediaItem>>(freshRemote.mediaJson)
+        }.getOrDefault(emptyList())
+        val freshRtMedia = freshRemote.retweetedJson
+            ?.takeIf { it.isNotBlank() }
+            ?.let { runCatching { mediaJsonCodec.decodeFromString<RetweetedPostPayload>(it) }.getOrNull() }
+            ?.media
+            .orEmpty()
+
+        val allCandidates = (freshMainMedia + freshRtMedia)
+            .filter { it.type == MediaType.LIVE_PHOTO && it.livePhotoVideoUrl.isNotBlank() }
+        if (allCandidates.isEmpty()) {
+            OjoAppLogger.w("LiveRefresh", "回查 statuses/show 未找到实况伴生视频 postId=$targetPostId")
+            return@withContext null
+        }
+
+        val matched = allCandidates.firstOrNull { candidate ->
+            picToken.isNotBlank() && (
+                candidate.largeUrl.contains(picToken, ignoreCase = true) ||
+                    candidate.bmiddleUrl.contains(picToken, ignoreCase = true) ||
+                    candidate.thumbnailUrl.contains(picToken, ignoreCase = true)
+                )
+        } ?: allCandidates.firstOrNull { candidate ->
+            liveToken.isNotBlank() && candidate.livePhotoVideoUrl.contains(liveToken, ignoreCase = true)
+        } ?: allCandidates.first()
+
+        if (freshMainMedia.isNotEmpty()) {
+            runCatching { postDao.updateMediaJson(targetPostId, freshRemote.mediaJson) }
+        }
+        if (!freshRemote.retweetedJson.isNullOrBlank()) {
+            runCatching { postDao.updateRetweetedJson(targetPostId, freshRemote.retweetedJson) }
+        }
+        OjoAppLogger.i("LiveRefresh", "已通过 statuses/show 刷新实况伴生视频 postId=$targetPostId")
+        matched.livePhotoVideoUrl
+    }
+
+    private fun extractMediaLookupToken(rawUrl: String): String {
+        val clean = rawUrl.trim().substringBefore('?').substringBefore('#')
+        if (clean.isBlank()) return ""
+        val fileName = clean.substringAfterLast('/')
+        val stem = fileName.substringBeforeLast('.').trim()
+        return if (stem.length >= 12) stem else ""
     }
 
     private fun mergeRetweetedMediaPreservingLongText(
@@ -207,20 +302,31 @@ class PostDetailRepository(
             return basePost
         }
 
-        val desktopObj = fetchDesktopStatusJson(basePost.id)
+        val desktopObj = fetchDesktopStatusJson(basePost.id, forceRefresh = false)
         if (desktopObj == null) {
             return basePost
         }
 
         var updatedMediaJson = basePost.mediaJson
         var updatedRetweetedJson = basePost.retweetedJson
+        var updatedRegionName = basePost.regionName
+
+        if (updatedRegionName.isBlank()) {
+            val rawRegion = (desktopObj["region_name"] as? JsonPrimitive)?.content.orEmpty()
+                .ifBlank { (desktopObj["regionName"] as? JsonPrimitive)?.content.orEmpty() }
+                .ifBlank { (desktopObj["ip_location"] as? JsonPrimitive)?.content.orEmpty() }
+            val normalizedRegion = WeiboFeedParser.normalizeRegionName(rawRegion)
+            if (normalizedRegion.isNotBlank()) {
+                updatedRegionName = normalizedRegion
+            }
+        }
 
         val existingMedia = runCatching {
             mediaJsonCodec.decodeFromString<List<PostMediaItem>>(basePost.mediaJson)
         }.getOrDefault(emptyList())
         val existingVideos = existingMedia.filter { it.type == MediaType.VIDEO }
         val existingImgCount = existingMedia.count { it.type != MediaType.VIDEO }
-        val desktopMainPics = WeiboFeedParser.parseDesktopPicturesByPicIds(desktopObj)
+        val desktopMainPics = WeiboFeedParser.parseDesktopPicturesByPicIds(desktopObj, sourcePostId = basePost.id)
         if (desktopMainPics.isNotEmpty() && desktopMainPics.size >= existingImgCount) {
             val mergedMainMedia = desktopMainPics + existingVideos
             updatedMediaJson = mediaJsonCodec.encodeToString(mergedMainMedia)
@@ -231,14 +337,18 @@ class PostDetailRepository(
             ?.let { runCatching { mediaJsonCodec.decodeFromString<RetweetedPostPayload>(it) }.getOrNull() }
         if (currentRt != null) {
             val desktopRtObj = desktopObj["retweeted_status"] as? JsonObject
-            var completedRtPics = desktopRtObj?.let(WeiboFeedParser::parseDesktopPicturesByPicIds).orEmpty()
+            var completedRtPics = desktopRtObj?.let {
+                WeiboFeedParser.parseDesktopPicturesByPicIds(it, sourcePostId = currentRt.id)
+            }.orEmpty()
             val rtTargetCount = maxOf(currentRt.expectedPicCount, currentRt.media.count { it.type != MediaType.VIDEO })
 
             if (currentRt.id.isNotBlank() &&
                 (completedRtPics.size < rtTargetCount || (desktopRtObj != null && WeiboFeedParser.needsCompletePictures(desktopRtObj)))
             ) {
-                val directRtDesktop = fetchDesktopStatusJson(currentRt.id)
-                val directRtPics = directRtDesktop?.let(WeiboFeedParser::parseDesktopPicturesByPicIds).orEmpty()
+                val directRtDesktop = fetchDesktopStatusJson(currentRt.id, forceRefresh = false)
+                val directRtPics = directRtDesktop?.let {
+                    WeiboFeedParser.parseDesktopPicturesByPicIds(it, sourcePostId = currentRt.id)
+                }.orEmpty()
                 if (directRtPics.size > completedRtPics.size) {
                     completedRtPics = directRtPics
                 }
@@ -259,11 +369,15 @@ class PostDetailRepository(
 
         val mediaChanged = updatedMediaJson != basePost.mediaJson
         val rtChanged = updatedRetweetedJson != basePost.retweetedJson
-        if (mediaChanged || rtChanged) {
+        val regionChanged = updatedRegionName.isNotBlank() && updatedRegionName != basePost.regionName
+        if (mediaChanged || rtChanged || regionChanged) {
             if (updateLocal) {
                 if (mediaChanged) postDao.updateMediaJson(basePost.id, updatedMediaJson)
                 if (rtChanged && updatedRetweetedJson != null) {
                     postDao.updateRetweetedJson(basePost.id, updatedRetweetedJson)
+                }
+                if (regionChanged) {
+                    postDao.updateRegionName(basePost.id, updatedRegionName)
                 }
             }
             OjoAppLogger.i(
@@ -273,21 +387,68 @@ class PostDetailRepository(
             return basePost.copy(
                 mediaJson = updatedMediaJson,
                 retweetedJson = updatedRetweetedJson,
+                regionName = updatedRegionName,
             )
         }
         return basePost
     }
 
-    private suspend fun fetchDesktopStatusJson(statusId: String): JsonObject? = runCatching {
-        val desktopUrl = "https://weibo.com/ajax/statuses/show".toHttpUrl().newBuilder()
-            .addQueryParameter("id", statusId)
-            .addQueryParameter("isGetLongText", "1")
-            .build()
-            .toString()
-        val root = httpClient.getDesktopJson(desktopUrl)
-        val rootObj = root as? JsonObject ?: return@runCatching null
-        (rootObj["data"] as? JsonObject) ?: rootObj
-    }.getOrNull()
+    private suspend fun fetchDesktopStatusJson(
+        statusId: String,
+        forceRefresh: Boolean = false,
+    ): JsonObject? {
+        val now = System.currentTimeMillis()
+        var createdDeferred: CompletableDeferred<JsonObject?>? = null
+        val deferredToAwait: CompletableDeferred<JsonObject?>? = statusFetchMutex.withLock {
+            if (!forceRefresh) {
+                val cached = recentDesktopStatuses[statusId]
+                if (cached != null && now - cached.fetchedAtMillis <= SINGLE_STATUS_CACHE_TTL_MS) {
+                    return cached.statusObj
+                }
+            }
+            val inFlight = inFlightDesktopStatuses[statusId]
+            if (inFlight != null && !inFlight.isCompleted) {
+                inFlight
+            } else {
+                val fresh = CompletableDeferred<JsonObject?>()
+                inFlightDesktopStatuses[statusId] = fresh
+                createdDeferred = fresh
+                null
+            }
+        }
+
+        if (deferredToAwait != null) {
+            return deferredToAwait.await()
+        }
+
+        val result = runCatching {
+            val desktopUrl = "https://weibo.com/ajax/statuses/show".toHttpUrl().newBuilder()
+                .addQueryParameter("id", statusId)
+                .addQueryParameter("isGetLongText", "1")
+                .build()
+                .toString()
+            val root = httpClient.getDesktopJson(desktopUrl)
+            val rootObj = root as? JsonObject ?: return@runCatching null
+            (rootObj["data"] as? JsonObject) ?: rootObj
+        }.getOrNull()
+
+        statusFetchMutex.withLock {
+            val finishedAt = System.currentTimeMillis()
+            recentShowFetchedAt[statusId] = finishedAt
+            if (result != null) {
+                recentDesktopStatuses[statusId] = CachedDesktopStatus(result, finishedAt)
+                if (recentDesktopStatuses.size > 32) {
+                    val firstKey = recentDesktopStatuses.keys.firstOrNull()
+                    if (firstKey != null) recentDesktopStatuses.remove(firstKey)
+                }
+            }
+            if (inFlightDesktopStatuses[statusId] === createdDeferred) {
+                inFlightDesktopStatuses.remove(statusId)
+            }
+        }
+        createdDeferred?.complete(result)
+        return result
+    }
 
     private suspend fun completeRetweetPicturesFromDesktop(
         post: PostEntity,
@@ -302,8 +463,8 @@ class PostDetailRepository(
             ?: return post
         if (currentRt.id.isBlank()) return post
 
-        val directRtDesktop = fetchDesktopStatusJson(currentRt.id) ?: return post
-        val directRtPics = WeiboFeedParser.parseDesktopPicturesByPicIds(directRtDesktop)
+        val directRtDesktop = fetchDesktopStatusJson(currentRt.id, forceRefresh = false) ?: return post
+        val directRtPics = WeiboFeedParser.parseDesktopPicturesByPicIds(directRtDesktop, sourcePostId = currentRt.id)
         val existingRtImgCount = currentRt.media.count { it.type != MediaType.VIDEO }
         if (directRtPics.size <= existingRtImgCount) return post
 
@@ -358,7 +519,14 @@ class PostDetailRepository(
         postId: String,
         currentRegionName: String,
     ): String? = withContext(Dispatchers.IO) {
-        val freshRemote = fetchRemoteSingleStatus(postId) ?: return@withContext null
+        // Avoid firing a duplicate statuses/show if loadPost / video refresh already queried it seconds ago
+        val recentlyQueried = statusFetchMutex.withLock {
+            val ts = recentShowFetchedAt[postId] ?: 0L
+            System.currentTimeMillis() - ts <= REGION_BACKFILL_COOLDOWN_MS
+        }
+        if (recentlyQueried) return@withContext null
+
+        val freshRemote = fetchRemoteSingleStatus(postId, forceRefresh = false) ?: return@withContext null
         val freshRegion = freshRemote.regionName.trim()
         if (freshRegion.isNotBlank() && freshRegion != currentRegionName) {
             postDao.updateRegionName(postId, freshRegion)
@@ -367,27 +535,21 @@ class PostDetailRepository(
         null
     }
 
-    private suspend fun fetchRemoteSingleStatus(postId: String): PostEntity? {
-        // Prefer desktop ajax endpoint first so playback_list (incl. 1080P) and complete pic_infos are returned
-        val desktopAttempt = runCatching {
-            val desktopUrl = "https://weibo.com/ajax/statuses/show".toHttpUrl().newBuilder()
-                .addQueryParameter("id", postId)
-                .addQueryParameter("isGetLongText", "1")
-                .build()
-                .toString()
-            val root = httpClient.getDesktopJson(desktopUrl)
-            val parsed = WeiboDetailParser.parseSingleStatus(root)
+    private suspend fun fetchRemoteSingleStatus(
+        postId: String,
+        forceRefresh: Boolean = false,
+    ): PostEntity? {
+        // Prefer desktop ajax endpoint first so playback_list (incl. 1080P), mix_media_info & complete pic_infos are returned
+        val desktopObj = fetchDesktopStatusJson(postId, forceRefresh = forceRefresh)
+        if (desktopObj != null) {
+            val parsed = WeiboDetailParser.parseSingleStatus(desktopObj)
             if (parsed != null && parsed.regionName.isBlank()) {
-                logMissingRegionField(postId = postId, endpoint = "desktop/ajax/statuses/show", root = root)
+                logMissingRegionField(postId = postId, endpoint = "desktop/ajax/statuses/show", root = desktopObj)
             }
-            val statusObj = ((root as? JsonObject)?.get("data") as? JsonObject) ?: (root as? JsonObject)
-            if (parsed != null && statusObj != null) {
-                completeRetweetPicturesFromDesktop(parsed, statusObj)
-            } else {
-                parsed
+            if (parsed != null) {
+                return completeRetweetPicturesFromDesktop(parsed, desktopObj)
             }
-        }.getOrNull()
-        if (desktopAttempt != null) return desktopAttempt
+        }
 
         return runCatching {
             val url = "https://m.weibo.cn/statuses/show".toHttpUrl().newBuilder()
@@ -398,6 +560,9 @@ class PostDetailRepository(
                 pathOrUrl = url,
                 referer = "https://m.weibo.cn/detail/$postId",
             )
+            statusFetchMutex.withLock {
+                recentShowFetchedAt[postId] = System.currentTimeMillis()
+            }
             val parsed = WeiboDetailParser.parseSingleStatus(root)
             if (parsed != null && parsed.regionName.isBlank()) {
                 logMissingRegionField(postId = postId, endpoint = "mobile/statuses/show", root = root)
@@ -742,6 +907,8 @@ class PostDetailRepository(
     suspend fun fetchRetweetLongText(rtId: String): Result<String> = feedRepository.fetchLongTextDirect(rtId)
 
     companion object {
+        private const val SINGLE_STATUS_CACHE_TTL_MS = 5_000L
+        private const val REGION_BACKFILL_COOLDOWN_MS = 10_000L
         private const val MAX_UPLOAD_IMAGE_BYTES = 4 * 1024 * 1024
         private const val MAX_UPLOAD_IMAGE_SIDE_PX = 2048
         private val mediaJsonCodec = Json {

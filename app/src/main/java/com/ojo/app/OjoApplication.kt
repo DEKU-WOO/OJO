@@ -22,6 +22,7 @@ import com.ojo.app.data.feed.FeedRepository
 import com.ojo.app.data.feed.LongTextPreloader
 import com.ojo.app.data.media.MediaQualityConfig
 import com.ojo.app.data.media.MediaQualityManager
+import com.ojo.app.data.media.OjoMediaSaveManager
 import com.ojo.app.data.media.OjoPlayerPool
 import com.ojo.app.data.message.MessagePollingManager
 import com.ojo.app.data.message.MessageRepository
@@ -227,6 +228,9 @@ class OjoApplication : Application(), SingletonImageLoader.Factory {
                 )
             },
         )
+        OjoMediaSaveManager.configureLivePhotoRefresher { item, fallbackPostId ->
+            postDetailRepository.refreshLivePhotoVideoUrl(item, fallbackPostId)
+        }
 
         OjoAppLogger.i(
             "App",

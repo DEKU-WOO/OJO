@@ -94,7 +94,7 @@ object WeiboFeedParser {
     fun needsCompletePictures(raw: JsonObject): Boolean {
         val picNum = raw.intValue("pic_num") ?: 0
         if (picNum > 0) {
-            val parsedImageCount = parseImageMediaList(raw).size
+            val parsedImageCount = parseMediaList(raw).count { it.type != MediaType.VIDEO }
             if (picNum > parsedImageCount) return true
         }
         val retweeted = raw["retweeted_status"] as? JsonObject
@@ -125,20 +125,25 @@ object WeiboFeedParser {
      * Parses complete high-resolution image items from a desktop `ajax/statuses/show` status object
      * by mapping `pic_ids` against `pic_infos` (preferring `largest` -> `original` -> `large`).
      */
-    fun parseDesktopPicturesByPicIds(raw: JsonObject): List<PostMediaItem> {
+    fun parseDesktopPicturesByPicIds(raw: JsonObject, sourcePostId: String = ""): List<PostMediaItem> {
         val picInfos = raw["pic_infos"] as? JsonObject
-        if (picInfos != null && picInfos.isNotEmpty()) {
+        val mapped = if (picInfos != null && picInfos.isNotEmpty()) {
             val orderedIds = (raw["pic_ids"] as? JsonArray)
                 ?.mapNotNull { (it as? JsonPrimitive)?.content?.trim()?.takeIf { s -> s.isNotBlank() && s != "null" } }
                 ?.takeIf { it.isNotEmpty() }
                 ?: picInfos.keys.toList()
-            val mapped = orderedIds.mapNotNull { pid ->
+            orderedIds.mapNotNull { pid ->
                 val info = picInfos[pid] as? JsonObject ?: return@mapNotNull null
-                buildMediaItemFromPicInfo(info)
+                buildMediaItemFromPicInfo(info, sourcePostId = sourcePostId)
             }
-            if (mapped.isNotEmpty()) return mapped
+        } else {
+            emptyList()
         }
-        return parseImageMediaList(raw)
+        val mixImages = parseMixMediaItems(raw, sourcePostId = sourcePostId)
+            .filter { it.type != MediaType.VIDEO }
+        if (mixImages.size > mapped.size) return mixImages
+        if (mapped.isNotEmpty()) return mapped
+        return parseImageMediaList(raw, sourcePostId = sourcePostId)
     }
 
     private val weiboDateRegex = Regex("^[A-Za-z]{3}\\s+[A-Za-z]{3}\\s+\\d{1,2}\\s+\\d{2}:\\d{2}:\\d{2}\\s+[+-]\\d{4}\\s+\\d{4}$")
@@ -793,7 +798,7 @@ object WeiboFeedParser {
             (verifiedType >= 0 && verifiedType != 220)
         val authorVerifiedReason = user.str("verified_reason", "verifiedReason")
 
-        val mediaList = parseMediaList(raw)
+        val mediaList = parseMediaList(raw, sourcePostId = id)
         val hasVideo = mediaList.any { it.type == MediaType.VIDEO }
         val parsedImageCount = mediaList.count { it.type != MediaType.VIDEO }
         val declaredPicNum = raw.intValue("pic_num") ?: 0
@@ -865,7 +870,7 @@ object WeiboFeedParser {
         val mid = raw.str("mid", "bid", "mblogid").ifBlank { id }
         val user = raw["user"] as? JsonObject
         val authorName = user?.str("screen_name", "name")?.trim().orEmpty().ifBlank { "原微博作者" }
-        val rtMedia = parseMediaList(raw)
+        val rtMedia = parseMediaList(raw, sourcePostId = id)
         val rtHasVideo = rtMedia.any { it.type == MediaType.VIDEO }
         val rtPicNum = raw.intValue("pic_num") ?: 0
         val rawTextHtml = raw.str("text").ifBlank { raw.str("text_raw") }
@@ -924,7 +929,23 @@ object WeiboFeedParser {
         return ""
     }
 
-    private fun buildMediaItemFromPicInfo(info: JsonObject): PostMediaItem? {
+    private fun extractSinaPidKey(url: String): String {
+        val clean = url.trim().substringBefore('?').substringBefore('#')
+        if (clean.isBlank()) return ""
+        val fileName = clean.substringAfterLast('/')
+        val stem = fileName.substringBeforeLast('.').trim()
+        return if (stem.length >= 16 && stem.all { it.isLetterOrDigit() || it == '_' || it == '-' }) {
+            stem.lowercase(Locale.US)
+        } else {
+            clean.lowercase(Locale.US)
+        }
+    }
+
+    private fun buildMediaItemFromPicInfo(
+        info: JsonObject,
+        fallbackType: String = "",
+        sourcePostId: String = "",
+    ): PostMediaItem? {
         val infoLargest = info["largest"] as? JsonObject
         val infoOriginal = info["original"] as? JsonObject
         val infoLarge = info["large"] as? JsonObject
@@ -932,8 +953,10 @@ object WeiboFeedParser {
         val infoBmiddle = info["bmiddle"] as? JsonObject
         val infoThumb = info["thumbnail"] as? JsonObject
 
+        val rawPicUrl = normalizeUrl(info.str("url", "bmiddle_pic"))
         val rawBmiddle = firstStaticImageUrl(
             infoBmiddle?.str("url").orEmpty(),
+            info.str("url", "bmiddle_pic"),
             infoLarge?.str("url").orEmpty(),
             infoOriginal?.str("url").orEmpty(),
             infoLargest?.str("url").orEmpty(),
@@ -944,14 +967,27 @@ object WeiboFeedParser {
             infoOriginal?.str("url").orEmpty(),
             infoLarge?.str("url").orEmpty(),
             infoMw2000?.str("url").orEmpty(),
+            info.str("original_pic"),
         ).ifBlank { upgradeSinaImageToLarge(rawBmiddle) }
         val mw1024Url = upgradeSinaImageToMw1024(rawBmiddle.ifBlank { large })
-        val thumb = firstStaticImageUrl(infoThumb?.str("url").orEmpty(), rawBmiddle)
-        val liveVideo = normalizeUrl(info.str("video", "videoSrc", "video_src"))
-        val infoType = info.str("type").lowercase()
+        val thumb = firstStaticImageUrl(
+            infoThumb?.str("url").orEmpty(),
+            info.str("thumbnail_pic"),
+            rawBmiddle,
+        )
+        val nestedLive = (info["livephoto"] as? JsonObject) ?: (info["live_photo"] as? JsonObject)
+        val liveVideo = normalizeUrl(
+            info.str("video", "videoSrc", "video_src", "video_hd", "live_photo_url").ifBlank {
+                nestedLive?.str("video", "videoSrc", "url").orEmpty()
+            }.ifBlank {
+                if (isVideoMediaUrl(rawPicUrl)) rawPicUrl else ""
+            },
+        )
+        val infoType = info.str("type", "pic_type", "object_type").ifBlank { fallbackType }.lowercase(Locale.US)
         val mediaType = when {
-            liveVideo.isNotBlank() || infoType == "livephoto" || infoType == "live_photo" -> MediaType.LIVE_PHOTO
-            infoType == "gif" || large.lowercase().contains(".gif") -> MediaType.GIF
+            infoType == "gif" || large.lowercase(Locale.US).contains(".gif") -> MediaType.GIF
+            liveVideo.isNotBlank() || infoType == "livephoto" || infoType == "live_photo" || infoType == "live" ->
+                MediaType.LIVE_PHOTO
             else -> MediaType.IMAGE
         }
         if (rawBmiddle.isBlank() && large.isBlank()) return null
@@ -967,11 +1003,58 @@ object WeiboFeedParser {
             largeUrl = large.ifBlank { rawBmiddle },
             width = width,
             height = height,
-            livePhotoVideoUrl = liveVideo,
+            livePhotoVideoUrl = if (mediaType == MediaType.GIF) "" else liveVideo,
+            sourcePostId = sourcePostId,
         )
     }
 
-    private fun parseImageMediaList(raw: JsonObject): List<PostMediaItem> {
+    /**
+     * Parses mixed-media posts (`mix_media_info.items[]` on both desktop `ajax/statuses/show`
+     * and mobile endpoints), supporting embedded `video`, `livephoto`, `gif`, and `pic` items.
+     */
+    private fun parseMixMediaItems(
+        raw: JsonObject,
+        sourcePostId: String = "",
+    ): List<PostMediaItem> {
+        val mixInfo = raw["mix_media_info"] as? JsonObject ?: return emptyList()
+        val mixItems = mixInfo["items"] as? JsonArray ?: return emptyList()
+        if (mixItems.isEmpty()) return emptyList()
+
+        val result = mutableListOf<PostMediaItem>()
+        mixItems.forEach { elem ->
+            val entry = elem as? JsonObject ?: return@forEach
+            val entryType = entry.str("type").lowercase(Locale.US)
+            val data = (entry["data"] as? JsonObject) ?: entry
+            val nestedPageInfo = data["page_info"] as? JsonObject
+            val dataObjType = data.str("object_type", "type").lowercase(Locale.US)
+            val isVideoEntry = entryType.contains("video") ||
+                dataObjType == "video" ||
+                data["media_info"] is JsonObject ||
+                nestedPageInfo?.get("media_info") is JsonObject
+
+            if (isVideoEntry) {
+                val videoTarget = when {
+                    data["media_info"] is JsonObject || data["urls"] is JsonObject -> data
+                    nestedPageInfo != null -> nestedPageInfo
+                    else -> data
+                }
+                parseVideoFromPageInfo(videoTarget, sourcePostId = sourcePostId)?.let(result::add)
+            } else {
+                val picData = (data["pic_info"] as? JsonObject) ?: data
+                buildMediaItemFromPicInfo(
+                    info = picData,
+                    fallbackType = entryType,
+                    sourcePostId = sourcePostId,
+                )?.let(result::add)
+            }
+        }
+        return result
+    }
+
+    private fun parseImageMediaList(
+        raw: JsonObject,
+        sourcePostId: String = "",
+    ): List<PostMediaItem> {
         val items = mutableListOf<PostMediaItem>()
         val picInfos = raw["pic_infos"] as? JsonObject
         val seenPids = LinkedHashSet<String>()
@@ -1046,11 +1129,11 @@ object WeiboFeedParser {
                     if (isVideoMediaUrl(rawPicUrl)) rawPicUrl else ""
                 },
             )
-            val picType = pic.str("type").ifBlank { picInfo?.str("type").orEmpty() }.lowercase()
-            val isLivePhoto = liveVideo.isNotBlank() || picType == "livephoto" || picType == "live_photo"
+            val picType = pic.str("type").ifBlank { picInfo?.str("type").orEmpty() }.lowercase(Locale.US)
             val isGif = picType == "gif" ||
                 pic.boolValue("is_gif", "gif") == true ||
-                large.lowercase().contains(".gif")
+                large.lowercase(Locale.US).contains(".gif")
+            val isLivePhoto = !isGif && (liveVideo.isNotBlank() || picType == "livephoto" || picType == "live_photo")
 
             val mediaType = when {
                 isLivePhoto -> MediaType.LIVE_PHOTO
@@ -1067,7 +1150,8 @@ object WeiboFeedParser {
                     largeUrl = large.ifBlank { rawBmiddle },
                     width = width,
                     height = height,
-                    livePhotoVideoUrl = liveVideo,
+                    livePhotoVideoUrl = if (isGif) "" else liveVideo,
+                    sourcePostId = sourcePostId,
                 )
             }
         }
@@ -1081,7 +1165,7 @@ object WeiboFeedParser {
             picIds.forEach { pid ->
                 if (items.isNotEmpty() && pid in seenPids) return@forEach
                 val info = picInfos[pid] as? JsonObject ?: return@forEach
-                buildMediaItemFromPicInfo(info)?.let {
+                buildMediaItemFromPicInfo(info, sourcePostId = sourcePostId)?.let {
                     seenPids.add(pid)
                     items += it
                 }
@@ -1091,15 +1175,61 @@ object WeiboFeedParser {
         return items
     }
 
-    private fun parseMediaList(raw: JsonObject): List<PostMediaItem> {
-        val items = parseImageMediaList(raw).toMutableList()
-
-        // 2) Video from `page_info`
-        val pageInfo = raw["page_info"] as? JsonObject
-        if (pageInfo != null) {
-            parseVideoFromPageInfo(pageInfo)?.let(items::add)
+    private fun parseMediaList(
+        raw: JsonObject,
+        sourcePostId: String = "",
+    ): List<PostMediaItem> {
+        val mixItems = parseMixMediaItems(raw, sourcePostId = sourcePostId)
+        val standardImages = parseImageMediaList(raw, sourcePostId = sourcePostId)
+        val pageVideo = (raw["page_info"] as? JsonObject)?.let {
+            parseVideoFromPageInfo(it, sourcePostId = sourcePostId)
         }
 
+        if (mixItems.isNotEmpty()) {
+            val standardByKey = LinkedHashMap<String, PostMediaItem>()
+            standardImages.forEach { img ->
+                val key = extractSinaPidKey(img.largeUrl.ifBlank { img.bmiddleUrl })
+                if (key.isNotBlank()) standardByKey[key] = img
+            }
+            val merged = mutableListOf<PostMediaItem>()
+            val seenImgKeys = LinkedHashSet<String>()
+            var hasMixVideo = false
+            mixItems.forEach { item ->
+                if (item.type == MediaType.VIDEO) {
+                    hasMixVideo = true
+                    merged += item
+                } else {
+                    val key = extractSinaPidKey(item.largeUrl.ifBlank { item.bmiddleUrl })
+                    if (key.isNotBlank()) seenImgKeys.add(key)
+                    val matchedStd = if (key.isNotBlank()) standardByKey[key] else null
+                    val enriched = if (matchedStd != null && item.livePhotoVideoUrl.isBlank() && matchedStd.livePhotoVideoUrl.isNotBlank()) {
+                        item.copy(
+                            type = MediaType.LIVE_PHOTO,
+                            livePhotoVideoUrl = matchedStd.livePhotoVideoUrl,
+                        )
+                    } else {
+                        item
+                    }
+                    merged += enriched
+                }
+            }
+            standardImages.forEach { img ->
+                val key = extractSinaPidKey(img.largeUrl.ifBlank { img.bmiddleUrl })
+                if (key.isBlank() || key !in seenImgKeys) {
+                    if (key.isNotBlank()) seenImgKeys.add(key)
+                    merged += img
+                }
+            }
+            if (!hasMixVideo && pageVideo != null) {
+                merged += pageVideo
+            }
+            return merged
+        }
+
+        val items = standardImages.toMutableList()
+        if (pageVideo != null) {
+            items += pageVideo
+        }
         return items
     }
 
@@ -1259,12 +1389,35 @@ object WeiboFeedParser {
         val fromPlaybackList: Boolean,
     )
 
+    /**
+     * Returns true only when [url] points to an actually playable media stream (MP4/M3U8/CDN media)
+     * rather than a Weibo HTML player wrapper such as `video.weibo.com/show?fid=...`.
+     */
+    fun isPlayableVideoStreamUrl(url: String): Boolean {
+        val trimmed = url.trim()
+        if (trimmed.isBlank()) return false
+        val lower = trimmed.lowercase(Locale.US)
+        if (!lower.startsWith("http://") && !lower.startsWith("https://")) return false
+        val withoutQuery = lower.substringBefore('?').substringBefore('#')
+        if (withoutQuery.contains("video.weibo.com/show") ||
+            withoutQuery.contains("weibo.com/tv/show") ||
+            withoutQuery.contains("m.weibo.cn/status") ||
+            withoutQuery.contains("m.weibo.cn/detail") ||
+            withoutQuery.endsWith(".html") ||
+            withoutQuery.endsWith(".htm")
+        ) {
+            return false
+        }
+        return true
+    }
+
     private fun mergeVideoCandidates(candidates: List<VideoVariantCandidate>): List<VideoQualityVariant> {
-        if (candidates.isEmpty()) return emptyList()
+        val playable = candidates.filter { isPlayableVideoStreamUrl(it.url) }
+        if (playable.isEmpty()) return emptyList()
 
         // 1) Deduplicate strictly by normalized query-free path / file identity
         val byPath = LinkedHashMap<String, VideoVariantCandidate>()
-        for (item in candidates) {
+        for (item in playable) {
             val existing = byPath[item.dedupeKey]
             if (existing == null) {
                 byPath[item.dedupeKey] = item
@@ -1272,10 +1425,10 @@ object WeiboFeedParser {
                 val preferNew = when {
                     existing.isHls && !item.isHls -> true
                     !existing.isHls && item.isHls -> false
-                    !existing.isExplicitPixelLabel && item.isExplicitPixelLabel -> true
-                    existing.isExplicitPixelLabel && !item.isExplicitPixelLabel -> false
                     !existing.fromPlaybackList && item.fromPlaybackList -> true
                     existing.fromPlaybackList && !item.fromPlaybackList -> false
+                    !existing.isExplicitPixelLabel && item.isExplicitPixelLabel -> true
+                    existing.isExplicitPixelLabel && !item.isExplicitPixelLabel -> false
                     item.rankHeight != existing.rankHeight -> item.rankHeight > existing.rankHeight
                     else -> item.bitrate > existing.bitrate
                 }
@@ -1284,26 +1437,35 @@ object WeiboFeedParser {
         }
 
         val pathUnique = byPath.values.toList()
-        val explicitMp4Candidates = pathUnique.filter { it.isExplicitPixelLabel && !it.isHls }
+        val hasPlaybackListMp4 = pathUnique.any { it.fromPlaybackList && !it.isHls }
+        // When modern `playback_list` already provides progressive MP4 variants, drop legacy fallback
+        // entries (`stream_url`, `h5_url`, `urls.*`) that often carry broken/redirect/duplicate streams.
+        val sourceFiltered = if (hasPlaybackListMp4) {
+            pathUnique.filter { it.fromPlaybackList && !it.isHls }
+        } else {
+            pathUnique
+        }
+
+        val explicitMp4Candidates = sourceFiltered.filter { it.isExplicitPixelLabel && !it.isHls }
+        val hasExplicitMp4 = explicitMp4Candidates.isNotEmpty()
         val explicitResolutions = explicitMp4Candidates.mapNotNull {
             it.actualShortSide.takeIf { s -> s > 0 }
         }.toSet()
-        val explicitRankHeights = explicitMp4Candidates.map { it.rankHeight }.toSet()
-        val hasAnyMp4 = pathUnique.any { !it.isHls }
+        val hasAnyMp4 = sourceFiltered.any { !it.isHls }
 
-        // 2) Drop generic "高清"/"标清"/"HLS" duplicates when explicit pixel labels represent the same resolution
-        val filtered = pathUnique.filter { item ->
+        // 2) Drop generic "高清"/"标清"/"HLS" duplicates whenever explicit pixel MP4 variants exist
+        val filtered = sourceFiltered.filter { item ->
             if (!item.isExplicitPixelLabel) {
-                if (item.isHls && hasAnyMp4) return@filter false
+                if ((item.isHls || item.label.equals("HLS", ignoreCase = true)) && hasAnyMp4) return@filter false
+                if (hasExplicitMp4 && (item.label == "标清" || item.label == "高清" || item.label == "流畅")) {
+                    return@filter false
+                }
                 if (item.actualShortSide > 0 && item.actualShortSide in explicitResolutions) return@filter false
-                if (item.label == "高清" && item.rankHeight in explicitRankHeights) return@filter false
-                if (item.label == "高清" && item.actualShortSide == 0 && 540 in explicitRankHeights) return@filter false
-                if (item.label == "标清" && item.actualShortSide == 0 && 480 in explicitRankHeights) return@filter false
             }
             true
         }
 
-        val effective = if (filtered.isNotEmpty()) filtered else pathUnique
+        val effective = if (filtered.isNotEmpty()) filtered else sourceFiltered
 
         // 3) Group by canonical label, preferring progressive MP4, playback_list, higher bitrate
         return effective
@@ -1329,11 +1491,11 @@ object WeiboFeedParser {
      * Deduplicates & canonically sorts an existing [VideoQualityVariant] list (useful for cached Room rows).
      */
     fun dedupeVideoVariants(variants: List<VideoQualityVariant>): List<VideoQualityVariant> {
-        if (variants.size <= 1) return variants
+        if (variants.isEmpty()) return emptyList()
         val candidates = variants.mapNotNull { v ->
             val url = normalizeUrl(v.url)
             val dedupeKey = normalizeVideoDedupeKey(url)
-            if (url.isBlank() || dedupeKey.isBlank()) return@mapNotNull null
+            if (url.isBlank() || dedupeKey.isBlank() || !isPlayableVideoStreamUrl(url)) return@mapNotNull null
             val isHls = v.isHls || url.contains(".m3u8", ignoreCase = true)
             val canonical = resolveCanonicalQuality(
                 rawLabel = v.label,
@@ -1359,8 +1521,11 @@ object WeiboFeedParser {
 
     private val EXPLICIT_QUALITY_LABELS = setOf("4K", "2K", "1080P", "720P", "540P", "480P", "360P")
 
-    private fun parseVideoFromPageInfo(pageInfo: JsonObject): PostMediaItem? {
-        val objectType = pageInfo.str("object_type", "type").lowercase()
+    private fun parseVideoFromPageInfo(
+        pageInfo: JsonObject,
+        sourcePostId: String = "",
+    ): PostMediaItem? {
+        val objectType = pageInfo.str("object_type", "type").lowercase(Locale.US)
         val mediaInfo = pageInfo["media_info"] as? JsonObject
         val urlsObj = pageInfo["urls"] as? JsonObject
 
@@ -1388,7 +1553,7 @@ object WeiboFeedParser {
         ) {
             val url = normalizeUrl(rawUrl.orEmpty())
             val dedupeKey = normalizeVideoDedupeKey(url)
-            if (url.isBlank() || dedupeKey.isBlank()) return
+            if (url.isBlank() || dedupeKey.isBlank() || !isPlayableVideoStreamUrl(url)) return
             val isHls = forceHls || url.contains(".m3u8", ignoreCase = true)
             val canonical = resolveCanonicalQuality(
                 rawLabel = rawLabel,
@@ -1410,21 +1575,49 @@ object WeiboFeedParser {
             )
         }
 
-        // 1) Prefer desktop/modern `playback_list` (contains accurate quality_label, bitrate & dimensions including 1080P/2K)
+        // 1) Prefer desktop/modern `playback_list`, strictly filtering hidden/DASH/audio-only/non-playable entries
+        var playbackListMp4Count = 0
         mediaInfo?.let { m ->
             recordSize(m.intValue("width") ?: 0, m.intValue("height") ?: 0)
             val playbackList = m["playback_list"] as? JsonArray
             playbackList?.forEach { elem ->
-                val playInfo = (elem as? JsonObject)?.get("play_info") as? JsonObject ?: return@forEach
+                val entryObj = elem as? JsonObject ?: return@forEach
+                val metaObj = entryObj["meta"] as? JsonObject
+                val playInfo = (entryObj["play_info"] as? JsonObject) ?: entryObj
+                val isHidden = entryObj.boolValue("is_hidden") == true ||
+                    entryObj.intValue("is_hidden") == 1 ||
+                    metaObj?.boolValue("is_hidden") == true ||
+                    metaObj?.intValue("is_hidden") == 1 ||
+                    playInfo.boolValue("is_hidden") == true ||
+                    playInfo.intValue("is_hidden") == 1
+                if (isHidden) return@forEach
+
                 val playUrl = playInfo.str("url")
-                val mime = playInfo.str("mime").lowercase()
-                if (playUrl.isBlank() || mime.contains("audio")) return@forEach
+                val mime = playInfo.str("mime").lowercase(Locale.US)
+                val protocol = playInfo.str("protocol").lowercase(Locale.US)
+                val streamType = playInfo.str("type").lowercase(Locale.US)
+                if (playUrl.isBlank() ||
+                    mime.contains("audio") ||
+                    mime.contains("dash") ||
+                    protocol.contains("dash") ||
+                    streamType.contains("dash") ||
+                    !isPlayableVideoStreamUrl(playUrl)
+                ) {
+                    return@forEach
+                }
+                val isHls = playUrl.contains(".m3u8", ignoreCase = true) ||
+                    mime.contains("mpegurl") ||
+                    protocol.contains("hls")
+                if (!isHls && mime.isNotBlank() && !mime.startsWith("video/")) {
+                    return@forEach
+                }
                 val h = playInfo.intValue("height") ?: 0
                 val w = playInfo.intValue("width") ?: 0
                 val bitrate = playInfo.intValue("bitrate") ?: 0
                 recordSize(w, h)
                 val qLabel = playInfo.str("quality_label", "quality_desc")
-                val isHls = playUrl.contains(".m3u8", ignoreCase = true) || mime.contains("mpegurl")
+                    .ifBlank { metaObj?.str("quality_label", "quality_desc", "label").orEmpty() }
+                val beforeSize = candidates.size
                 addCandidate(
                     rawLabel = qLabel,
                     rawUrl = playUrl,
@@ -1434,31 +1627,40 @@ object WeiboFeedParser {
                     fromPlaybackList = true,
                     forceHls = isHls,
                 )
+                if (!isHls && candidates.size > beforeSize) {
+                    playbackListMp4Count++
+                }
             }
         }
 
-        // 2) Legacy `urls` object
-        urlsObj?.let { u ->
-            addCandidate("1080P", u.str("mp4_1080p_mp4"), height = 1080)
-            addCandidate("720P", u.str("mp4_720p_mp4"), height = 720)
-            addCandidate("高清", u.str("mp4_hd_mp4"))
-            addCandidate("标清", u.str("mp4_ld_mp4"))
-        }
+        // 2) Legacy `urls` & `media_info` direct fields: strictly fallback when `playback_list` lacks progressive MP4s
+        if (playbackListMp4Count == 0) {
+            urlsObj?.let { u ->
+                addCandidate("1080P", u.str("mp4_1080p_mp4"), height = 1080)
+                addCandidate("720P", u.str("mp4_720p_mp4"), height = 720)
+                addCandidate("高清", u.str("mp4_hd_mp4"))
+                addCandidate("标清", u.str("mp4_ld_mp4"))
+            }
 
-        // 3) Legacy `media_info` direct fields
-        mediaInfo?.let { m ->
-            addCandidate("1080P", m.str("mp4_1080p_mp4"), height = 1080)
-            addCandidate("720P", m.str("mp4_720p_mp4"), height = 720)
-            addCandidate("高清", m.str("stream_url_hd", "mp4_hd_url"))
-            addCandidate("标清", m.str("stream_url", "mp4_sd_url"))
-            addCandidate("HLS", m.str("h5_url", "hls_url"))
+            mediaInfo?.let { m ->
+                addCandidate("1080P", m.str("mp4_1080p_mp4"), height = 1080)
+                addCandidate("720P", m.str("mp4_720p_mp4"), height = 720)
+                addCandidate("高清", m.str("stream_url_hd", "mp4_hd_url"))
+                addCandidate("标清", m.str("stream_url", "mp4_sd_url"))
+                val hlsCandidate = m.str("hls_url").ifBlank {
+                    m.str("h5_url").takeIf { it.contains(".m3u8", ignoreCase = true) }.orEmpty()
+                }
+                if (hlsCandidate.isNotBlank()) {
+                    addCandidate("HLS", hlsCandidate, forceHls = true)
+                }
+            }
         }
 
         val sortedVariants = mergeVideoCandidates(candidates)
         if (sortedVariants.isEmpty()) return null
 
         val pagePicObj = pageInfo["page_pic"] as? JsonObject
-        val picInfo = pageInfo["pic_info"] as? JsonObject
+        val picInfo = (pageInfo["pic_info"] as? JsonObject) ?: (mediaInfo?.get("pic_info") as? JsonObject)
         val picBigObj = picInfo?.get("pic_big") as? JsonObject
         recordSize(
             pagePicObj?.intValue("width") ?: 0,
@@ -1473,7 +1675,8 @@ object WeiboFeedParser {
             pagePicObj?.str("url").orEmpty()
                 .ifBlank { pageInfo.str("page_pic") }
                 .ifBlank { picBigObj?.str("url").orEmpty() }
-                .ifBlank { (picInfo?.get("pic_middle") as? JsonObject)?.str("url").orEmpty() },
+                .ifBlank { (picInfo?.get("pic_middle") as? JsonObject)?.str("url").orEmpty() }
+                .ifBlank { mediaInfo?.str("big_pic_info").orEmpty() },
         )
         val duration = mediaInfo?.intValue("duration") ?: 0
 
@@ -1487,6 +1690,7 @@ object WeiboFeedParser {
             height = videoHeight,
             videoDurationSeconds = duration,
             videoVariants = sortedVariants,
+            sourcePostId = sourcePostId,
         )
     }
 

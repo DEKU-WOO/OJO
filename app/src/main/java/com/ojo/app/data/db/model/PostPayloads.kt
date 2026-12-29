@@ -63,6 +63,7 @@ data class PostMediaItem(
     val livePhotoVideoUrl: String = "",
     val videoDurationSeconds: Int = 0,
     val videoVariants: List<VideoQualityVariant> = emptyList(),
+    val sourcePostId: String = "",
 ) {
     val isUltraLongImage: Boolean
         get() = width > 0 && height > 0 && (height.toFloat() / width.toFloat()) >= 3f

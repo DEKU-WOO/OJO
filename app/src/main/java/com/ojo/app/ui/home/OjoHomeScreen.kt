@@ -1382,9 +1382,11 @@ fun OjoHomeScreen(
     val openImageViewer: (List<PostMediaItem>, Int) -> Unit = { images, initialIndex ->
         val filtered = images.filter { it.type != MediaType.VIDEO }
         if (filtered.isNotEmpty()) {
+            val activeDetailPostId = (navStack.lastOrNull()?.route as? HomeSubRoute.Detail)?.postId.orEmpty()
             activeImageViewer = ImageViewerRequest(
                 images = filtered,
                 initialIndex = initialIndex.coerceIn(0, filtered.lastIndex),
+                sourcePostId = activeDetailPostId,
             )
         }
     }

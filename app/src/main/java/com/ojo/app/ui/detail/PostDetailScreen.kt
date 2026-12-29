@@ -548,13 +548,33 @@ fun PostDetailScreen(
     val activeCommentBucket = uiState.activeCommentBucket
     val repostsBucket = uiState.repostsBucket
 
-    // Auto-load next page when scrolled near bottom
+    // Auto-load next page only after page 1 has actually rendered in LazyColumn (prevents premature 2nd buildComments)
     val shouldLoadMore by remember(uiState.activeTab, activeCommentBucket, repostsBucket) {
         derivedStateOf {
+            val (readyForMore, activeItemCount) = when (uiState.activeTab) {
+                DetailTab.COMMENTS -> (
+                    activeCommentBucket.hasLoadedOnce &&
+                        !activeCommentBucket.isLoading &&
+                        !activeCommentBucket.isLoadingMore &&
+                        activeCommentBucket.hasMore &&
+                        activeCommentBucket.items.isNotEmpty()
+                    ) to activeCommentBucket.items.size
+
+                DetailTab.REPOSTS -> (
+                    repostsBucket.hasLoadedOnce &&
+                        !repostsBucket.isLoading &&
+                        !repostsBucket.isLoadingMore &&
+                        repostsBucket.hasMore &&
+                        repostsBucket.items.isNotEmpty()
+                    ) to repostsBucket.items.size
+            }
+            if (!readyForMore) return@derivedStateOf false
             val layoutInfo = listState.layoutInfo
             val total = layoutInfo.totalItemsCount
+            // Require LazyColumn to have laid out body + action bar + loaded items before checking bottom proximity
+            if (total < activeItemCount + 2) return@derivedStateOf false
             val lastVisible = layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
-            total > 0 && lastVisible >= total - 3
+            lastVisible >= total - 3
         }
     }
     LaunchedEffect(shouldLoadMore, uiState.activeTab, uiState.commentSortMode, isFullscreenVideoActive) {

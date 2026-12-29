@@ -59,6 +59,16 @@ interface PostDao {
     @Query("SELECT * FROM posts WHERE id = :postId LIMIT 1")
     suspend fun getAnyPostById(postId: String): PostEntity?
 
+    @Query(
+        """
+        SELECT id FROM posts
+        WHERE isGapMarker = 0
+          AND (mediaJson LIKE '%' || :token || '%' OR retweetedJson LIKE '%' || :token || '%')
+        LIMIT 1
+        """,
+    )
+    suspend fun findPostIdByMediaToken(token: String): String?
+
     @Query("SELECT id FROM posts WHERE groupId = :groupId AND isGapMarker = 0")
     suspend fun getGroupRealPostIds(groupId: String): List<String>
 

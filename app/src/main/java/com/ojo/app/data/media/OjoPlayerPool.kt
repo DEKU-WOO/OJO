@@ -75,6 +75,7 @@ object OjoPlayerPool {
     private const val HOST_WEIBO_CDN_VIDEO = "f.video.weibocdn.com"
     private const val GENERIC_PLAYBACK_ERROR_MSG = "视频播放失败，请稍后重试"
     private const val REGION_LIMITED_ERROR_MSG = "该视频仅限中国大陆境内网络播放（地区受限）"
+    private const val EXPIRED_403_ERROR_MSG = "视频签名已过期且自动刷新失败，请稍后重试"
     private const val MISSING_REFERER_403_ERROR_MSG = "视频防盗链拦截 (HTTP 403，缺少或无效 Referer)，请刷新后重试"
 
     private data class VideoErrorDiagnosis(
@@ -82,6 +83,7 @@ object OjoPlayerPool {
         val logDetail: String,
         val httpCode: Int? = null,
         val isRegionLimited: Boolean = false,
+        val isExpired403: Boolean = false,
         val isMissingReferer403: Boolean = false,
     )
 
@@ -96,6 +98,7 @@ object OjoPlayerPool {
     private var exoPlayer: ExoPlayer? = null
     private val failedUrls = mutableSetOf<String>()
     private var defaultPlaybackSpeed: Float = 1.0f
+    private var lastValidPositionMs: Long = 0L
 
     // At most 1 silent auto-refresh per postId per app session to prevent retry loops
     private val autoRefreshedPostIds = mutableSetOf<String>()
@@ -141,13 +144,79 @@ object OjoPlayerPool {
 
         override fun onPlaybackStateChanged(playbackState: Int) {
             val player = exoPlayer
-            val duration = player?.duration?.takeIf { it > 0L } ?: _state.value.durationMs
+            val current = _state.value
+            val rawDuration = player?.duration?.takeIf { it > 0L } ?: 0L
+            val knownDuration = current.durationMs
+            val currentPos = player?.currentPosition?.coerceAtLeast(0L) ?: 0L
+
+            if (playbackState == Player.STATE_READY && rawDuration > 1_000L && currentPos > 500L) {
+                lastValidPositionMs = currentPos
+            }
+
+            if (playbackState == Player.STATE_ENDED) {
+                val pendingSeek = current.pendingSeekPositionMs
+                val looksLikeCorruptShortEnd = rawDuration <= 0L ||
+                    (knownDuration > 3_000L && rawDuration in 1L..1_500L) ||
+                    (pendingSeek != null && pendingSeek > 1_500L && currentPos < 1_000L && knownDuration > 3_000L)
+                if (looksLikeCorruptShortEnd && player != null) {
+                    val badVariant = current.activeVariant
+                    val badUrl = badVariant?.url.orEmpty()
+                    if (badUrl.isNotBlank()) {
+                        failedUrls += badUrl
+                    }
+                    val recoverPos = maxOf(pendingSeek ?: 0L, lastValidPositionMs).coerceAtLeast(0L)
+                    OjoAppLogger.w(
+                        TAG,
+                        "检测到异常视频流提前结束，拦截假重播态 postId=${current.activePostId}, " +
+                            "label=${badVariant?.label}, dur=${rawDuration}ms, pos=${currentPos}ms, recoverPos=${recoverPos}ms",
+                    )
+                    val fallback = current.variants.firstOrNull {
+                        it.url.isNotBlank() && it.url !in failedUrls && it.url != badUrl
+                    }
+                    if (fallback != null) {
+                        _state.value = current.copy(
+                            activeVariant = fallback,
+                            isEnded = false,
+                            isBuffering = true,
+                            errorMessage = null,
+                            pendingSeekPositionMs = recoverPos.takeIf { it > 0L },
+                        )
+                        startPlaybackAtPosition(
+                            player = player,
+                            url = fallback.url,
+                            startPositionMs = recoverPos,
+                            playWhenReady = true,
+                        )
+                        OjoAppLogger.i(
+                            TAG,
+                            "异常流自动回退健康清晰度 -> ${fallback.label} @ ${recoverPos}ms (host=${sanitizeVideoHost(fallback.url)})",
+                        )
+                        return
+                    }
+                    _state.value = current.copy(
+                        isPlaying = false,
+                        isBuffering = false,
+                        isEnded = false,
+                        isRefreshingStream = false,
+                        pendingSeekPositionMs = null,
+                        errorMessage = "当前清晰度视频流异常，请切换其他清晰度或重试",
+                    )
+                    return
+                }
+            }
+
+            val resolvedDuration = when {
+                rawDuration > 1_000L -> rawDuration
+                knownDuration > 1_000L -> knownDuration
+                rawDuration > 0L -> rawDuration
+                else -> knownDuration
+            }
             val clearPendingSeek = playbackState == Player.STATE_READY || playbackState == Player.STATE_ENDED
-            _state.value = _state.value.copy(
-                isBuffering = playbackState == Player.STATE_BUFFERING || _state.value.isRefreshingStream,
-                isEnded = playbackState == Player.STATE_ENDED,
-                durationMs = duration,
-                pendingSeekPositionMs = if (clearPendingSeek) null else _state.value.pendingSeekPositionMs,
+            _state.value = current.copy(
+                isBuffering = playbackState == Player.STATE_BUFFERING || current.isRefreshingStream,
+                isEnded = playbackState == Player.STATE_ENDED && resolvedDuration > 0L,
+                durationMs = resolvedDuration,
+                pendingSeekPositionMs = if (clearPendingSeek) null else current.pendingSeekPositionMs,
             )
         }
 
@@ -166,26 +235,27 @@ object OjoPlayerPool {
             if (!failingUrl.isNullOrBlank()) {
                 failedUrls += failingUrl
             }
-            val diagnosis = diagnosePlaybackError(error, failingUrl)
+            val isExpired = failingUrl.isNullOrBlank() || WeiboFeedParser.isVideoUrlExpired(failingUrl)
+            val diagnosis = diagnosePlaybackError(error, failingUrl, isExpired)
             val httpCode = diagnosis.httpCode
             val isAuthOrGone = httpCode == 403 || httpCode == 410
-            val isExpired = failingUrl.isNullOrBlank() || WeiboFeedParser.isVideoUrlExpired(failingUrl)
             OjoAppLogger.w(
                 TAG,
                 "播放失败(${current.activeVariant?.label}, expired=$isExpired): ${diagnosis.logDetail}",
             )
 
             val postId = current.activePostId
-            val resumePos = exoPlayer?.currentPosition?.coerceAtLeast(0L) ?: 0L
+            val playerPos = exoPlayer?.currentPosition?.coerceAtLeast(0L) ?: 0L
+            val resumePos = if (playerPos > 500L) playerPos else maxOf(current.pendingSeekPositionMs ?: 0L, lastValidPositionMs)
 
             // On HTTP 403/410 or expired URL, immediately try silent single-shot stream refresh
             if (!diagnosis.isRegionLimited && (isAuthOrGone || isExpired) && !postId.isNullOrBlank()) {
                 val triggered = tryAutoRefreshStream(
                     postId = postId,
-                    reason = if (diagnosis.isMissingReferer403) {
-                        "f.video.weibocdn.com HTTP 403"
-                    } else {
-                        "http=${httpCode ?: error.errorCodeName}"
+                    reason = when {
+                        diagnosis.isExpired403 -> "expired HTTP 403"
+                        diagnosis.isMissingReferer403 -> "f.video.weibocdn.com HTTP 403"
+                        else -> "http=${httpCode ?: error.errorCodeName}"
                     },
                     preservePosition = true,
                     resumePositionMs = resumePos,
@@ -264,9 +334,21 @@ object OjoPlayerPool {
         return OjoAppLogger.redact(withoutScheme.take(96).ifBlank { "unknown" })
     }
 
+    private fun sanitizeVideoHost(rawUrl: String?): String {
+        val trimmed = rawUrl?.trim().orEmpty()
+        if (trimmed.isBlank()) return "unknown"
+        val clean = trimmed.substringBefore('?').substringBefore('#')
+        val host = clean.substringAfter("://", missingDelimiterValue = clean)
+            .substringBefore('/')
+            .substringBefore(':')
+            .trim()
+        return OjoAppLogger.redact(host.ifBlank { "unknown" })
+    }
+
     private fun diagnosePlaybackError(
         error: PlaybackException,
         activeUrl: String?,
+        isExpired: Boolean,
     ): VideoErrorDiagnosis {
         val httpEx = findHttpInvalidResponseException(error)
         val httpCode = httpEx?.responseCode
@@ -277,8 +359,9 @@ object OjoPlayerPool {
             error.message.orEmpty().contains(HOST_LOCAL_LIMIT, ignoreCase = true) ||
             httpEx?.message.orEmpty().contains(HOST_LOCAL_LIMIT, ignoreCase = true)
 
-        val isWeiboCdn403 = httpCode == 403 &&
-            urlsToInspect.any { it.contains(HOST_WEIBO_CDN_VIDEO, ignoreCase = true) }
+        val isWeiboCdn = urlsToInspect.any { it.contains(HOST_WEIBO_CDN_VIDEO, ignoreCase = true) }
+        val isExpired403 = httpCode == 403 && isExpired
+        val isMissingReferer403 = httpCode == 403 && !isExpired && isWeiboCdn
 
         val targetForLog = sanitizeVideoUrlForLog(dataSpecUrl ?: activeUrl)
         return when {
@@ -289,9 +372,16 @@ object OjoPlayerPool {
                 isRegionLimited = true,
             )
 
-            isWeiboCdn403 -> VideoErrorDiagnosis(
+            isExpired403 -> VideoErrorDiagnosis(
+                userMessage = EXPIRED_403_ERROR_MSG,
+                logDetail = "视频签名已过期(HTTP 403)且自动刷新未恢复 url=$targetForLog",
+                httpCode = httpCode,
+                isExpired403 = true,
+            )
+
+            isMissingReferer403 -> VideoErrorDiagnosis(
                 userMessage = MISSING_REFERER_403_ERROR_MSG,
-                logDetail = "命中 $HOST_WEIBO_CDN_VIDEO HTTP 403（缺少或无效 Referer / 签名失效） url=$targetForLog",
+                logDetail = "命中 $HOST_WEIBO_CDN_VIDEO HTTP 403（缺少或无效 Referer） url=$targetForLog",
                 httpCode = httpCode,
                 isMissingReferer403 = true,
             )
@@ -485,7 +575,7 @@ object OjoPlayerPool {
             val upstreamFactory = DefaultHttpDataSource.Factory()
                 .setUserAgent(WeiboHttpClient.MOBILE_USER_AGENT)
                 .setDefaultRequestProperties(
-                    mapOf("Referer" to WeiboHttpClient.MOBILE_ORIGIN_REFERER),
+                    mapOf("Referer" to WeiboHttpClient.DESKTOP_ORIGIN_REFERER),
                 )
                 .setAllowCrossProtocolRedirects(true)
 
@@ -619,20 +709,52 @@ object OjoPlayerPool {
         currentVariants: List<VideoQualityVariant>,
         activeVariant: VideoQualityVariant?,
     ): Pair<List<VideoQualityVariant>, VideoQualityVariant?> {
-        val combined = buildList {
-            addAll(fetchedVariants)
-            addAll(currentVariants)
-            if (activeVariant != null) add(activeVariant)
-        }.filter { it.url.isNotBlank() }
-        val deduped = WeiboFeedParser.dedupeVideoVariants(combined)
-        if (activeVariant == null) return deduped to null
-        val activeKey = WeiboFeedParser.normalizeVideoDedupeKey(activeVariant.url)
-        val matched = deduped.firstOrNull { it.url == activeVariant.url }
-            ?: deduped.firstOrNull {
-                activeKey.isNotBlank() && WeiboFeedParser.normalizeVideoDedupeKey(it.url) == activeKey
+        val freshClean = WeiboFeedParser.dedupeVideoVariants(
+            fetchedVariants.filter { it.url.isNotBlank() && !WeiboFeedParser.isVideoUrlExpired(it.url) },
+        )
+        if (freshClean.isNotEmpty()) {
+            if (activeVariant == null) return freshClean to null
+            val activeKey = WeiboFeedParser.normalizeVideoDedupeKey(activeVariant.url)
+            val matchedFresh = freshClean.firstOrNull { it.url == activeVariant.url }
+                ?: freshClean.firstOrNull {
+                    activeKey.isNotBlank() && WeiboFeedParser.normalizeVideoDedupeKey(it.url) == activeKey
+                }
+                ?: freshClean.firstOrNull { it.label == activeVariant.label }
+            if (matchedFresh != null) {
+                return freshClean to matchedFresh
             }
-            ?: activeVariant
-        return deduped to matched
+            // Keep currently playing variant ONLY if non-expired, playable, and not a generic dirty duplicate
+            val isGenericDirty = activeVariant.isHls ||
+                activeVariant.label in setOf("标清", "高清", "流畅", "HLS")
+            val activeHealthy = activeVariant.url.isNotBlank() &&
+                !WeiboFeedParser.isVideoUrlExpired(activeVariant.url) &&
+                WeiboFeedParser.isPlayableVideoStreamUrl(activeVariant.url) &&
+                activeVariant.url !in failedUrls
+            return if (activeHealthy && !isGenericDirty) {
+                val merged = WeiboFeedParser.dedupeVideoVariants(freshClean + activeVariant)
+                merged to (merged.firstOrNull { it.url == activeVariant.url } ?: activeVariant)
+            } else {
+                freshClean to activeVariant
+            }
+        }
+
+        val healthyCurrent = WeiboFeedParser.dedupeVideoVariants(
+            currentVariants.filter {
+                it.url.isNotBlank() &&
+                    !WeiboFeedParser.isVideoUrlExpired(it.url) &&
+                    it.url !in failedUrls
+            },
+        )
+        val fallbackList = healthyCurrent.ifEmpty { WeiboFeedParser.dedupeVideoVariants(currentVariants) }
+        val matched = activeVariant?.let { active ->
+            val activeKey = WeiboFeedParser.normalizeVideoDedupeKey(active.url)
+            fallbackList.firstOrNull { it.url == active.url }
+                ?: fallbackList.firstOrNull {
+                    activeKey.isNotBlank() && WeiboFeedParser.normalizeVideoDedupeKey(it.url) == activeKey
+                }
+                ?: active
+        }
+        return fallbackList to matched
     }
 
     private fun applyBackgroundQualityMenuUpdate(
@@ -795,6 +917,7 @@ object OjoPlayerPool {
         menuEnrichJob?.cancel()
         activeRefreshJob?.cancel()
         failedUrls.clear()
+        lastValidPositionMs = 0L
         player.stop()
         player.clearMediaItems()
         player.setPlaybackSpeed(defaultPlaybackSpeed)
@@ -943,7 +1066,19 @@ object OjoPlayerPool {
         if (current.activeVariant?.url == variant.url) return
 
         startupMatchJob?.cancel()
-        val resumePos = (targetPositionMs ?: player.currentPosition).coerceAtLeast(0L)
+        val livePos = player.currentPosition.coerceAtLeast(0L)
+        val liveDur = player.duration.takeIf { it > 0L } ?: 0L
+        if (player.playbackState == Player.STATE_READY && liveDur > 1_000L && livePos > 500L) {
+            lastValidPositionMs = livePos
+        }
+        val resumePos = when {
+            targetPositionMs != null && targetPositionMs > 500L -> targetPositionMs
+            player.playbackState == Player.STATE_READY && liveDur > 1_000L && livePos > 500L -> livePos
+            else -> maxOf(targetPositionMs ?: 0L, current.pendingSeekPositionMs ?: 0L, lastValidPositionMs)
+        }.coerceAtLeast(0L)
+        if (resumePos > 500L) {
+            lastValidPositionMs = resumePos
+        }
         val wasPlaying = player.playWhenReady && !current.isEnded
         failedUrls.remove(variant.url)
 
@@ -961,7 +1096,11 @@ object OjoPlayerPool {
             startPositionMs = resumePos,
             playWhenReady = wasPlaying || true,
         )
-        OjoAppLogger.i(TAG, "手动切换清晰度直达目标进度 -> ${variant.label} @ ${resumePos}ms")
+        OjoAppLogger.i(
+            TAG,
+            "手动切换清晰度直达目标进度 postId=${current.activePostId}, label=${variant.label}, " +
+                "type=${if (variant.isHls) "hls" else "mp4"}, host=${sanitizeVideoHost(variant.url)}, targetPos=${resumePos}ms",
+        )
     }
 
     fun setMuted(muted: Boolean) {
@@ -1012,10 +1151,11 @@ object OjoPlayerPool {
 
     fun replay() {
         val player = exoPlayer ?: return
+        lastValidPositionMs = 0L
         player.seekTo(0L)
         player.playWhenReady = true
         player.play()
-        _state.value = _state.value.copy(isEnded = false)
+        _state.value = _state.value.copy(isEnded = false, pendingSeekPositionMs = null)
     }
 
     fun pause() {
@@ -1033,8 +1173,10 @@ object OjoPlayerPool {
     fun seekTo(positionMs: Long) {
         val player = exoPlayer ?: return
         val maxDur = player.duration.takeIf { it > 0L } ?: Long.MAX_VALUE
-        player.seekTo(positionMs.coerceIn(0L, maxDur))
-        if (player.playbackState == Player.STATE_ENDED && positionMs < maxDur) {
+        val clamped = positionMs.coerceIn(0L, maxDur)
+        lastValidPositionMs = clamped
+        player.seekTo(clamped)
+        if (player.playbackState == Player.STATE_ENDED && clamped < maxDur) {
             _state.value = _state.value.copy(isEnded = false)
         }
     }
@@ -1047,6 +1189,7 @@ object OjoPlayerPool {
         exoPlayer?.stop()
         exoPlayer?.clearMediaItems()
         failedUrls.clear()
+        lastValidPositionMs = 0L
         _state.value = OjoPlayerState()
     }
 
@@ -1066,6 +1209,7 @@ object OjoPlayerPool {
         autoRefreshedPostIds.clear()
         refreshInFlightPostIds.clear()
         menuEnrichedPostIds.clear()
+        lastValidPositionMs = 0L
         _state.value = OjoPlayerState()
     }
 }

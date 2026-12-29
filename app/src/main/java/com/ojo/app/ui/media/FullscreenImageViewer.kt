@@ -130,6 +130,7 @@ data class ImageViewerRequest(
     val images: List<PostMediaItem>,
     val initialIndex: Int = 0,
     val sourcePost: PostEntity? = null,
+    val sourcePostId: String = "",
 )
 
 private val ViewerBgBlack = Color(0xFF000000)
@@ -172,6 +173,10 @@ fun FullscreenImageViewer(
     var savingProgressText by remember { mutableStateOf<String?>(null) }
     var toastMessage by remember { mutableStateOf<String?>(null) }
     var toastSeq by remember { mutableIntStateOf(0) }
+
+    val fallbackPostId = remember(request.sourcePost?.id, request.sourcePostId) {
+        request.sourcePost?.id?.takeIf { it.isNotBlank() } ?: request.sourcePostId
+    }
 
     // Live photo playback request token: set to page index to play
     var activeLivePlayPage by remember { mutableStateOf<Int?>(null) }
@@ -390,6 +395,7 @@ fun FullscreenImageViewer(
                 media = media,
                 imageLoader = imageLoader,
                 okHttpClient = okHttpClient,
+                fallbackPostId = fallbackPostId,
                 cachedLiveVideoFile = cachedLiveVideos[media.livePhotoVideoUrl.trim()],
                 onLiveVideoCached = { file ->
                     val key = media.livePhotoVideoUrl.trim()
@@ -602,6 +608,7 @@ fun FullscreenImageViewer(
                                                 savingProgressText = "正在保存 $cur/$total…"
                                             },
                                             cachedLiveVideoFiles = cachedLiveVideos.toMap(),
+                                            fallbackPostId = fallbackPostId,
                                         )
                                         isSavingAll = false
                                         savingProgressText = null
@@ -659,6 +666,7 @@ fun FullscreenImageViewer(
                                             item = target,
                                             okHttpClient = okHttpClient,
                                             cachedLiveVideoFile = cachedLiveVideos[target.livePhotoVideoUrl.trim()],
+                                            fallbackPostId = fallbackPostId,
                                         )
                                     ) {
                                         is MediaSaveResult.Success -> {
@@ -714,6 +722,7 @@ fun FullscreenImageViewer(
                                             item = target,
                                             okHttpClient = okHttpClient,
                                             cachedLiveVideoFile = cachedLiveVideos[target.livePhotoVideoUrl.trim()],
+                                            fallbackPostId = fallbackPostId,
                                         )
                                     ) {
                                         is MediaSaveResult.Success -> {
@@ -772,6 +781,7 @@ private fun ViewerImagePage(
     media: PostMediaItem,
     imageLoader: coil3.ImageLoader,
     okHttpClient: OkHttpClient,
+    fallbackPostId: String,
     cachedLiveVideoFile: File?,
     onLiveVideoCached: (File) -> Unit,
     isCurrentPage: Boolean,
@@ -849,6 +859,8 @@ private fun ViewerImagePage(
                 liveVideoUrl = liveUrl,
                 okHttpClient = okHttpClient,
                 cachedVideoFile = cachedLiveVideoFile,
+                item = media,
+                fallbackPostId = fallbackPostId.ifBlank { media.sourcePostId },
             )
             if (resolved != null) {
                 onLiveVideoCached(resolved)
@@ -917,8 +929,10 @@ private fun ViewerImagePage(
         // Inline Live Photo ExoPlayer overlay when triggered
         if (isLivePlaying && media.livePhotoVideoUrl.isNotBlank()) {
             LivePhotoVideoOverlay(
+                media = media,
                 videoUrl = media.livePhotoVideoUrl,
                 okHttpClient = okHttpClient,
+                fallbackPostId = fallbackPostId.ifBlank { media.sourcePostId },
                 cachedVideoFile = cachedLiveVideoFile,
                 onVideoCached = onLiveVideoCached,
                 triggerSeq = livePlayTriggerSeq,
@@ -933,8 +947,10 @@ private fun ViewerImagePage(
 @OptIn(UnstableApi::class)
 @Composable
 private fun LivePhotoVideoOverlay(
+    media: PostMediaItem,
     videoUrl: String,
     okHttpClient: OkHttpClient,
+    fallbackPostId: String,
     cachedVideoFile: File?,
     onVideoCached: (File) -> Unit,
     triggerSeq: Int,
@@ -950,10 +966,16 @@ private fun LivePhotoVideoOverlay(
     val latestOnVideoCached by rememberUpdatedState(onVideoCached)
 
     val player = remember(videoUrl) {
+        val referer = OjoMediaSaveManager.resolveWeiboMediaReferer(videoUrl)
+        val userAgent = if (referer == WeiboHttpClient.DESKTOP_ORIGIN_REFERER) {
+            WeiboHttpClient.DESKTOP_USER_AGENT
+        } else {
+            WeiboHttpClient.MOBILE_USER_AGENT
+        }
         val httpFactory = DefaultHttpDataSource.Factory()
-            .setUserAgent(WeiboHttpClient.MOBILE_USER_AGENT)
+            .setUserAgent(userAgent)
             .setDefaultRequestProperties(
-                mapOf("Referer" to WeiboHttpClient.MOBILE_ORIGIN_REFERER),
+                mapOf("Referer" to referer),
             )
             .setAllowCrossProtocolRedirects(true)
         val dataSourceFactory = DefaultDataSource.Factory(context, httpFactory)
@@ -1001,6 +1023,8 @@ private fun LivePhotoVideoOverlay(
                 context = context,
                 liveVideoUrl = videoUrl,
                 okHttpClient = okHttpClient,
+                item = media,
+                fallbackPostId = fallbackPostId,
             )?.also { latestOnVideoCached(it) }
         val mediaItem = if (localFile != null && localFile.isFile) {
             MediaItem.fromUri(Uri.fromFile(localFile))

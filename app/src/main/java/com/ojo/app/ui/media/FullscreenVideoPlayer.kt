@@ -498,6 +498,7 @@ fun FullscreenVideoPlayer(
     var scrubThumbFraction by remember { mutableFloatStateOf(0f) }
 
     var currentPosMs by remember { mutableLongStateOf(0L) }
+    var lastStablePosMs by remember(request.postId) { mutableLongStateOf(0L) }
     var bufferedPosMs by remember { mutableLongStateOf(0L) }
     var totalDurationMs by remember {
         mutableLongStateOf((request.media.videoDurationSeconds * 1000L).coerceAtLeast(0L))
@@ -618,11 +619,18 @@ fun FullscreenVideoPlayer(
         while (true) {
             val player = OjoPlayerPool.currentPlayer
             if (player != null) {
-                val dur = player.duration.takeIf { it > 0L }
-                    ?: playerState.durationMs.takeIf { it > 0L }
+                val stateSnap = OjoPlayerPool.state.value
+                val rawPlayerDur = player.duration.takeIf { it > 0L } ?: 0L
+                val fallbackDur = stateSnap.durationMs.takeIf { it > 0L }
                     ?: (request.media.videoDurationSeconds * 1000L).coerceAtLeast(0L)
-                val pendingSeek = OjoPlayerPool.state.value.pendingSeekPositionMs
-                val pos = if (pendingSeek != null && player.playbackState != Player.STATE_READY) {
+                val dur = when {
+                    rawPlayerDur > 1_000L -> rawPlayerDur
+                    fallbackDur > 1_000L -> fallbackDur
+                    rawPlayerDur > 0L -> rawPlayerDur
+                    else -> fallbackDur
+                }
+                val pendingSeek = stateSnap.pendingSeekPositionMs
+                val pos = if (pendingSeek != null && (player.playbackState != Player.STATE_READY || rawPlayerDur <= 0L)) {
                     pendingSeek
                 } else if (!initialBindReady && (player.playbackState == Player.STATE_ENDED ||
                         (dur > 0L && player.currentPosition >= dur - 300L))
@@ -630,6 +638,13 @@ fun FullscreenVideoPlayer(
                     0L
                 } else {
                     player.currentPosition.coerceAtLeast(0L)
+                }
+                if (player.playbackState == Player.STATE_READY &&
+                    rawPlayerDur > 1_000L &&
+                    pos > 500L &&
+                    pendingSeek == null
+                ) {
+                    lastStablePosMs = pos
                 }
                 val buf = player.bufferedPosition.coerceAtLeast(0L)
                 currentPosMs = pos
@@ -825,7 +840,15 @@ fun FullscreenVideoPlayer(
                 override fun onPlaybackStateChanged(playbackState: Int) {
                     if (!initialBindReady) return
                     when (playbackState) {
-                        Player.STATE_ENDED -> isPlaybackEnded = true
+                        Player.STATE_ENDED -> {
+                            val poolSnap = OjoPlayerPool.state.value
+                            val validEnd = poolSnap.isEnded &&
+                                poolSnap.pendingSeekPositionMs == null &&
+                                (player.duration > 1_000L || poolSnap.durationMs > 1_000L)
+                            if (validEnd) {
+                                isPlaybackEnded = true
+                            }
+                        }
                         Player.STATE_READY, Player.STATE_BUFFERING -> {
                             val dur = player.duration.takeIf { it > 0L } ?: 0L
                             if (dur <= 0L || player.currentPosition < dur - 300L) {
@@ -877,21 +900,45 @@ fun FullscreenVideoPlayer(
     val onSelectQuality: (Int) -> Unit = { idx ->
         val nextVariant = availableVariants.getOrNull(idx)
         if (nextVariant != null) {
-            val targetPos = (OjoPlayerPool.currentPlayer?.currentPosition?.takeIf { it > 0L } ?: currentPosMs)
-                .coerceAtLeast(0L)
+            val playerNow = OjoPlayerPool.currentPlayer
+            val liveGoodPos = if (playerNow != null &&
+                playerNow.playbackState == Player.STATE_READY &&
+                playerNow.duration > 1_000L &&
+                playerNow.currentPosition > 500L
+            ) {
+                playerNow.currentPosition
+            } else {
+                0L
+            }
+            val pendingSeek = OjoPlayerPool.state.value.pendingSeekPositionMs
+            val targetPos = when {
+                liveGoodPos > 500L -> liveGoodPos
+                pendingSeek != null && pendingSeek > 500L -> pendingSeek
+                lastStablePosMs > 500L -> lastStablePosMs
+                else -> currentPosMs.coerceAtLeast(0L)
+            }
             currentPosMs = targetPos
+            if (targetPos > 500L) {
+                lastStablePosMs = targetPos
+            }
+            isPlaybackEnded = false
             OjoPlayerPool.switchVariant(nextVariant, targetPositionMs = targetPos)
             showToast("清晰度切换至 ${nextVariant.label}")
         }
         interactionTick++
     }
 
-    val displayedPlayedFraction = if (isScrubbing) {
-        scrubThumbFraction
-    } else if (totalDurationMs > 0L) {
-        (currentPosMs.toFloat() / totalDurationMs.toFloat()).coerceIn(0f, 1f)
-    } else {
-        0f
+    val pendingSeekPos = playerState.pendingSeekPositionMs
+    val effectivePosMs = when {
+        isScrubbing -> scrubTargetPosMs
+        pendingSeekPos != null -> pendingSeekPos
+        else -> currentPosMs
+    }
+    val displayedPlayedFraction = when {
+        isScrubbing -> scrubThumbFraction
+        totalDurationMs <= 0L -> 0f
+        isPlaybackEnded -> 1f
+        else -> (effectivePosMs.toFloat() / totalDurationMs.toFloat()).coerceIn(0f, 1f)
     }
     val originMarkerFraction = if (isScrubbing && totalDurationMs > 0L) {
         (scrubOriginPosMs.toFloat() / totalDurationMs.toFloat()).coerceIn(0f, 1f)
@@ -903,7 +950,11 @@ fun FullscreenVideoPlayer(
     } else {
         0f
     }
-    val remainingMs = (totalDurationMs - (if (isScrubbing) scrubTargetPosMs else currentPosMs)).coerceAtLeast(0L)
+    val remainingMs = if (totalDurationMs > 0L) {
+        (totalDurationMs - effectivePosMs).coerceAtLeast(0L)
+    } else {
+        0L
+    }
 
     BoxWithConstraints(
         modifier = modifier
@@ -988,6 +1039,7 @@ fun FullscreenVideoPlayer(
                                 if (activeZone == GestureZone.SEEK) {
                                     OjoPlayerPool.seekTo(seekTargetPos)
                                     currentPosMs = seekTargetPos
+                                    lastStablePosMs = seekTargetPos
                                     isScrubbing = false
                                     isBlindScrubbing = false
                                 } else if (activeZone == GestureZone.NONE) {
@@ -1462,6 +1514,7 @@ fun FullscreenVideoPlayer(
                     onScrubEnd = { finalMs ->
                         OjoPlayerPool.seekTo(finalMs)
                         currentPosMs = finalMs
+                        lastStablePosMs = finalMs
                         isScrubbing = false
                         interactionTick++
                     },
