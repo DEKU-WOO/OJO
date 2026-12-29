@@ -67,6 +67,19 @@ data class OjoPlayerState(
 object OjoPlayerPool {
 
     private const val TAG = "PlayerPool"
+    private const val HOST_LOCAL_LIMIT = "locallimit.us.sinaimg.cn"
+    private const val HOST_WEIBO_CDN_VIDEO = "f.video.weibocdn.com"
+    private const val GENERIC_PLAYBACK_ERROR_MSG = "视频播放失败，请稍后重试"
+    private const val REGION_LIMITED_ERROR_MSG = "该视频仅限中国大陆境内网络播放（地区受限）"
+    private const val MISSING_REFERER_403_ERROR_MSG = "视频防盗链拦截 (HTTP 403，缺少或无效 Referer)，请刷新后重试"
+
+    private data class VideoErrorDiagnosis(
+        val userMessage: String,
+        val logDetail: String,
+        val httpCode: Int? = null,
+        val isRegionLimited: Boolean = false,
+        val isMissingReferer403: Boolean = false,
+    )
 
     private val cacheLock = Any()
     @Volatile
@@ -143,30 +156,44 @@ object OjoPlayerPool {
             if (!failingUrl.isNullOrBlank()) {
                 failedUrls += failingUrl
             }
-            val httpCode = (error.cause as? HttpDataSource.InvalidResponseCodeException)?.responseCode
+            val diagnosis = diagnosePlaybackError(error, failingUrl)
+            val httpCode = diagnosis.httpCode
             val isAuthOrGone = httpCode == 403 || httpCode == 410
             val isExpired = failingUrl.isNullOrBlank() || WeiboFeedParser.isVideoUrlExpired(failingUrl)
             OjoAppLogger.w(
                 TAG,
-                "播放失败(${current.activeVariant?.label}, http=$httpCode, expired=$isExpired): ${error.message}",
+                "播放失败(${current.activeVariant?.label}, expired=$isExpired): ${diagnosis.logDetail}",
             )
 
             val postId = current.activePostId
             val resumePos = exoPlayer?.currentPosition?.coerceAtLeast(0L) ?: 0L
 
             // On HTTP 403/410 or expired URL, immediately try silent single-shot stream refresh
-            if ((isAuthOrGone || isExpired) && !postId.isNullOrBlank()) {
+            if (!diagnosis.isRegionLimited && (isAuthOrGone || isExpired) && !postId.isNullOrBlank()) {
                 val triggered = tryAutoRefreshStream(
                     postId = postId,
-                    reason = "http=${httpCode ?: error.errorCodeName}",
+                    reason = if (diagnosis.isMissingReferer403) {
+                        "f.video.weibocdn.com HTTP 403"
+                    } else {
+                        "http=${httpCode ?: error.errorCodeName}"
+                    },
                     preservePosition = true,
                     resumePositionMs = resumePos,
+                    fallbackErrorMessage = diagnosis.userMessage,
                 )
                 if (triggered) return
             }
 
-            // Automatic fallback to next untried quality variant
-            val fallback = current.variants.firstOrNull { it.url.isNotBlank() && it.url !in failedUrls }
+            // Automatic fallback to next untried quality variant (preferring non-region-limited host when region-blocked)
+            val fallback = if (diagnosis.isRegionLimited) {
+                current.variants.firstOrNull {
+                    it.url.isNotBlank() &&
+                        it.url !in failedUrls &&
+                        !it.url.contains(HOST_LOCAL_LIMIT, ignoreCase = true)
+                }
+            } else {
+                current.variants.firstOrNull { it.url.isNotBlank() && it.url !in failedUrls }
+            }
             val player = exoPlayer
             if (fallback != null && player != null) {
                 OjoAppLogger.i(TAG, "自动回退清晰度 -> ${fallback.label}")
@@ -182,12 +209,13 @@ object OjoPlayerPool {
             }
 
             // No untried variant remaining — try one silent refresh for any PlaybackException
-            if (!postId.isNullOrBlank()) {
+            if (!diagnosis.isRegionLimited && !postId.isNullOrBlank()) {
                 val triggered = tryAutoRefreshStream(
                     postId = postId,
                     reason = "PlaybackException/${error.errorCodeName}",
                     preservePosition = true,
                     resumePositionMs = resumePos,
+                    fallbackErrorMessage = diagnosis.userMessage,
                 )
                 if (triggered) return
             }
@@ -196,7 +224,68 @@ object OjoPlayerPool {
                 isPlaying = false,
                 isBuffering = false,
                 isRefreshingStream = false,
-                errorMessage = "视频播放失败，请稍后重试",
+                errorMessage = diagnosis.userMessage,
+            )
+        }
+    }
+
+    private fun findHttpInvalidResponseException(error: Throwable?): HttpDataSource.InvalidResponseCodeException? {
+        var current: Throwable? = error
+        var depth = 0
+        while (current != null && depth < 8) {
+            if (current is HttpDataSource.InvalidResponseCodeException) {
+                return current
+            }
+            current = current.cause
+            depth++
+        }
+        return null
+    }
+
+    private fun sanitizeVideoUrlForLog(rawUrl: String?): String {
+        val trimmed = rawUrl?.trim().orEmpty()
+        if (trimmed.isBlank()) return "unknown"
+        val clean = trimmed.substringBefore('?').substringBefore('#')
+        val withoutScheme = clean.removePrefix("https://").removePrefix("http://")
+        return OjoAppLogger.redact(withoutScheme.take(96).ifBlank { "unknown" })
+    }
+
+    private fun diagnosePlaybackError(
+        error: PlaybackException,
+        activeUrl: String?,
+    ): VideoErrorDiagnosis {
+        val httpEx = findHttpInvalidResponseException(error)
+        val httpCode = httpEx?.responseCode
+        val dataSpecUrl = httpEx?.dataSpec?.uri?.toString()
+        val urlsToInspect = listOfNotNull(dataSpecUrl, activeUrl).filter { it.isNotBlank() }
+
+        val isRegionLimited = urlsToInspect.any { it.contains(HOST_LOCAL_LIMIT, ignoreCase = true) } ||
+            error.message.orEmpty().contains(HOST_LOCAL_LIMIT, ignoreCase = true) ||
+            httpEx?.message.orEmpty().contains(HOST_LOCAL_LIMIT, ignoreCase = true)
+
+        val isWeiboCdn403 = httpCode == 403 &&
+            urlsToInspect.any { it.contains(HOST_WEIBO_CDN_VIDEO, ignoreCase = true) }
+
+        val targetForLog = sanitizeVideoUrlForLog(dataSpecUrl ?: activeUrl)
+        return when {
+            isRegionLimited -> VideoErrorDiagnosis(
+                userMessage = REGION_LIMITED_ERROR_MSG,
+                logDetail = "命中仅大陆可播域名($HOST_LOCAL_LIMIT) http=$httpCode code=${error.errorCodeName} url=$targetForLog",
+                httpCode = httpCode,
+                isRegionLimited = true,
+            )
+
+            isWeiboCdn403 -> VideoErrorDiagnosis(
+                userMessage = MISSING_REFERER_403_ERROR_MSG,
+                logDetail = "命中 $HOST_WEIBO_CDN_VIDEO HTTP 403（缺少或无效 Referer / 签名失效） url=$targetForLog",
+                httpCode = httpCode,
+                isMissingReferer403 = true,
+            )
+
+            else -> VideoErrorDiagnosis(
+                userMessage = GENERIC_PLAYBACK_ERROR_MSG,
+                logDetail = "http=$httpCode code=${error.errorCodeName} url=$targetForLog",
+                httpCode = httpCode,
             )
         }
     }
@@ -207,6 +296,7 @@ object OjoPlayerPool {
         preservePosition: Boolean,
         resumePositionMs: Long = 0L,
         fallbackVariantIfFailed: VideoQualityVariant? = null,
+        fallbackErrorMessage: String = GENERIC_PLAYBACK_ERROR_MSG,
     ): Boolean {
         val refresher = videoRefresher ?: return false
         if (postId.isBlank()) return false
@@ -278,7 +368,7 @@ object OjoPlayerPool {
                         isPlaying = false,
                         isBuffering = false,
                         isRefreshingStream = false,
-                        errorMessage = "视频播放失败，请稍后重试",
+                        errorMessage = fallbackErrorMessage,
                     )
                 }
             }
@@ -535,6 +625,12 @@ object OjoPlayerPool {
                         isEnded = false,
                         errorMessage = null,
                     )
+                    if (resolvedPreferred.url.contains(HOST_LOCAL_LIMIT, ignoreCase = true)) {
+                        OjoAppLogger.i(
+                            TAG,
+                            "视频源命中仅大陆可播域名($HOST_LOCAL_LIMIT): ${sanitizeVideoUrlForLog(resolvedPreferred.url)}",
+                        )
+                    }
                     player.setMediaItem(MediaItem.fromUri(resolvedPreferred.url))
                     player.prepare()
                     if (resumePos > 0L) player.seekTo(resumePos)
@@ -603,6 +699,13 @@ object OjoPlayerPool {
             )
         ) {
             return player
+        }
+
+        if (resolvedPreferred.url.contains(HOST_LOCAL_LIMIT, ignoreCase = true)) {
+            OjoAppLogger.i(
+                TAG,
+                "视频源命中仅大陆可播域名($HOST_LOCAL_LIMIT): ${sanitizeVideoUrlForLog(resolvedPreferred.url)}",
+            )
         }
 
         player.setMediaItem(MediaItem.fromUri(resolvedPreferred.url))

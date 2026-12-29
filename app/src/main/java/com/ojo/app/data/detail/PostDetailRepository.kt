@@ -46,7 +46,8 @@ class PostDetailRepository(
                 fetchRemoteSingleStatus(postId)
                     ?: error("未能获取微博详情")
             }
-            enrichLongTextIfNeeded(basePost, updateLocal = local != null)
+            val withCompletePics = enrichIncompletePicturesIfNeeded(basePost, updateLocal = local != null)
+            enrichLongTextIfNeeded(withCompletePics, updateLocal = local != null)
         }
     }
 
@@ -172,12 +173,151 @@ class PostDetailRepository(
         return runCatching {
             val localRt = mediaJsonCodec.decodeFromString<RetweetedPostPayload>(localRetweetedJson)
             val freshRt = mediaJsonCodec.decodeFromString<RetweetedPostPayload>(freshRetweetedJson)
+            val localImgCount = localRt.media.count { it.type != MediaType.VIDEO }
+            val freshImgCount = freshRt.media.count { it.type != MediaType.VIDEO }
+            val mergedMedia = when {
+                freshRt.media.isEmpty() -> localRt.media
+                freshImgCount >= localImgCount -> freshRt.media
+                else -> localRt.media
+            }
+            val mergedExpectedPicCount = when {
+                freshImgCount >= freshRt.expectedPicCount && freshImgCount >= localImgCount -> freshImgCount
+                else -> maxOf(freshRt.expectedPicCount, localRt.expectedPicCount)
+            }
             val mergedRt = freshRt.copy(
                 longText = localRt.longText ?: freshRt.longText,
-                media = if (freshRt.media.isNotEmpty()) freshRt.media else localRt.media,
+                media = mergedMedia,
+                expectedPicCount = mergedExpectedPicCount,
             )
             mediaJsonCodec.encodeToString(mergedRt)
         }.getOrDefault(freshRetweetedJson)
+    }
+
+    /**
+     * When `pic_num > parsedImages.size` (for either the main post or `retweeted_status`),
+     * fetches the desktop `weibo.com/ajax/statuses/show` payload on demand and maps
+     * `pic_ids` against `pic_infos` (preferring `largest` / `original` / `large`) to complete
+     * the full original image list.
+     */
+    private suspend fun enrichIncompletePicturesIfNeeded(
+        basePost: PostEntity,
+        updateLocal: Boolean,
+    ): PostEntity {
+        if (!WeiboFeedParser.isPostMissingPictures(basePost)) {
+            return basePost
+        }
+
+        val desktopObj = fetchDesktopStatusJson(basePost.id)
+        if (desktopObj == null) {
+            return basePost
+        }
+
+        var updatedMediaJson = basePost.mediaJson
+        var updatedRetweetedJson = basePost.retweetedJson
+
+        val existingMedia = runCatching {
+            mediaJsonCodec.decodeFromString<List<PostMediaItem>>(basePost.mediaJson)
+        }.getOrDefault(emptyList())
+        val existingVideos = existingMedia.filter { it.type == MediaType.VIDEO }
+        val existingImgCount = existingMedia.count { it.type != MediaType.VIDEO }
+        val desktopMainPics = WeiboFeedParser.parseDesktopPicturesByPicIds(desktopObj)
+        if (desktopMainPics.isNotEmpty() && desktopMainPics.size >= existingImgCount) {
+            val mergedMainMedia = desktopMainPics + existingVideos
+            updatedMediaJson = mediaJsonCodec.encodeToString(mergedMainMedia)
+        }
+
+        val currentRt = basePost.retweetedJson
+            ?.takeIf { it.isNotBlank() }
+            ?.let { runCatching { mediaJsonCodec.decodeFromString<RetweetedPostPayload>(it) }.getOrNull() }
+        if (currentRt != null) {
+            val desktopRtObj = desktopObj["retweeted_status"] as? JsonObject
+            var completedRtPics = desktopRtObj?.let(WeiboFeedParser::parseDesktopPicturesByPicIds).orEmpty()
+            val rtTargetCount = maxOf(currentRt.expectedPicCount, currentRt.media.count { it.type != MediaType.VIDEO })
+
+            if (currentRt.id.isNotBlank() &&
+                (completedRtPics.size < rtTargetCount || (desktopRtObj != null && WeiboFeedParser.needsCompletePictures(desktopRtObj)))
+            ) {
+                val directRtDesktop = fetchDesktopStatusJson(currentRt.id)
+                val directRtPics = directRtDesktop?.let(WeiboFeedParser::parseDesktopPicturesByPicIds).orEmpty()
+                if (directRtPics.size > completedRtPics.size) {
+                    completedRtPics = directRtPics
+                }
+            }
+
+            val existingRtVideos = currentRt.media.filter { it.type == MediaType.VIDEO }
+            val existingRtImgCount = currentRt.media.count { it.type != MediaType.VIDEO }
+            if (completedRtPics.isNotEmpty() && completedRtPics.size >= existingRtImgCount) {
+                val updatedRt = currentRt.copy(
+                    media = completedRtPics + existingRtVideos,
+                    expectedPicCount = completedRtPics.size,
+                )
+                updatedRetweetedJson = mediaJsonCodec.encodeToString(updatedRt)
+            }
+        }
+
+        WeiboFeedParser.markPostPicturesComplete(basePost.id)
+
+        val mediaChanged = updatedMediaJson != basePost.mediaJson
+        val rtChanged = updatedRetweetedJson != basePost.retweetedJson
+        if (mediaChanged || rtChanged) {
+            if (updateLocal) {
+                if (mediaChanged) postDao.updateMediaJson(basePost.id, updatedMediaJson)
+                if (rtChanged && updatedRetweetedJson != null) {
+                    postDao.updateRetweetedJson(basePost.id, updatedRetweetedJson)
+                }
+            }
+            OjoAppLogger.i(
+                "Detail",
+                "已按需补拉桌面端完整原图列表 postId=${basePost.id}, mainChanged=$mediaChanged, rtChanged=$rtChanged",
+            )
+            return basePost.copy(
+                mediaJson = updatedMediaJson,
+                retweetedJson = updatedRetweetedJson,
+            )
+        }
+        return basePost
+    }
+
+    private suspend fun fetchDesktopStatusJson(statusId: String): JsonObject? = runCatching {
+        val desktopUrl = "https://weibo.com/ajax/statuses/show".toHttpUrl().newBuilder()
+            .addQueryParameter("id", statusId)
+            .addQueryParameter("isGetLongText", "1")
+            .build()
+            .toString()
+        val root = httpClient.getDesktopJson(desktopUrl)
+        val rootObj = root as? JsonObject ?: return@runCatching null
+        (rootObj["data"] as? JsonObject) ?: rootObj
+    }.getOrNull()
+
+    private suspend fun completeRetweetPicturesFromDesktop(
+        post: PostEntity,
+        desktopStatusObj: JsonObject,
+    ): PostEntity {
+        val desktopRt = desktopStatusObj["retweeted_status"] as? JsonObject ?: return post
+        if (!WeiboFeedParser.needsCompletePictures(desktopRt)) return post
+
+        val currentRt = post.retweetedJson
+            ?.takeIf { it.isNotBlank() }
+            ?.let { runCatching { mediaJsonCodec.decodeFromString<RetweetedPostPayload>(it) }.getOrNull() }
+            ?: return post
+        if (currentRt.id.isBlank()) return post
+
+        val directRtDesktop = fetchDesktopStatusJson(currentRt.id) ?: return post
+        val directRtPics = WeiboFeedParser.parseDesktopPicturesByPicIds(directRtDesktop)
+        val existingRtImgCount = currentRt.media.count { it.type != MediaType.VIDEO }
+        if (directRtPics.size <= existingRtImgCount) return post
+
+        val existingRtVideos = currentRt.media.filter { it.type == MediaType.VIDEO }
+        val updatedRt = currentRt.copy(
+            media = directRtPics + existingRtVideos,
+            expectedPicCount = directRtPics.size,
+        )
+        WeiboFeedParser.markPostPicturesComplete(post.id)
+        OjoAppLogger.i(
+            "Detail",
+            "转发原博补全桌面端完整原图 postId=${post.id}, rtId=${currentRt.id}, pics=$existingRtImgCount->${directRtPics.size}",
+        )
+        return post.copy(retweetedJson = mediaJsonCodec.encodeToString(updatedRt))
     }
 
     private suspend fun enrichLongTextIfNeeded(
@@ -228,10 +368,11 @@ class PostDetailRepository(
     }
 
     private suspend fun fetchRemoteSingleStatus(postId: String): PostEntity? {
-        // Prefer desktop ajax endpoint first so playback_list (incl. 1080P) is returned completely
+        // Prefer desktop ajax endpoint first so playback_list (incl. 1080P) and complete pic_infos are returned
         val desktopAttempt = runCatching {
             val desktopUrl = "https://weibo.com/ajax/statuses/show".toHttpUrl().newBuilder()
                 .addQueryParameter("id", postId)
+                .addQueryParameter("isGetLongText", "1")
                 .build()
                 .toString()
             val root = httpClient.getDesktopJson(desktopUrl)
@@ -239,7 +380,12 @@ class PostDetailRepository(
             if (parsed != null && parsed.regionName.isBlank()) {
                 logMissingRegionField(postId = postId, endpoint = "desktop/ajax/statuses/show", root = root)
             }
-            parsed
+            val statusObj = ((root as? JsonObject)?.get("data") as? JsonObject) ?: (root as? JsonObject)
+            if (parsed != null && statusObj != null) {
+                completeRetweetPicturesFromDesktop(parsed, statusObj)
+            } else {
+                parsed
+            }
         }.getOrNull()
         if (desktopAttempt != null) return desktopAttempt
 
@@ -256,7 +402,12 @@ class PostDetailRepository(
             if (parsed != null && parsed.regionName.isBlank()) {
                 logMissingRegionField(postId = postId, endpoint = "mobile/statuses/show", root = root)
             }
-            parsed
+            val mobileObj = ((root as? JsonObject)?.get("data") as? JsonObject) ?: (root as? JsonObject)
+            if (parsed != null && mobileObj != null && WeiboFeedParser.needsCompletePictures(mobileObj)) {
+                enrichIncompletePicturesIfNeeded(parsed, updateLocal = false)
+            } else {
+                parsed
+            }
         }.getOrNull()
     }
 

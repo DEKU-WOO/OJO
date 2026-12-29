@@ -34,9 +34,13 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.net.URLDecoder
+import java.net.URLEncoder
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.charset.StandardCharsets
+import java.security.MessageDigest
+import java.util.Locale
 
 sealed interface MediaSaveResult {
     data class Success(
@@ -80,6 +84,7 @@ object OjoMediaSaveManager {
     private const val RELATIVE_IMAGES_DIR = "OJO/Images"
     private const val RELATIVE_VIDEOS_DIR = "OJO/Videos"
     private const val TEMP_DIR_NAME = "ojo_temp_media"
+    private const val LIVE_CACHE_SUBDIR = "live_preview"
     private const val DEFAULT_SAMPLE_BUFFER_BYTES = 2 * 1024 * 1024
     private const val MAX_SAMPLE_BUFFER_BYTES = 16 * 1024 * 1024
     private const val AAC_MIME = MediaFormat.MIMETYPE_AUDIO_AAC
@@ -95,6 +100,7 @@ object OjoMediaSaveManager {
         MediaFormat.MIMETYPE_VIDEO_AVC,
         MediaFormat.MIMETYPE_VIDEO_HEVC,
         MediaFormat.MIMETYPE_VIDEO_MPEG4,
+        "video/dolby-vision",
         "video/av01",
         MediaFormat.MIMETYPE_VIDEO_VP9,
     )
@@ -134,6 +140,7 @@ object OjoMediaSaveManager {
         item: PostMediaItem,
         okHttpClient: OkHttpClient,
         fileNameSuffix: String = "",
+        cachedLiveVideoFile: File? = null,
     ): MediaSaveResult = withContext(Dispatchers.IO) {
         val appContext = context.applicationContext
         val tempDir = File(appContext.cacheDir, TEMP_DIR_NAME).apply { mkdirs() }
@@ -164,6 +171,7 @@ object OjoMediaSaveManager {
                     liveVideoUrl = liveVideoUrl,
                     okHttpClient = okHttpClient,
                     tempFiles = tempFiles,
+                    cachedLiveVideoFile = cachedLiveVideoFile,
                 )
                 if (motionResult != null) {
                     return@withContext motionResult
@@ -202,6 +210,99 @@ object OjoMediaSaveManager {
     }
 
     /**
+     * Normalize a Weibo Live Photo video URL: upgrades HTTP to HTTPS on Sina/Weibo domains and
+     * wraps unsigned `.mov` URLs through `video.weibo.com/media/play?livephoto=...`.
+     */
+    fun normalizeLivePlayUrl(rawUrl: String): String {
+        val trimmed = rawUrl.trim()
+        if (trimmed.isBlank()) return ""
+        val normalized = upgradeWeiboMediaScheme(trimmed)
+        if (normalized.contains("livephoto=", ignoreCase = true)) {
+            val rawParam = normalized.substringAfter("livephoto=").substringBefore('&')
+            val decoded = runCatching { URLDecoder.decode(rawParam, "UTF-8") }.getOrDefault(rawParam)
+            val upgradedInner = upgradeWeiboMediaScheme(decoded)
+            if (upgradedInner.isNotBlank() && upgradedInner != decoded) {
+                return "https://video.weibo.com/media/play?livephoto=" +
+                    URLEncoder.encode(upgradedInner, "UTF-8")
+            }
+            return normalized
+        }
+        if (normalized.contains("Expires=", ignoreCase = true) ||
+            normalized.contains("ssig=", ignoreCase = true)
+        ) {
+            return normalized
+        }
+        val path = normalized.substringBefore('?').substringBefore('#').lowercase(Locale.ROOT)
+        if (!normalized.contains("sinaimg.cn", ignoreCase = true) || !path.endsWith(".mov")) {
+            return normalized
+        }
+        return "https://video.weibo.com/media/play?livephoto=" +
+            URLEncoder.encode(normalized, "UTF-8")
+    }
+
+    /**
+     * Build ordered Live Photo video candidates: primary normalized URL first, then re-signable
+     * `video.weibo.com/media/play?livephoto=...` fallbacks (with `livephoto.us.sinaimg.cn` <->
+     * `us.sinaimg.cn` host swap) for recovering from expired 403 signatures.
+     */
+    fun buildRefreshableLiveVideoUrls(rawUrl: String): List<String> {
+        val trimmed = rawUrl.trim()
+        if (trimmed.isBlank()) return emptyList()
+        val out = LinkedHashSet<String>()
+        val primary = normalizeLivePlayUrl(trimmed)
+        if (primary.isNotBlank()) out.add(primary)
+
+        val innerRaw = if (primary.contains("livephoto=", ignoreCase = true)) {
+            val param = primary.substringAfter("livephoto=").substringBefore('&')
+            runCatching { URLDecoder.decode(param, "UTF-8") }.getOrDefault(param)
+        } else {
+            primary
+        }
+        val cleanInner = upgradeWeiboMediaScheme(innerRaw).substringBefore('?').substringBefore('#')
+        if (cleanInner.contains("sinaimg.cn", ignoreCase = true) &&
+            cleanInner.endsWith(".mov", ignoreCase = true)
+        ) {
+            out.add(
+                "https://video.weibo.com/media/play?livephoto=" +
+                    URLEncoder.encode(cleanInner, "UTF-8"),
+            )
+            val altHost = when {
+                cleanInner.contains("://livephoto.us.sinaimg.cn/", ignoreCase = true) ->
+                    cleanInner.replace("://livephoto.us.sinaimg.cn/", "://us.sinaimg.cn/", ignoreCase = true)
+                cleanInner.contains("://us.sinaimg.cn/", ignoreCase = true) ->
+                    cleanInner.replace("://us.sinaimg.cn/", "://livephoto.us.sinaimg.cn/", ignoreCase = true)
+                else -> ""
+            }
+            if (altHost.isNotBlank()) {
+                out.add(
+                    "https://video.weibo.com/media/play?livephoto=" +
+                        URLEncoder.encode(altHost, "UTF-8"),
+                )
+            }
+        }
+        return out.toList()
+    }
+
+    /**
+     * Reuse a validated (`ftyp` ISO-BMFF) locally cached Live Photo video if available; otherwise
+     * download via [buildRefreshableLiveVideoUrls] with pre-write ISO-BMFF header validation and
+     * automatic 403 re-sign fallback via `video.weibo.com/media/play`.
+     */
+    suspend fun resolveOrDownloadLiveVideo(
+        context: Context,
+        liveVideoUrl: String,
+        okHttpClient: OkHttpClient,
+        cachedVideoFile: File? = null,
+    ): File? = withContext(Dispatchers.IO) {
+        resolveOrDownloadLiveVideoBlocking(
+            context = context.applicationContext,
+            liveVideoUrl = liveVideoUrl,
+            okHttpClient = okHttpClient,
+            cachedVideoFile = cachedVideoFile,
+        )
+    }
+
+    /**
      * Sequentially save multiple images with progress callback to avoid OOM or CDN throttling.
      */
     suspend fun saveAllMediaSequentially(
@@ -209,6 +310,7 @@ object OjoMediaSaveManager {
         items: List<PostMediaItem>,
         okHttpClient: OkHttpClient,
         onProgress: (current: Int, total: Int) -> Unit,
+        cachedLiveVideoFiles: Map<String, File> = emptyMap(),
     ): BatchMediaSaveResult = withContext(Dispatchers.IO) {
         val validItems = items.filter { it.type != MediaType.VIDEO }
         if (validItems.isEmpty()) {
@@ -235,6 +337,7 @@ object OjoMediaSaveManager {
                 item = item,
                 okHttpClient = okHttpClient,
                 fileNameSuffix = "_${index + 1}",
+                cachedLiveVideoFile = cachedLiveVideoFiles[item.livePhotoVideoUrl.trim()],
             )
             when (result) {
                 is MediaSaveResult.Success -> {
@@ -330,11 +433,16 @@ object OjoMediaSaveManager {
         liveVideoUrl: String,
         okHttpClient: OkHttpClient,
         tempFiles: MutableList<File>,
+        cachedLiveVideoFile: File? = null,
     ): MediaSaveResult? = runCatching {
-        val rawVideoFile = File(tempDir, "ojo_temp_vid_$token.bin").also { tempFiles += it }
-        val videoOk = downloadToFile(okHttpClient, liveVideoUrl, rawVideoFile)
-        if (!videoOk || !isIsoBmff(rawVideoFile)) {
-            OjoAppLogger.w(TAG, "实况伴生视频下载失败或非 ISO-BMFF 容器: $liveVideoUrl")
+        val rawVideoFile = resolveOrDownloadLiveVideoBlocking(
+            context = context,
+            liveVideoUrl = liveVideoUrl,
+            okHttpClient = okHttpClient,
+            cachedVideoFile = cachedLiveVideoFile,
+        )
+        if (rawVideoFile == null || !isIsoBmff(rawVideoFile)) {
+            OjoAppLogger.w(TAG, "实况伴生视频下载失败或非 ISO-BMFF 容器: host=${sanitizeUrlHost(liveVideoUrl)}")
             return null
         }
 
@@ -342,7 +450,11 @@ object OjoMediaSaveManager {
         val jpegFile = ensureJpeg(rawImageFile, jpegTemp)
 
         val remuxedMp4 = File(tempDir, "ojo_temp_remux_$token.mp4").also { tempFiles += it }
-        val finalMp4File = prepareMp4(rawVideoFile, remuxedMp4)
+        val finalMp4File = runCatching {
+            prepareMp4(rawVideoFile, remuxedMp4)
+        }.onFailure { err ->
+            OjoAppLogger.w(TAG, "实况视频重封装 MP4 失败，尝试直接使用原视频流: ${err.message}")
+        }.getOrElse { rawVideoFile }
         val videoLength = finalMp4File.length()
         if (videoLength <= 0L) {
             OjoAppLogger.w(TAG, "重封装后伴生 MP4 为空")
@@ -502,6 +614,189 @@ object OjoMediaSaveManager {
             }
         }
     }.getOrNull()
+
+    private data class LiveVideoDownloadAttempt(
+        val success: Boolean,
+        val httpCode: Int = 0,
+        val invalidHeader: Boolean = false,
+    )
+
+    private fun resolveOrDownloadLiveVideoBlocking(
+        context: Context,
+        liveVideoUrl: String,
+        okHttpClient: OkHttpClient,
+        cachedVideoFile: File? = null,
+    ): File? {
+        val trimmed = liveVideoUrl.trim()
+        if (trimmed.isBlank()) return null
+
+        if (cachedVideoFile != null && cachedVideoFile.isFile && cachedVideoFile.length() > 256L) {
+            if (isIsoBmff(cachedVideoFile)) {
+                OjoAppLogger.d(TAG, "复用看图器已缓存的实况视频文件 (${cachedVideoFile.length()}B)")
+                return cachedVideoFile
+            }
+        }
+
+        val cacheFile = liveVideoCacheFile(context, trimmed)
+        if (cacheFile.isFile && cacheFile.length() > 256L) {
+            if (isIsoBmff(cacheFile)) {
+                OjoAppLogger.d(TAG, "命中本地实况视频缓存 (${cacheFile.length()}B)")
+                return cacheFile
+            }
+            runCatching { cacheFile.delete() }
+        }
+
+        val candidates = buildRefreshableLiveVideoUrls(trimmed)
+        if (candidates.isEmpty()) return null
+
+        candidates.forEachIndexed { index, candidate ->
+            val attempt = downloadIsoBmffVideoToFile(okHttpClient, candidate, cacheFile)
+            if (attempt.success) {
+                if (index > 0) {
+                    OjoAppLogger.i(
+                        TAG,
+                        "实况视频经 video.weibo.com/media/play 重签成功 (attempt=${index + 1}, host=${sanitizeUrlHost(candidate)})",
+                    )
+                }
+                return cacheFile
+            }
+            if (attempt.httpCode == 403 && index + 1 < candidates.size) {
+                OjoAppLogger.w(
+                    TAG,
+                    "实况视频返回 403 签名可能已过期，自动切换重签候选 (host=${sanitizeUrlHost(candidate)})",
+                )
+            } else if (attempt.invalidHeader) {
+                OjoAppLogger.w(
+                    TAG,
+                    "实况视频响应头未通过 ISO-BMFF(ftyp) 校验，已拒绝缓存 (http=${attempt.httpCode}, host=${sanitizeUrlHost(candidate)})",
+                )
+            }
+        }
+        return null
+    }
+
+    private fun downloadIsoBmffVideoToFile(
+        client: OkHttpClient,
+        url: String,
+        target: File,
+    ): LiveVideoDownloadAttempt {
+        val partFile = File(target.parentFile, "${target.name}.${System.nanoTime()}.part")
+        return try {
+            val request = Request.Builder()
+                .url(url)
+                .header("Referer", WeiboHttpClient.MOBILE_ORIGIN_REFERER)
+                .header("User-Agent", WeiboHttpClient.MOBILE_USER_AGENT)
+                .get()
+                .build()
+            client.newCall(request).execute().use { response ->
+                val code = response.code
+                if (!response.isSuccessful) {
+                    return LiveVideoDownloadAttempt(success = false, httpCode = code)
+                }
+                val body = response.body ?: return LiveVideoDownloadAttempt(success = false, httpCode = code)
+                body.byteStream().use { input ->
+                    val header = ByteArray(12)
+                    var headerRead = 0
+                    while (headerRead < header.size) {
+                        val n = input.read(header, headerRead, header.size - headerRead)
+                        if (n <= 0) break
+                        headerRead += n
+                    }
+                    if (!isIsoBmffBytes(header, headerRead)) {
+                        return LiveVideoDownloadAttempt(
+                            success = false,
+                            httpCode = code,
+                            invalidHeader = true,
+                        )
+                    }
+                    target.parentFile?.mkdirs()
+                    BufferedOutputStream(FileOutputStream(partFile)).use { out ->
+                        out.write(header, 0, headerRead)
+                        val buffer = ByteArray(64 * 1024)
+                        while (true) {
+                            val read = input.read(buffer)
+                            if (read <= 0) break
+                            out.write(buffer, 0, read)
+                        }
+                        out.flush()
+                    }
+                }
+                if (!partFile.isFile || partFile.length() <= 256L || !isIsoBmff(partFile)) {
+                    return LiveVideoDownloadAttempt(success = false, httpCode = code, invalidHeader = true)
+                }
+                if (target.exists()) target.delete()
+                val committed = partFile.renameTo(target) || runCatching {
+                    partFile.copyTo(target, overwrite = true)
+                    partFile.delete()
+                    true
+                }.getOrDefault(false)
+                LiveVideoDownloadAttempt(success = committed && target.isFile, httpCode = code)
+            }
+        } catch (err: Throwable) {
+            OjoAppLogger.d(TAG, "实况视频下载失败(host=${sanitizeUrlHost(url)}): ${err.message}")
+            LiveVideoDownloadAttempt(success = false)
+        } finally {
+            runCatching { if (partFile.exists()) partFile.delete() }
+        }
+    }
+
+    private fun liveVideoCacheFile(context: Context, liveVideoUrl: String): File {
+        val dir = File(File(context.applicationContext.cacheDir, TEMP_DIR_NAME), LIVE_CACHE_SUBDIR)
+            .apply { mkdirs() }
+        val key = canonicalLiveCacheKey(liveVideoUrl)
+        val digest = MessageDigest.getInstance("SHA-256")
+            .digest(key.toByteArray(StandardCharsets.UTF_8))
+        val hex = digest.take(16).joinToString("") { String.format(Locale.ROOT, "%02x", it) }
+        return File(dir, "live_$hex.mov")
+    }
+
+    private fun canonicalLiveCacheKey(rawUrl: String): String {
+        val normalized = upgradeWeiboMediaScheme(rawUrl.trim())
+        val inner = if (normalized.contains("livephoto=", ignoreCase = true)) {
+            val param = normalized.substringAfter("livephoto=").substringBefore('&')
+            runCatching { URLDecoder.decode(param, "UTF-8") }.getOrDefault(param)
+        } else {
+            normalized
+        }
+        return upgradeWeiboMediaScheme(inner)
+            .substringBefore('?')
+            .substringBefore('#')
+            .lowercase(Locale.ROOT)
+    }
+
+    private fun upgradeWeiboMediaScheme(url: String): String {
+        val trimmed = url.trim()
+        if (trimmed.isBlank()) return ""
+        val absolute = if (trimmed.startsWith("//")) "https:$trimmed" else trimmed
+        if (!absolute.startsWith("http://", ignoreCase = true)) return absolute
+        val host = absolute.substringAfter("://").substringBefore('/').substringBefore(':').lowercase(Locale.ROOT)
+        return if (
+            host.endsWith("sinaimg.cn") ||
+            host.endsWith("sinaimg.com") ||
+            host.endsWith("weibo.com") ||
+            host.endsWith("weibo.cn") ||
+            host.endsWith("weibocdn.com")
+        ) {
+            "https://" + absolute.substring("http://".length)
+        } else {
+            absolute
+        }
+    }
+
+    private fun sanitizeUrlHost(url: String): String {
+        val clean = url.trim().substringBefore('?').substringBefore('#')
+        val host = clean.substringAfter("://", missingDelimiterValue = clean)
+            .substringBefore('/')
+            .trim()
+        return OjoAppLogger.redact(host.ifBlank { "unknown" })
+    }
+
+    private fun isIsoBmffBytes(bytes: ByteArray, length: Int = bytes.size): Boolean =
+        length >= 12 &&
+            bytes[4] == FTYP_BYTES[0] &&
+            bytes[5] == FTYP_BYTES[1] &&
+            bytes[6] == FTYP_BYTES[2] &&
+            bytes[7] == FTYP_BYTES[3]
 
     private fun downloadFirstAvailable(
         client: OkHttpClient,
@@ -801,7 +1096,16 @@ object OjoMediaSaveManager {
             (audioMime == null || audioMime in mp4PassthroughAudioMimes)
         if (alreadyCleanMp4) return input
 
-        remuxToMp4(input, output, choice)
+        try {
+            remuxToMp4(input, output, choice, includeAudio = true)
+        } catch (err: Throwable) {
+            if (choice.audioIndex != null) {
+                OjoAppLogger.w(TAG, "带音轨重封装失败，降级为纯视频轨重封装: ${err.message}")
+                remuxToMp4(input, output, choice, includeAudio = false)
+            } else {
+                throw err
+            }
+        }
         check(output.isFile && output.length() > 0L && isIsoBmff(output)) {
             "重封装后的实况 MP4 不可用"
         }
@@ -857,12 +1161,23 @@ object OjoMediaSaveManager {
         }
     }
 
-    private fun remuxToMp4(input: File, output: File, choice: TrackChoice) {
-        val audioMime = choice.audioFormat?.getString(MediaFormat.KEY_MIME)
-        val passthroughAudio = audioMime != null && audioMime in mp4PassthroughAudioMimes
-        val encodedAudio = if (!passthroughAudio && choice.audioIndex != null && choice.audioFormat != null) {
+    private fun remuxToMp4(
+        input: File,
+        output: File,
+        choice: TrackChoice,
+        includeAudio: Boolean = true,
+    ) {
+        output.parentFile?.mkdirs()
+        if (output.exists()) output.delete()
+
+        val audioFormat = if (includeAudio) choice.audioFormat else null
+        val audioMime = audioFormat?.getString(MediaFormat.KEY_MIME)
+        val passthroughAudio = includeAudio &&
+            audioMime != null &&
+            audioMime in mp4PassthroughAudioMimes
+        val encodedAudio = if (includeAudio && !passthroughAudio && choice.audioIndex != null && audioFormat != null) {
             runCatching {
-                encodePcmAudioToAac(input, choice.audioIndex, choice.audioFormat)
+                encodePcmAudioToAac(input, choice.audioIndex, audioFormat)
             }.onFailure { err ->
                 OjoAppLogger.d(TAG, "PCM 音频转码 AAC 跳过: ${err.message}")
             }.getOrNull()
@@ -893,8 +1208,8 @@ object OjoMediaSaveManager {
             val outVideoTrack = muxer.addTrack(choice.videoFormat)
             trackMap[choice.videoIndex] = outVideoTrack
 
-            if (passthroughAudio && choice.audioIndex != null && choice.audioFormat != null) {
-                val outAudioTrack = muxer.addTrack(choice.audioFormat)
+            if (passthroughAudio && choice.audioIndex != null && audioFormat != null) {
+                val outAudioTrack = muxer.addTrack(audioFormat)
                 trackMap[choice.audioIndex] = outAudioTrack
             }
 

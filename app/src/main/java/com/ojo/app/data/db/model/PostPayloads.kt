@@ -127,4 +127,8 @@ data class RetweetedPostPayload(
     val commentsCount: Int = 0,
     val attitudesCount: Int = 0,
     val webUrl: String = "",
-)
+    val expectedPicCount: Int = 0,
+) {
+    val hasIncompletePictures: Boolean
+        get() = expectedPicCount > media.count { it.type != MediaType.VIDEO }
+}

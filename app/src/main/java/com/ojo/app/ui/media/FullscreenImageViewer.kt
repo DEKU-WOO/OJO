@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.graphics.Color as AndroidColor
 import android.graphics.drawable.ColorDrawable
+import android.net.Uri
 import android.os.Build
 import android.view.ViewGroup
 import android.view.WindowManager
@@ -57,6 +58,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -92,6 +94,7 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
@@ -120,6 +123,7 @@ import me.saket.telephoto.zoomable.coil3.ZoomableAsyncImage
 import me.saket.telephoto.zoomable.rememberZoomableImageState
 import me.saket.telephoto.zoomable.rememberZoomableState
 import okhttp3.OkHttpClient
+import java.io.File
 import kotlin.math.abs
 
 data class ImageViewerRequest(
@@ -172,6 +176,7 @@ fun FullscreenImageViewer(
     // Live photo playback request token: set to page index to play
     var activeLivePlayPage by remember { mutableStateOf<Int?>(null) }
     var livePlayTriggerSeq by remember { mutableIntStateOf(0) }
+    val cachedLiveVideos = remember { mutableStateMapOf<String, File>() }
 
     // Drag-to-dismiss state (downward only, never upward)
     val dragOffsetY = remember { Animatable(0f) }
@@ -384,6 +389,14 @@ fun FullscreenImageViewer(
             ViewerImagePage(
                 media = media,
                 imageLoader = imageLoader,
+                okHttpClient = okHttpClient,
+                cachedLiveVideoFile = cachedLiveVideos[media.livePhotoVideoUrl.trim()],
+                onLiveVideoCached = { file ->
+                    val key = media.livePhotoVideoUrl.trim()
+                    if (key.isNotBlank()) {
+                        cachedLiveVideos[key] = file
+                    }
+                },
                 isCurrentPage = isCurrentPage,
                 isLivePlaying = playLiveNow,
                 livePlayTriggerSeq = if (playLiveNow) livePlayTriggerSeq else 0,
@@ -588,6 +601,7 @@ fun FullscreenImageViewer(
                                             onProgress = { cur, total ->
                                                 savingProgressText = "正在保存 $cur/$total…"
                                             },
+                                            cachedLiveVideoFiles = cachedLiveVideos.toMap(),
                                         )
                                         isSavingAll = false
                                         savingProgressText = null
@@ -639,7 +653,14 @@ fun FullscreenImageViewer(
                                     if (target.type == MediaType.LIVE_PHOTO && target.livePhotoVideoUrl.isNotBlank()) {
                                         showToast("正在封装实况动态照片…")
                                     }
-                                    when (val result = OjoMediaSaveManager.saveMedia(context, target, okHttpClient)) {
+                                    when (
+                                        val result = OjoMediaSaveManager.saveMedia(
+                                            context = context,
+                                            item = target,
+                                            okHttpClient = okHttpClient,
+                                            cachedLiveVideoFile = cachedLiveVideos[target.livePhotoVideoUrl.trim()],
+                                        )
+                                    ) {
                                         is MediaSaveResult.Success -> {
                                             showToast(
                                                 result.notice ?: if (result.savedAsMotionPhoto) {
@@ -687,7 +708,14 @@ fun FullscreenImageViewer(
                                     if (target.type == MediaType.LIVE_PHOTO && target.livePhotoVideoUrl.isNotBlank()) {
                                         showToast("正在封装实况动态照片…")
                                     }
-                                    when (val result = OjoMediaSaveManager.saveMedia(context, target, okHttpClient)) {
+                                    when (
+                                        val result = OjoMediaSaveManager.saveMedia(
+                                            context = context,
+                                            item = target,
+                                            okHttpClient = okHttpClient,
+                                            cachedLiveVideoFile = cachedLiveVideos[target.livePhotoVideoUrl.trim()],
+                                        )
+                                    ) {
                                         is MediaSaveResult.Success -> {
                                             showToast(
                                                 result.notice ?: if (result.savedAsMotionPhoto) {
@@ -743,6 +771,9 @@ fun FullscreenImageViewer(
 private fun ViewerImagePage(
     media: PostMediaItem,
     imageLoader: coil3.ImageLoader,
+    okHttpClient: OkHttpClient,
+    cachedLiveVideoFile: File?,
+    onLiveVideoCached: (File) -> Unit,
     isCurrentPage: Boolean,
     isLivePlaying: Boolean,
     livePlayTriggerSeq: Int,
@@ -802,6 +833,26 @@ private fun ViewerImagePage(
     LaunchedEffect(isCurrentPage, isZoomed) {
         if (isCurrentPage) {
             onZoomedChange(isZoomed)
+        }
+    }
+
+    // Pre-download & validate (ftyp) Live Photo video for the active page so playback & saving reuse it
+    LaunchedEffect(isCurrentPage, media.type, media.livePhotoVideoUrl) {
+        val liveUrl = media.livePhotoVideoUrl.trim()
+        if (isCurrentPage &&
+            media.type == MediaType.LIVE_PHOTO &&
+            liveUrl.isNotBlank() &&
+            (cachedLiveVideoFile == null || !cachedLiveVideoFile.isFile)
+        ) {
+            val resolved = OjoMediaSaveManager.resolveOrDownloadLiveVideo(
+                context = context,
+                liveVideoUrl = liveUrl,
+                okHttpClient = okHttpClient,
+                cachedVideoFile = cachedLiveVideoFile,
+            )
+            if (resolved != null) {
+                onLiveVideoCached(resolved)
+            }
         }
     }
 
@@ -867,6 +918,9 @@ private fun ViewerImagePage(
         if (isLivePlaying && media.livePhotoVideoUrl.isNotBlank()) {
             LivePhotoVideoOverlay(
                 videoUrl = media.livePhotoVideoUrl,
+                okHttpClient = okHttpClient,
+                cachedVideoFile = cachedLiveVideoFile,
+                onVideoCached = onLiveVideoCached,
                 triggerSeq = livePlayTriggerSeq,
                 onTap = onSingleTap,
                 onPlaybackEnded = onLivePlaybackEnded,
@@ -880,6 +934,9 @@ private fun ViewerImagePage(
 @Composable
 private fun LivePhotoVideoOverlay(
     videoUrl: String,
+    okHttpClient: OkHttpClient,
+    cachedVideoFile: File?,
+    onVideoCached: (File) -> Unit,
     triggerSeq: Int,
     onTap: () -> Unit,
     onPlaybackEnded: () -> Unit,
@@ -889,6 +946,8 @@ private fun LivePhotoVideoOverlay(
     val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
     var firstFrameRendered by remember(videoUrl, triggerSeq) { mutableStateOf(false) }
     val latestEnded by rememberUpdatedState(onPlaybackEnded)
+    val latestCachedFile by rememberUpdatedState(cachedVideoFile)
+    val latestOnVideoCached by rememberUpdatedState(onVideoCached)
 
     val player = remember(videoUrl) {
         val httpFactory = DefaultHttpDataSource.Factory()
@@ -897,9 +956,10 @@ private fun LivePhotoVideoOverlay(
                 mapOf("Referer" to WeiboHttpClient.MOBILE_ORIGIN_REFERER),
             )
             .setAllowCrossProtocolRedirects(true)
+        val dataSourceFactory = DefaultDataSource.Factory(context, httpFactory)
 
         ExoPlayer.Builder(context)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(httpFactory))
+            .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
             .build()
             .apply {
                 repeatMode = Player.REPEAT_MODE_OFF
@@ -936,7 +996,18 @@ private fun LivePhotoVideoOverlay(
 
     LaunchedEffect(player, videoUrl, triggerSeq) {
         firstFrameRendered = false
-        player.setMediaItem(MediaItem.fromUri(videoUrl))
+        val localFile = latestCachedFile?.takeIf { it.isFile }
+            ?: OjoMediaSaveManager.resolveOrDownloadLiveVideo(
+                context = context,
+                liveVideoUrl = videoUrl,
+                okHttpClient = okHttpClient,
+            )?.also { latestOnVideoCached(it) }
+        val mediaItem = if (localFile != null && localFile.isFile) {
+            MediaItem.fromUri(Uri.fromFile(localFile))
+        } else {
+            MediaItem.fromUri(OjoMediaSaveManager.normalizeLivePlayUrl(videoUrl).ifBlank { videoUrl })
+        }
+        player.setMediaItem(mediaItem)
         player.prepare()
         player.seekTo(0L)
         player.playWhenReady = true

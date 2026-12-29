@@ -25,6 +25,7 @@ import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import java.util.Collections
 import java.util.Locale
 
 data class ParsedFeedPage(
@@ -62,6 +63,82 @@ object WeiboFeedParser {
     private val json = Json {
         ignoreUnknownKeys = true
         encodeDefaults = false
+    }
+
+    private const val MAX_INCOMPLETE_PIC_TRACKED = 1500
+    private val incompletePicturePostIds: MutableSet<String> =
+        Collections.synchronizedSet(LinkedHashSet())
+
+    private fun recordIncompletePictureState(postId: String, incomplete: Boolean) {
+        if (postId.isBlank()) return
+        synchronized(incompletePicturePostIds) {
+            if (incomplete) {
+                incompletePicturePostIds.add(postId)
+                if (incompletePicturePostIds.size > MAX_INCOMPLETE_PIC_TRACKED) {
+                    val iterator = incompletePicturePostIds.iterator()
+                    if (iterator.hasNext()) {
+                        iterator.next()
+                        iterator.remove()
+                    }
+                }
+            } else {
+                incompletePicturePostIds.remove(postId)
+            }
+        }
+    }
+
+    /**
+     * Returns true when a raw status JSON declares more pictures (`pic_num`) than currently parsed,
+     * checking both the top-level post and any nested `retweeted_status` recursively.
+     */
+    fun needsCompletePictures(raw: JsonObject): Boolean {
+        val picNum = raw.intValue("pic_num") ?: 0
+        if (picNum > 0) {
+            val parsedImageCount = parseImageMediaList(raw).size
+            if (picNum > parsedImageCount) return true
+        }
+        val retweeted = raw["retweeted_status"] as? JsonObject
+        if (retweeted != null && needsCompletePictures(retweeted)) {
+            return true
+        }
+        return false
+    }
+
+    /**
+     * Checks whether a cached/parsed [PostEntity] is known to have truncated images
+     * (either on the main post or on its embedded retweeted post).
+     */
+    fun isPostMissingPictures(post: PostEntity): Boolean {
+        if (post.id in incompletePicturePostIds) return true
+        val rawRt = post.retweetedJson?.takeIf { it.isNotBlank() } ?: return false
+        val rt = runCatching { json.decodeFromString<RetweetedPostPayload>(rawRt) }.getOrNull()
+        return rt?.hasIncompletePictures == true
+    }
+
+    fun markPostPicturesComplete(postId: String) {
+        if (postId.isNotBlank()) {
+            incompletePicturePostIds.remove(postId)
+        }
+    }
+
+    /**
+     * Parses complete high-resolution image items from a desktop `ajax/statuses/show` status object
+     * by mapping `pic_ids` against `pic_infos` (preferring `largest` -> `original` -> `large`).
+     */
+    fun parseDesktopPicturesByPicIds(raw: JsonObject): List<PostMediaItem> {
+        val picInfos = raw["pic_infos"] as? JsonObject
+        if (picInfos != null && picInfos.isNotEmpty()) {
+            val orderedIds = (raw["pic_ids"] as? JsonArray)
+                ?.mapNotNull { (it as? JsonPrimitive)?.content?.trim()?.takeIf { s -> s.isNotBlank() && s != "null" } }
+                ?.takeIf { it.isNotEmpty() }
+                ?: picInfos.keys.toList()
+            val mapped = orderedIds.mapNotNull { pid ->
+                val info = picInfos[pid] as? JsonObject ?: return@mapNotNull null
+                buildMediaItemFromPicInfo(info)
+            }
+            if (mapped.isNotEmpty()) return mapped
+        }
+        return parseImageMediaList(raw)
     }
 
     private val weiboDateRegex = Regex("^[A-Za-z]{3}\\s+[A-Za-z]{3}\\s+\\d{1,2}\\s+\\d{2}:\\d{2}:\\d{2}\\s+[+-]\\d{4}\\s+\\d{4}$")
@@ -718,6 +795,8 @@ object WeiboFeedParser {
 
         val mediaList = parseMediaList(raw)
         val hasVideo = mediaList.any { it.type == MediaType.VIDEO }
+        val parsedImageCount = mediaList.count { it.type != MediaType.VIDEO }
+        val declaredPicNum = raw.intValue("pic_num") ?: 0
 
         val rawTextHtml = raw.str("text").ifBlank { raw.str("text_raw") }
         val textHtml = WeiboWebLinkHelper.enrichHtmlWithUrlStruct(
@@ -739,6 +818,9 @@ object WeiboFeedParser {
         val source = htmlToPlainText(raw.str("source"))
 
         val retweetedPayload = (raw["retweeted_status"] as? JsonObject)?.let(::parseRetweeted)
+        val hasIncompletePics = declaredPicNum > parsedImageCount ||
+            (retweetedPayload?.hasIncompletePictures == true)
+        recordIncompletePictureState(id, hasIncompletePics)
 
         val bid = raw.str("bid", "mblogid")
         val webUrl = raw.str("scheme", "url")
@@ -785,6 +867,7 @@ object WeiboFeedParser {
         val authorName = user?.str("screen_name", "name")?.trim().orEmpty().ifBlank { "原微博作者" }
         val rtMedia = parseMediaList(raw)
         val rtHasVideo = rtMedia.any { it.type == MediaType.VIDEO }
+        val rtPicNum = raw.intValue("pic_num") ?: 0
         val rawTextHtml = raw.str("text").ifBlank { raw.str("text_raw") }
         val textHtml = WeiboWebLinkHelper.enrichHtmlWithUrlStruct(
             rawHtml = rawTextHtml,
@@ -829,43 +912,100 @@ object WeiboFeedParser {
             commentsCount = raw.intValue("comments_count") ?: 0,
             attitudesCount = raw.intValue("attitudes_count", "likes_count") ?: 0,
             webUrl = webUrl,
+            expectedPicCount = rtPicNum,
         )
     }
 
-    private fun parseMediaList(raw: JsonObject): List<PostMediaItem> {
+    private fun firstStaticImageUrl(vararg rawCandidates: String): String {
+        for (candidate in rawCandidates) {
+            val safe = nonVideoImageUrl(normalizeUrl(candidate))
+            if (safe.isNotBlank()) return safe
+        }
+        return ""
+    }
+
+    private fun buildMediaItemFromPicInfo(info: JsonObject): PostMediaItem? {
+        val infoLargest = info["largest"] as? JsonObject
+        val infoOriginal = info["original"] as? JsonObject
+        val infoLarge = info["large"] as? JsonObject
+        val infoMw2000 = info["mw2000"] as? JsonObject
+        val infoBmiddle = info["bmiddle"] as? JsonObject
+        val infoThumb = info["thumbnail"] as? JsonObject
+
+        val rawBmiddle = firstStaticImageUrl(
+            infoBmiddle?.str("url").orEmpty(),
+            infoLarge?.str("url").orEmpty(),
+            infoOriginal?.str("url").orEmpty(),
+            infoLargest?.str("url").orEmpty(),
+            infoThumb?.str("url").orEmpty(),
+        )
+        val large = firstStaticImageUrl(
+            infoLargest?.str("url").orEmpty(),
+            infoOriginal?.str("url").orEmpty(),
+            infoLarge?.str("url").orEmpty(),
+            infoMw2000?.str("url").orEmpty(),
+        ).ifBlank { upgradeSinaImageToLarge(rawBmiddle) }
+        val mw1024Url = upgradeSinaImageToMw1024(rawBmiddle.ifBlank { large })
+        val thumb = firstStaticImageUrl(infoThumb?.str("url").orEmpty(), rawBmiddle)
+        val liveVideo = normalizeUrl(info.str("video", "videoSrc", "video_src"))
+        val infoType = info.str("type").lowercase()
+        val mediaType = when {
+            liveVideo.isNotBlank() || infoType == "livephoto" || infoType == "live_photo" -> MediaType.LIVE_PHOTO
+            infoType == "gif" || large.lowercase().contains(".gif") -> MediaType.GIF
+            else -> MediaType.IMAGE
+        }
+        if (rawBmiddle.isBlank() && large.isBlank()) return null
+
+        val sizeSource = infoLargest ?: infoOriginal ?: infoLarge ?: infoBmiddle
+        val width = sizeSource?.intValue("width") ?: infoLarge?.intValue("width") ?: infoBmiddle?.intValue("width") ?: 0
+        val height = sizeSource?.intValue("height") ?: infoLarge?.intValue("height") ?: infoBmiddle?.intValue("height") ?: 0
+        return PostMediaItem(
+            type = mediaType,
+            thumbnailUrl = thumb,
+            bmiddleUrl = mw1024Url.ifBlank { large },
+            fallbackBmiddleUrl = rawBmiddle,
+            largeUrl = large.ifBlank { rawBmiddle },
+            width = width,
+            height = height,
+            livePhotoVideoUrl = liveVideo,
+        )
+    }
+
+    private fun parseImageMediaList(raw: JsonObject): List<PostMediaItem> {
         val items = mutableListOf<PostMediaItem>()
         val picInfos = raw["pic_infos"] as? JsonObject
+        val seenPids = LinkedHashSet<String>()
 
-        fun firstStaticImageUrl(vararg rawCandidates: String): String {
-            for (candidate in rawCandidates) {
-                val safe = nonVideoImageUrl(normalizeUrl(candidate))
-                if (safe.isNotBlank()) return safe
-            }
-            return ""
-        }
-
-        // 1) Images / GIFs / LivePhotos from `pics`
+        // 1) Images / GIFs / LivePhotos from `pics` (enriched with `pic_infos` preferring largest/original/large)
         val pics = raw["pics"] as? JsonArray
         pics?.forEach { el ->
             val pic = el as? JsonObject ?: return@forEach
-            val pid = pic.str("pid")
+            val pid = pic.str("pid", "pic_id")
+            if (pid.isNotBlank()) seenPids.add(pid)
             val picInfo = pid.takeIf { it.isNotBlank() }?.let { picInfos?.get(it) as? JsonObject }
 
+            val picLargestObj = pic["largest"] as? JsonObject
+            val picOriginalObj = pic["original"] as? JsonObject
             val largeObj = pic["large"] as? JsonObject
+            val infoLargestObj = picInfo?.get("largest") as? JsonObject
+            val infoOriginalObj = picInfo?.get("original") as? JsonObject
             val infoLargeObj = picInfo?.get("large") as? JsonObject
             val infoMw2000Obj = picInfo?.get("mw2000") as? JsonObject
-            val infoOriginalObj = picInfo?.get("original") as? JsonObject
             val infoBmiddleObj = picInfo?.get("bmiddle") as? JsonObject
             val infoThumbObj = picInfo?.get("thumbnail") as? JsonObject
 
             val geoObj = largeObj?.get("geo") as? JsonObject
                 ?: pic["geo"] as? JsonObject
                 ?: infoLargeObj?.get("geo") as? JsonObject
-            val width = geoObj?.intValue("width")
+            val width = infoLargestObj?.intValue("width")
+                ?: infoOriginalObj?.intValue("width")
+                ?: geoObj?.intValue("width")
                 ?: infoLargeObj?.intValue("width")
                 ?: infoBmiddleObj?.intValue("width")
                 ?: 0
-            val height = geoObj?.intValue("height")
+            val height = infoLargestObj?.intValue("height")
+                ?: infoOriginalObj?.intValue("height")
+                ?: geoObj?.intValue("height")
                 ?: infoLargeObj?.intValue("height")
                 ?: infoBmiddleObj?.intValue("height")
                 ?: 0
@@ -873,18 +1013,22 @@ object WeiboFeedParser {
             val rawPicUrl = normalizeUrl(pic.str("url", "bmiddle_pic"))
             val rawBmiddle = firstStaticImageUrl(
                 pic.str("url", "bmiddle_pic"),
-                largeObj?.str("url").orEmpty(),
                 infoBmiddleObj?.str("url").orEmpty(),
                 (pic["bmiddle"] as? JsonObject)?.str("url").orEmpty(),
+                largeObj?.str("url").orEmpty(),
                 infoLargeObj?.str("url").orEmpty(),
                 infoOriginalObj?.str("url").orEmpty(),
+                infoLargestObj?.str("url").orEmpty(),
                 infoThumbObj?.str("url").orEmpty(),
             )
             val large = firstStaticImageUrl(
+                infoLargestObj?.str("url").orEmpty(),
+                picLargestObj?.str("url").orEmpty(),
+                infoOriginalObj?.str("url").orEmpty(),
+                picOriginalObj?.str("url").orEmpty(),
                 largeObj?.str("url").orEmpty(),
                 infoLargeObj?.str("url").orEmpty(),
                 infoMw2000Obj?.str("url").orEmpty(),
-                infoOriginalObj?.str("url").orEmpty(),
                 pic.str("original_pic"),
             ).ifBlank { upgradeSinaImageToLarge(rawBmiddle) }
 
@@ -897,7 +1041,7 @@ object WeiboFeedParser {
 
             val liveVideo = normalizeUrl(
                 pic.str("videoSrc", "video_src", "live_photo_url", "video").ifBlank {
-                    picInfo?.str("video").orEmpty()
+                    picInfo?.str("video", "videoSrc", "video_src").orEmpty()
                 }.ifBlank {
                     if (isVideoMediaUrl(rawPicUrl)) rawPicUrl else ""
                 },
@@ -928,52 +1072,27 @@ object WeiboFeedParser {
             }
         }
 
-        // Fallback: if `pics` was absent, reconstruct from `pic_ids` + `pic_infos`
-        if (items.isEmpty() && picInfos != null) {
+        // 2) Complement or reconstruct from `pic_ids` + `pic_infos` (e.g. when `pics` is truncated or absent)
+        if (picInfos != null && picInfos.isNotEmpty()) {
             val picIds = (raw["pic_ids"] as? JsonArray)
-                ?.mapNotNull { (it as? JsonPrimitive)?.content?.trim()?.takeIf(String::isNotBlank) }
+                ?.mapNotNull { (it as? JsonPrimitive)?.content?.trim()?.takeIf { s -> s.isNotBlank() && s != "null" } }
+                ?.takeIf { it.isNotEmpty() }
                 ?: picInfos.keys.toList()
             picIds.forEach { pid ->
+                if (items.isNotEmpty() && pid in seenPids) return@forEach
                 val info = picInfos[pid] as? JsonObject ?: return@forEach
-                val infoBmiddle = info["bmiddle"] as? JsonObject
-                val infoLarge = info["large"] as? JsonObject
-                val infoMw2000 = info["mw2000"] as? JsonObject
-                val infoOriginal = info["original"] as? JsonObject
-                val infoThumb = info["thumbnail"] as? JsonObject
-
-                val rawBmiddle = firstStaticImageUrl(
-                    infoBmiddle?.str("url").orEmpty(),
-                    infoOriginal?.str("url").orEmpty(),
-                    infoLarge?.str("url").orEmpty(),
-                )
-                val large = firstStaticImageUrl(
-                    infoLarge?.str("url").orEmpty(),
-                    infoMw2000?.str("url").orEmpty(),
-                    infoOriginal?.str("url").orEmpty(),
-                ).ifBlank { upgradeSinaImageToLarge(rawBmiddle) }
-                val mw1024Url = upgradeSinaImageToMw1024(rawBmiddle.ifBlank { large })
-                val thumb = firstStaticImageUrl(infoThumb?.str("url").orEmpty(), rawBmiddle)
-                val liveVideo = normalizeUrl(info.str("video"))
-                val infoType = info.str("type").lowercase()
-                val mediaType = when {
-                    liveVideo.isNotBlank() || infoType == "livephoto" || infoType == "live_photo" -> MediaType.LIVE_PHOTO
-                    infoType == "gif" || large.lowercase().contains(".gif") -> MediaType.GIF
-                    else -> MediaType.IMAGE
-                }
-                if (rawBmiddle.isNotBlank() || large.isNotBlank()) {
-                    items += PostMediaItem(
-                        type = mediaType,
-                        thumbnailUrl = thumb,
-                        bmiddleUrl = mw1024Url.ifBlank { large },
-                        fallbackBmiddleUrl = rawBmiddle,
-                        largeUrl = large.ifBlank { rawBmiddle },
-                        width = infoLarge?.intValue("width") ?: infoBmiddle?.intValue("width") ?: 0,
-                        height = infoLarge?.intValue("height") ?: infoBmiddle?.intValue("height") ?: 0,
-                        livePhotoVideoUrl = liveVideo,
-                    )
+                buildMediaItemFromPicInfo(info)?.let {
+                    seenPids.add(pid)
+                    items += it
                 }
             }
         }
+
+        return items
+    }
+
+    private fun parseMediaList(raw: JsonObject): List<PostMediaItem> {
+        val items = parseImageMediaList(raw).toMutableList()
 
         // 2) Video from `page_info`
         val pageInfo = raw["page_info"] as? JsonObject

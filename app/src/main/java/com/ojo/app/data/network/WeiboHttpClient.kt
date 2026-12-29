@@ -1136,7 +1136,10 @@ class WeiboHttpClient(
 
             if (isCaptchaSignal) {
                 val targetCaptchaUrl = redirectUrl.ifBlank { url }
-                OjoAppLogger.w("HTTP", "拦截风控验证 ok=$ok code=$code (${costMs}ms) ${shortUrl(url)} -> $targetCaptchaUrl")
+                OjoAppLogger.w(
+                    "HTTP",
+                    "拦截风控验证 ok=$ok code=$code (${costMs}ms) ${shortUrl(url)} -> ${shortUrl(targetCaptchaUrl)}",
+                )
                 if (allowCaptchaRetry && attempt == 0) {
                     handleCaptchaAndRetry(
                         captchaUrl = targetCaptchaUrl,
@@ -1193,6 +1196,10 @@ class WeiboHttpClient(
 
             CaptchaResult.Cancelled -> {
                 throw WeiboCaptchaRequiredException(captchaUrl, "已取消安全验证")
+            }
+
+            is CaptchaResult.RetryLimitExceeded -> {
+                throw WeiboCaptchaRequiredException(captchaUrl, result.reason)
             }
         }
     }

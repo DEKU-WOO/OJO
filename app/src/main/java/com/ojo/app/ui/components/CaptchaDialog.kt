@@ -1,6 +1,8 @@
 package com.ojo.app.ui.components
 
 import android.annotation.SuppressLint
+import android.graphics.Bitmap
+import android.net.Uri
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
@@ -44,6 +46,7 @@ import com.ojo.app.data.network.CaptchaChallenge
 import com.ojo.app.data.network.WeiboHttpClient
 import com.ojo.app.data.session.SessionStorage
 import com.ojo.app.diagnostics.OjoAppLogger
+import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
 @SuppressLint("SetJavaScriptEnabled")
@@ -187,22 +190,53 @@ fun CaptchaDialog(
                             }
 
                             webViewClient = object : WebViewClient() {
+                                override fun onPageStarted(
+                                    view: WebView?,
+                                    url: String?,
+                                    favicon: Bitmap?,
+                                ) {
+                                    super.onPageStarted(view, url, favicon)
+                                    view?.evaluateJavascript(WEIBO_VERIFY_BRIDGE_SHIM_JS, null)
+                                }
+
                                 override fun shouldOverrideUrlLoading(
                                     view: WebView?,
                                     request: WebResourceRequest?,
                                 ): Boolean {
-                                    val url = request?.url?.toString().orEmpty()
-                                    return !(url.startsWith("http://") || url.startsWith("https://"))
+                                    val url = request?.url?.toString().orEmpty().trim()
+                                    if (url.isBlank()) return true
+                                    if (isWeiboCloseScheme(url)) {
+                                        OjoAppLogger.i(
+                                            "Captcha",
+                                            "安全验证触发关闭协议 (${sanitizeSchemeForLog(url)})，自动收割 Cookie 并恢复请求",
+                                        )
+                                        harvestAndComplete()
+                                        return true
+                                    }
+                                    if (isLoginWeiboAccountScheme(url)) {
+                                        OjoAppLogger.d("Captcha", "拦截 loginWeiboAccount 协议以防验证页白屏")
+                                        return true
+                                    }
+                                    val nestedHttpUrl = extractNestedHttpUrl(url)
+                                    if (nestedHttpUrl != null) {
+                                        view?.loadUrl(nestedHttpUrl)
+                                        return true
+                                    }
+                                    return !(url.startsWith("http://", ignoreCase = true) ||
+                                        url.startsWith("https://", ignoreCase = true))
                                 }
 
                                 override fun onPageFinished(view: WebView?, url: String?) {
                                     super.onPageFinished(view, url)
                                     progress = 100
-                                    val current = url.orEmpty().lowercase()
+                                    view?.evaluateJavascript(WEIBO_VERIFY_BRIDGE_SHIM_JS, null)
+                                    val current = url.orEmpty().trim().lowercase(Locale.ROOT)
+                                    if (current.isBlank() || current == "about:blank") return
                                     val stillOnRiskPage = current.contains("captcha") ||
                                         current.contains("verify") ||
                                         current.contains("security") ||
-                                        current.contains("geetest")
+                                        current.contains("geetest") ||
+                                        current.contains("loginweiboaccount")
                                     val returnedToWeibo = current.contains("m.weibo.cn") ||
                                         current.contains("weibo.com")
                                     if (returnedToWeibo && !stillOnRiskPage) {
@@ -220,3 +254,91 @@ fun CaptchaDialog(
         }
     }
 }
+
+private fun isWeiboCloseScheme(rawUrl: String): Boolean {
+    val trimmed = rawUrl.trim()
+    val lower = trimmed.lowercase(Locale.ROOT)
+    val isWeiboScheme = lower.startsWith("sinaweibo://") || lower.startsWith("weibo://")
+    if (!isWeiboScheme) return false
+    if (lower.startsWith("sinaweibo://browser/close") ||
+        lower.startsWith("sinaweibo://close") ||
+        lower.startsWith("sinaweibo://finish") ||
+        lower.startsWith("weibo://browser/close") ||
+        lower.startsWith("weibo://close") ||
+        lower.startsWith("weibo://finish")
+    ) {
+        return true
+    }
+    val typeParam = runCatching { Uri.parse(trimmed).getQueryParameter("type") }.getOrNull()
+    return typeParam.equals("close", ignoreCase = true)
+}
+
+private fun isLoginWeiboAccountScheme(rawUrl: String): Boolean {
+    val lower = rawUrl.trim().lowercase(Locale.ROOT)
+    val isWeiboScheme = lower.startsWith("sinaweibo://") || lower.startsWith("weibo://")
+    return isWeiboScheme && lower.contains("loginweiboaccount")
+}
+
+private fun extractNestedHttpUrl(rawUrl: String): String? {
+    val trimmed = rawUrl.trim()
+    val lower = trimmed.lowercase(Locale.ROOT)
+    if (!lower.startsWith("sinaweibo://") && !lower.startsWith("weibo://")) return null
+    val uri = runCatching { Uri.parse(trimmed) }.getOrNull() ?: return null
+    for (param in listOf("url", "href", "target")) {
+        val candidate = uri.getQueryParameter(param)?.trim().orEmpty()
+        if (candidate.startsWith("http://", ignoreCase = true) ||
+            candidate.startsWith("https://", ignoreCase = true)
+        ) {
+            return candidate
+        }
+    }
+    return null
+}
+
+private fun sanitizeSchemeForLog(rawUrl: String): String =
+    OjoAppLogger.redact(rawUrl.trim().substringBefore('?').substringBefore('#').take(64))
+
+/**
+ * Lightweight JS bridge shim for Weibo risk-verification pages:
+ * - Returns status 500 for `loginWeiboAccount` probes so pages never stall on a blank screen
+ *   waiting for native client session sync.
+ * - Routes `closeBrowser` / `close` / `closePlatformWebViewHandle` / `dismiss` to `weibo://browser/close`
+ *   so [WebViewClient.shouldOverrideUrlLoading] harvests cookies and dismisses cleanly.
+ */
+private const val WEIBO_VERIFY_BRIDGE_SHIM_JS = """
+(function() {
+  if (window.__ojoCaptchaBridgeInstalled) return;
+  window.__ojoCaptchaBridgeInstalled = true;
+  var closeActions = {
+    closeBrowser: true,
+    close: true,
+    closePlatformWebViewHandle: true,
+    dismiss: true
+  };
+  var orig = window.WeiboJSBridge;
+  var shimInvoke = function(action, params, callback) {
+    var name = (typeof action === 'string') ? action : '';
+    if (name === 'loginWeiboAccount') {
+      if (typeof callback === 'function') {
+        try { callback({ status: 500, result: false }, false); } catch (e) {}
+      }
+      return;
+    }
+    if (closeActions[name]) {
+      if (typeof callback === 'function') {
+        try { callback({ status: 100, result: true }, true); } catch (e) {}
+      }
+      try { window.location.href = 'weibo://browser/close'; } catch (e) {}
+      return;
+    }
+    if (orig && typeof orig.invoke === 'function') {
+      return orig.invoke.apply(orig, arguments);
+    }
+  };
+  if (orig && typeof orig === 'object') {
+    orig.invoke = shimInvoke;
+  } else {
+    window.WeiboJSBridge = { invoke: shimInvoke };
+  }
+})();
+"""
