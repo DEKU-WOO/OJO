@@ -10,7 +10,6 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
@@ -23,8 +22,10 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.layout.Arrangement
@@ -43,21 +44,21 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
-import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.relocation.BringIntoViewRequester
-import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -123,15 +124,19 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventTimeoutCancellationException
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -189,9 +194,12 @@ import com.ojo.app.ui.components.rememberDisplayCornerRadius
 import com.ojo.app.ui.media.LocalFullscreenVideoActive
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
 import kotlin.math.exp
+import kotlin.math.roundToInt
 
 private val DetailJson = Json {
     ignoreUnknownKeys = true
@@ -204,6 +212,25 @@ private data class DetailScrollAnchorSnapshot(
     val firstVisibleItemIndex: Int,
     val firstVisibleItemScrollOffset: Int,
     val headerOffsetPx: Float,
+)
+
+private data class WindowVerticalBounds(
+    val top: Float,
+    val bottom: Float,
+) {
+    val height: Float get() = (bottom - top).coerceAtLeast(0f)
+}
+
+private data class TrackedComposerBounds(
+    val target: InlineComposerTarget,
+    val bounds: WindowVerticalBounds,
+)
+
+private data class ComposerRevealTrigger(
+    val imeBottomPx: Int,
+    val effectiveViewportBottomPx: Int,
+    val composerHeightPx: Int,
+    val contentKey: Any?,
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -234,10 +261,20 @@ fun PostDetailScreen(
     val aiEnabled = LocalAiEnabled.current
     val aiSelectionAskTrigger = LocalAiSelectionAskTrigger.current
 
-    // Dismiss selection toolbar & clear selection immediately on scroll to prevent recycled-item crashes
-    LaunchedEffect(listState.isScrollInProgress) {
-        if (listState.isScrollInProgress) {
-            selectionController.dismissAndClearSelection()
+    // Dismiss selection toolbar & clear selection ONLY on real user drag (never on programmatic bringIntoView / auto-scroll).
+    // While an inline composer is open without an active text-selection toolbar, never steal focus from its text field.
+    val hasDetailInlineComposer by rememberUpdatedState(
+        uiState.inlineComposer?.target?.inFloorSheet == false,
+    )
+    LaunchedEffect(listState) {
+        listState.interactionSource.interactions.collect { interaction ->
+            if (interaction is DragInteraction.Start) {
+                if (selectionController.hasActiveToolbar || !hasDetailInlineComposer) {
+                    selectionController.dismissAndClearSelection()
+                } else {
+                    selectionController.dismissToolbarOnly()
+                }
+            }
         }
     }
 
@@ -681,21 +718,64 @@ fun PostDetailScreen(
 
                 else -> {
                     val activeComposer = uiState.inlineComposer
-                    val postComposerExpanded = activeComposer != null &&
-                        !activeComposer.target.inFloorSheet &&
-                        (activeComposer.target is InlineComposerTarget.PostComment ||
-                            activeComposer.target is InlineComposerTarget.PostRepost)
+                    val activeDetailComposer = activeComposer?.takeIf { !it.target.inFloorSheet }
+                    val latestActiveDetailTarget by rememberUpdatedState(activeDetailComposer?.target)
+                    val postComposerExpanded = activeDetailComposer != null &&
+                        (activeDetailComposer.target is InlineComposerTarget.PostComment ||
+                            activeDetailComposer.target is InlineComposerTarget.PostRepost)
+
+                    var detailListBounds by remember { mutableStateOf<WindowVerticalBounds?>(null) }
+                    var detailTrackedBounds by remember { mutableStateOf<TrackedComposerBounds?>(null) }
+
+                    val detailImeNavBottomPx = WindowInsets.ime
+                        .union(WindowInsets.navigationBars)
+                        .getBottom(density)
+                    val detailBottomInsetDp = with(density) { detailImeNavBottomPx.toDp() }
+                    val fallbackHeaderHeightPx = with(density) { (statusBarTopDp + 56.dp).toPx() }
+                    val statusBarTopPx = with(density) { statusBarTopDp.toPx() }
+
+                    InlineComposerAutoRevealEffect(
+                        listState = listState,
+                        activeTargetKey = activeDetailComposer?.target,
+                        contentChangeKey = activeDetailComposer?.let {
+                            Triple(it.text.length, it.showEmojiPanel, it.selectedImageUri)
+                        },
+                        listBoundsProvider = { detailListBounds },
+                        composerBoundsProvider = {
+                            val currentTarget = latestActiveDetailTarget
+                            if (currentTarget == null) {
+                                null
+                            } else {
+                                detailTrackedBounds?.takeIf { it.target == currentTarget }?.bounds
+                            }
+                        },
+                        topOcclusionPxProvider = {
+                            val effectiveHeader = if (headerHeightPx > 0f) headerHeightPx else fallbackHeaderHeightPx
+                            (effectiveHeader + headerOffsetPx).coerceAtLeast(statusBarTopPx)
+                        },
+                        bottomMarginDp = 16.dp,
+                    )
 
                     LazyColumn(
                         state = listState,
                         modifier = Modifier
                             .fillMaxSize()
+                            .onGloballyPositioned { coords ->
+                                if (coords.isAttached) {
+                                    val top = coords.positionInWindow().y
+                                    detailListBounds = WindowVerticalBounds(
+                                        top = top,
+                                        bottom = top + coords.size.height,
+                                    )
+                                }
+                            }
                             .graphicsLayer {
                                 translationY = pullOffsetAnimatable.value
-                            }
-                            .imePadding()
-                            .navigationBarsPadding(),
-                        contentPadding = PaddingValues(top = listTopPadding, bottom = 28.dp),
+                            },
+                        contentPadding = PaddingValues(
+                            top = listTopPadding,
+                            bottom = detailBottomInsetDp + 24.dp,
+                        ),
                     ) {
                         // Item 0: Post header & body
                         item(key = "detail_post_body_${post.id}") {
@@ -753,9 +833,9 @@ fun PostDetailScreen(
                                     enter = expandVertically(expandFrom = Alignment.Top) + fadeIn(),
                                     exit = shrinkVertically(shrinkTowards = Alignment.Top) + fadeOut(),
                                 ) {
-                                    if (activeComposer != null) {
+                                    if (activeDetailComposer != null) {
                                         InlineComposerCard(
-                                            state = activeComposer,
+                                            state = activeDetailComposer,
                                             onTextFieldChange = viewModel::updateComposerTextField,
                                             onDualCommentChange = viewModel::updateComposerDualComment,
                                             onImageSelected = viewModel::setComposerImage,
@@ -768,6 +848,14 @@ fun PostDetailScreen(
                                                 viewModel.dismissInlineComposer(saveDraft = true)
                                             },
                                             onSubmit = { viewModel.submitInlineComposer(context) },
+                                            onBoundsInWindowChanged = { bounds ->
+                                                if (latestActiveDetailTarget == activeDetailComposer.target) {
+                                                    detailTrackedBounds = TrackedComposerBounds(
+                                                        target = activeDetailComposer.target,
+                                                        bounds = bounds,
+                                                    )
+                                                }
+                                            },
                                             modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
                                         )
                                     }
@@ -876,6 +964,14 @@ fun PostDetailScreen(
                                                     viewModel.dismissInlineComposer(saveDraft = true)
                                                 },
                                                 onComposerSubmit = { viewModel.submitInlineComposer(context) },
+                                                onComposerBoundsInWindowChanged = { target, bounds ->
+                                                    if (latestActiveDetailTarget == target) {
+                                                        detailTrackedBounds = TrackedComposerBounds(
+                                                            target = target,
+                                                            bounds = bounds,
+                                                        )
+                                                    }
+                                                },
                                                 onCommentImageClick = { imageUrl, largeUrl ->
                                                     onOpenImageViewer(
                                                         listOf(
@@ -1062,6 +1158,7 @@ fun PostDetailScreen(
             sheetState = sheetState,
             shape = RoundedCornerShape(topStart = displayCornerRadius, topEnd = displayCornerRadius),
             containerColor = MaterialTheme.colorScheme.surface,
+            contentWindowInsets = { WindowInsets(0, 0, 0, 0) },
         ) {
             BackHandler(enabled = true) {
                 if (floorInlineComposer != null) {
@@ -1697,15 +1794,10 @@ private fun DetailCommentRow(
     onComposerRestoreDraft: () -> Unit,
     onComposerCancel: () -> Unit,
     onComposerSubmit: () -> Unit,
+    onComposerBoundsInWindowChanged: (InlineComposerTarget, WindowVerticalBounds) -> Unit = { _, _ -> },
     onCommentImageClick: (imageUrl: String, largeUrl: String) -> Unit,
 ) {
     val accentColor = MaterialTheme.colorScheme.primary
-    val context = LocalContext.current
-    val density = LocalDensity.current
-    val imeBottomPx = WindowInsets.ime.getBottom(density)
-    val itemBringIntoViewRequester = remember { BringIntoViewRequester() }
-    val composerBringIntoViewRequester = remember { BringIntoViewRequester() }
-
     val onTopicClick = LocalOnTopicClick.current
     val richCommentBody = rememberWeiboRichText(
         text = comment.textPlain,
@@ -1717,31 +1809,9 @@ private fun DetailCommentRow(
         if (comment.source.isNotBlank()) "${comment.createdAtDisplay} · ${comment.source}" else comment.createdAtDisplay
     }
 
-    val isExpanded = inlineComposer != null
-    LaunchedEffect(
-        isExpanded,
-        inlineComposer?.text?.length,
-        inlineComposer?.showEmojiPanel,
-        inlineComposer?.selectedImageUri,
-        imeBottomPx,
-    ) {
-        if (isExpanded) {
-            delay(90)
-            runCatching { itemBringIntoViewRequester.bringIntoView() }
-            runCatching { composerBringIntoViewRequester.bringIntoView() }
-        }
-    }
-
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .bringIntoViewRequester(itemBringIntoViewRequester)
-            .animateContentSize(
-                animationSpec = spring(
-                    dampingRatio = Spring.DampingRatioNoBouncy,
-                    stiffness = Spring.StiffnessMediumLow,
-                ),
-            )
             .then(
                 if (onOpenFloorThread != null) {
                     Modifier.clickable(onClick = onOpenFloorThread)
@@ -1913,9 +1983,10 @@ private fun DetailCommentRow(
                         onRestoreDraft = onComposerRestoreDraft,
                         onCancel = onComposerCancel,
                         onSubmit = onComposerSubmit,
-                        modifier = Modifier
-                            .padding(top = 8.dp)
-                            .bringIntoViewRequester(composerBringIntoViewRequester),
+                        onBoundsInWindowChanged = { bounds ->
+                            onComposerBoundsInWindowChanged(inlineComposer.target, bounds)
+                        },
+                        modifier = Modifier.padding(top = 8.dp),
                     )
                 }
             }
@@ -2088,13 +2159,12 @@ private fun InlineComposerCard(
     onRestoreDraft: () -> Unit,
     onCancel: () -> Unit,
     onSubmit: () -> Unit,
+    onBoundsInWindowChanged: (WindowVerticalBounds) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val focusRequester = remember { FocusRequester() }
     val keyboardController = LocalSoftwareKeyboardController.current
-    val density = LocalDensity.current
-    val imeBottomPx = WindowInsets.ime.getBottom(density)
-    val selfBringIntoViewRequester = remember { BringIntoViewRequester() }
+    val latestOnBoundsChanged by rememberUpdatedState(onBoundsInWindowChanged)
     val imagePickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia(),
     ) { uri ->
@@ -2117,25 +2187,27 @@ private fun InlineComposerCard(
     val canSubmit = !state.isSubmitting &&
         (isRepostMode || state.text.isNotBlank() || state.selectedImageUri != null)
 
-    LaunchedEffect(Unit) {
-        delay(60)
-        runCatching { focusRequester.requestFocus() }
-        keyboardController?.show()
-    }
+    var previousShowEmojiPanel by remember(state.target) { mutableStateOf(state.showEmojiPanel) }
 
-    LaunchedEffect(state.showEmojiPanel) {
-        if (state.showEmojiPanel) {
-            keyboardController?.hide()
-        } else {
-            delay(40)
+    LaunchedEffect(state.target) {
+        previousShowEmojiPanel = state.showEmojiPanel
+        withFrameNanos { }
+        if (!state.showEmojiPanel) {
             runCatching { focusRequester.requestFocus() }
             keyboardController?.show()
         }
     }
 
-    LaunchedEffect(state.text.length, state.showEmojiPanel, state.selectedImageUri, imeBottomPx) {
-        delay(60)
-        runCatching { selfBringIntoViewRequester.bringIntoView() }
+    LaunchedEffect(state.showEmojiPanel) {
+        if (state.showEmojiPanel == previousShowEmojiPanel) return@LaunchedEffect
+        previousShowEmojiPanel = state.showEmojiPanel
+        if (state.showEmojiPanel) {
+            keyboardController?.hide()
+        } else {
+            withFrameNanos { }
+            runCatching { focusRequester.requestFocus() }
+            keyboardController?.show()
+        }
     }
 
     Surface(
@@ -2144,7 +2216,17 @@ private fun InlineComposerCard(
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
         modifier = modifier
             .fillMaxWidth()
-            .bringIntoViewRequester(selfBringIntoViewRequester),
+            .onGloballyPositioned { coords ->
+                if (coords.isAttached) {
+                    val top = coords.positionInWindow().y
+                    latestOnBoundsChanged(
+                        WindowVerticalBounds(
+                            top = top,
+                            bottom = top + coords.size.height,
+                        ),
+                    )
+                }
+            },
     ) {
         Column(
             modifier = Modifier
@@ -2476,6 +2558,8 @@ private fun FloorThreadSheetContent(
 ) {
     val listState = rememberLazyListState()
     val floorScope = rememberCoroutineScope()
+    val density = LocalDensity.current
+    val floorView = LocalView.current
     val floorSelectionController = rememberOjoSelectionController()
     val floorSnackbarHostState = remember { SnackbarHostState() }
     var floorHintJob by remember { mutableStateOf<Job?>(null) }
@@ -2483,6 +2567,23 @@ private fun FloorThreadSheetContent(
     val sortedReplies = remember(state.replies, state.sortAscending) { state.sortedReplies }
     val aiEnabled = LocalAiEnabled.current
     val aiSelectionAskTrigger = LocalAiSelectionAskTrigger.current
+    val latestFloorComposerTarget by rememberUpdatedState(inlineComposer?.target)
+    var floorListBounds by remember { mutableStateOf<WindowVerticalBounds?>(null) }
+    var floorTrackedBounds by remember { mutableStateOf<TrackedComposerBounds?>(null) }
+
+    val floorImeNavBottomPx = WindowInsets.ime
+        .union(WindowInsets.navigationBars)
+        .getBottom(density)
+    val floorWindowHeightPx = (floorView.rootView?.height ?: floorView.height).toFloat()
+    val floorUnobstructedBottomPx = if (floorWindowHeightPx > 0f) {
+        (floorWindowHeightPx - floorImeNavBottomPx).coerceAtLeast(0f)
+    } else {
+        Float.MAX_VALUE
+    }
+    val floorListCoveredBottomPx = floorListBounds?.let { bounds ->
+        (bounds.bottom - floorUnobstructedBottomPx).coerceAtLeast(0f)
+    } ?: floorImeNavBottomPx.toFloat()
+    val floorBottomContentPaddingDp = with(density) { floorListCoveredBottomPx.toDp() } + 24.dp
 
     fun showFloorShortHint(msg: String) {
         floorHintJob?.cancel()
@@ -2500,11 +2601,38 @@ private fun FloorThreadSheetContent(
         }
     }
 
-    LaunchedEffect(listState.isScrollInProgress) {
-        if (listState.isScrollInProgress) {
-            floorSelectionController.dismissAndClearSelection()
+    // Dismiss selection toolbar & clear selection ONLY on real user drag (never on programmatic auto-scroll).
+    val hasFloorInlineComposer by rememberUpdatedState(inlineComposer != null)
+    LaunchedEffect(listState) {
+        listState.interactionSource.interactions.collect { interaction ->
+            if (interaction is DragInteraction.Start) {
+                if (floorSelectionController.hasActiveToolbar || !hasFloorInlineComposer) {
+                    floorSelectionController.dismissAndClearSelection()
+                } else {
+                    floorSelectionController.dismissToolbarOnly()
+                }
+            }
         }
     }
+
+    InlineComposerAutoRevealEffect(
+        listState = listState,
+        activeTargetKey = inlineComposer?.target,
+        contentChangeKey = inlineComposer?.let {
+            Triple(it.text.length, it.showEmojiPanel, it.selectedImageUri)
+        },
+        listBoundsProvider = { floorListBounds },
+        composerBoundsProvider = {
+            val currentTarget = latestFloorComposerTarget
+            if (currentTarget == null) {
+                null
+            } else {
+                floorTrackedBounds?.takeIf { it.target == currentTarget }?.bounds
+            }
+        },
+        topOcclusionPxProvider = { 0f },
+        bottomMarginDp = 16.dp,
+    )
 
     val shouldLoadMore by remember(state.replies, state.hasMore) {
         derivedStateOf {
@@ -2530,9 +2658,7 @@ private fun FloorThreadSheetContent(
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .fillMaxHeight(0.84f)
-            .imePadding()
-            .navigationBarsPadding(),
+            .fillMaxHeight(0.84f),
     ) {
     Column(
         modifier = Modifier.fillMaxSize(),
@@ -2584,8 +2710,17 @@ private fun FloorThreadSheetContent(
             state = listState,
             modifier = Modifier
                 .fillMaxWidth()
-                .weight(1f),
-            contentPadding = PaddingValues(bottom = 24.dp),
+                .weight(1f)
+                .onGloballyPositioned { coords ->
+                    if (coords.isAttached) {
+                        val top = coords.positionInWindow().y
+                        floorListBounds = WindowVerticalBounds(
+                            top = top,
+                            bottom = top + coords.size.height,
+                        )
+                    }
+                },
+            contentPadding = PaddingValues(bottom = floorBottomContentPaddingDp),
         ) {
             item(key = "floor_root_${state.rootComment.id}") {
                 val rootComposerExpanded = inlineComposer != null && when (val t = inlineComposer.target) {
@@ -2621,6 +2756,14 @@ private fun FloorThreadSheetContent(
                         onComposerRestoreDraft = onComposerRestoreDraft,
                         onComposerCancel = onComposerCancel,
                         onComposerSubmit = onComposerSubmit,
+                        onComposerBoundsInWindowChanged = { target, bounds ->
+                            if (latestFloorComposerTarget == target) {
+                                floorTrackedBounds = TrackedComposerBounds(
+                                    target = target,
+                                    bounds = bounds,
+                                )
+                            }
+                        },
                         onCommentImageClick = onCommentImageClick,
                     )
                 }
@@ -2679,6 +2822,14 @@ private fun FloorThreadSheetContent(
                             onComposerRestoreDraft = onComposerRestoreDraft,
                             onComposerCancel = onComposerCancel,
                             onComposerSubmit = onComposerSubmit,
+                            onComposerBoundsInWindowChanged = { target, bounds ->
+                                if (latestFloorComposerTarget == target) {
+                                    floorTrackedBounds = TrackedComposerBounds(
+                                        target = target,
+                                        bounds = bounds,
+                                    )
+                                }
+                            },
                             onCommentImageClick = onCommentImageClick,
                         )
                     }
@@ -2699,6 +2850,160 @@ private fun FloorThreadSheetContent(
         OjoSnackbarHost(hostState = floorSnackbarHostState)
     }
     }
+    }
+}
+
+/**
+ * Keeps the active [InlineComposerCard] (including its bottom action bar and breathing margin)
+ * smoothly revealed above the soft keyboard or bottom inset while IME rises, lines wrap,
+ * or the emoji panel toggles, without fighting manual user scrolling.
+ */
+@Composable
+private fun InlineComposerAutoRevealEffect(
+    listState: LazyListState,
+    activeTargetKey: Any?,
+    contentChangeKey: Any?,
+    listBoundsProvider: () -> WindowVerticalBounds?,
+    composerBoundsProvider: () -> WindowVerticalBounds?,
+    topOcclusionPxProvider: () -> Float,
+    bottomMarginDp: Dp = 16.dp,
+) {
+    val density = LocalDensity.current
+    val view = LocalView.current
+    val imeInsets = WindowInsets.ime
+    val navInsets = WindowInsets.navigationBars
+    val latestContentKey by rememberUpdatedState(contentChangeKey)
+    val latestListBoundsProvider by rememberUpdatedState(listBoundsProvider)
+    val latestComposerBoundsProvider by rememberUpdatedState(composerBoundsProvider)
+    val latestTopOcclusionProvider by rememberUpdatedState(topOcclusionPxProvider)
+
+    var userPausedAutoReveal by remember(activeTargetKey) { mutableStateOf(false) }
+
+    LaunchedEffect(listState, activeTargetKey) {
+        if (activeTargetKey == null) return@LaunchedEffect
+        listState.interactionSource.interactions.collect { interaction ->
+            if (interaction is DragInteraction.Start) {
+                userPausedAutoReveal = true
+            }
+        }
+    }
+
+    LaunchedEffect(listState, activeTargetKey) {
+        if (activeTargetKey == null) return@LaunchedEffect
+        val marginPx = with(density) { bottomMarginDp.toPx() }
+        val topBufferPx = with(density) { 8.dp.toPx() }
+        val instantChaseThresholdPx = with(density) { 48.dp.toPx() }
+        var lastImeBottomPx = imeInsets.getBottom(density)
+        var lastContentKey: Any? = latestContentKey
+        var lastComposerHeightPx = 0
+
+        fun computeScrollDelta(): Float {
+            val currentListBounds = latestListBoundsProvider() ?: return 0f
+            val currentComposerBounds = latestComposerBoundsProvider() ?: return 0f
+            if (currentComposerBounds.height <= 0f || !listState.canScrollForward) return 0f
+            val currentImeBottom = imeInsets.getBottom(density)
+            val currentNavBottom = navInsets.getBottom(density)
+            val currentWindowHeight = (view.rootView?.height ?: view.height).toFloat()
+            val currentOcclusionBottom = maxOf(currentImeBottom, currentNavBottom).toFloat()
+            val currentUnobstructedBottom = if (currentWindowHeight > 0f) {
+                (currentWindowHeight - currentOcclusionBottom).coerceAtLeast(currentListBounds.top)
+            } else {
+                (currentListBounds.bottom - currentOcclusionBottom).coerceAtLeast(currentListBounds.top)
+            }
+            val effectiveBottom = minOf(currentListBounds.bottom, currentUnobstructedBottom)
+            val desiredBottom = effectiveBottom - marginPx
+            val overflowBottom = currentComposerBounds.bottom - desiredBottom
+            if (overflowBottom <= 2f) return 0f
+
+            val safeTop = currentListBounds.top +
+                latestTopOcclusionProvider().coerceAtLeast(0f) +
+                topBufferPx
+            val maxUpScroll = (currentComposerBounds.top - safeTop).coerceAtLeast(0f)
+            return overflowBottom.coerceAtMost(maxUpScroll)
+        }
+
+        snapshotFlow {
+            val listBounds = latestListBoundsProvider()
+            val composerBounds = latestComposerBoundsProvider()
+            val imeBottom = imeInsets.getBottom(density)
+            val navBottom = navInsets.getBottom(density)
+            val windowHeight = (view.rootView?.height ?: view.height).toFloat()
+            val occlusionBottom = maxOf(imeBottom, navBottom).toFloat()
+            if (listBounds == null || composerBounds == null || composerBounds.height <= 0f) {
+                null
+            } else {
+                val unobstructedBottom = if (windowHeight > 0f) {
+                    (windowHeight - occlusionBottom).coerceAtLeast(listBounds.top)
+                } else {
+                    (listBounds.bottom - occlusionBottom).coerceAtLeast(listBounds.top)
+                }
+                val effectiveViewportBottom = minOf(listBounds.bottom, unobstructedBottom)
+                ComposerRevealTrigger(
+                    imeBottomPx = imeBottom,
+                    effectiveViewportBottomPx = effectiveViewportBottom.roundToInt(),
+                    composerHeightPx = composerBounds.height.roundToInt(),
+                    contentKey = latestContentKey,
+                )
+            }
+        }
+            .distinctUntilChanged()
+            .collectLatest { trigger ->
+                if (trigger == null) return@collectLatest
+                val imeGrowing = trigger.imeBottomPx > lastImeBottomPx
+                val contentChanged = trigger.contentKey != lastContentKey
+                val composerGrew = trigger.composerHeightPx > lastComposerHeightPx + 2
+                lastImeBottomPx = trigger.imeBottomPx
+                lastContentKey = trigger.contentKey
+                lastComposerHeightPx = trigger.composerHeightPx
+
+                if (imeGrowing || contentChanged || composerGrew) {
+                    userPausedAutoReveal = false
+                }
+                if (userPausedAutoReveal) return@collectLatest
+
+                if (imeGrowing) {
+                    // Chase 120Hz IME rise synchronously on the same frame without lag
+                    val immediateDelta = computeScrollDelta()
+                    if (immediateDelta > 2f) {
+                        listState.scrollBy(immediateDelta)
+                    }
+                    // Final settle pass after contentPadding & layout finish updating
+                    withFrameNanos { }
+                    if (userPausedAutoReveal) return@collectLatest
+                    val settleDelta = computeScrollDelta()
+                    if (settleDelta > 2f) {
+                        if (settleDelta <= instantChaseThresholdPx) {
+                            listState.scrollBy(settleDelta)
+                        } else {
+                            listState.animateScrollBy(
+                                value = settleDelta,
+                                animationSpec = tween(
+                                    durationMillis = 180,
+                                    easing = FastOutSlowInEasing,
+                                ),
+                            )
+                        }
+                    }
+                } else {
+                    // Wait one frame for AnimatedVisibility / line wrap / emoji panel layout to settle
+                    withFrameNanos { }
+                    if (userPausedAutoReveal) return@collectLatest
+                    val scrollDelta = computeScrollDelta()
+                    if (scrollDelta > 2f) {
+                        if (scrollDelta <= instantChaseThresholdPx) {
+                            listState.scrollBy(scrollDelta)
+                        } else {
+                            listState.animateScrollBy(
+                                value = scrollDelta,
+                                animationSpec = tween(
+                                    durationMillis = 180,
+                                    easing = FastOutSlowInEasing,
+                                ),
+                            )
+                        }
+                    }
+                }
+            }
     }
 }
 

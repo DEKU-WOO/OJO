@@ -81,6 +81,14 @@ import kotlin.math.roundToInt
 class OjoSelectionController {
     internal var onHideToolbar: (() -> Unit)? = null
     internal var onClearFocus: (() -> Unit)? = null
+    internal var isToolbarVisibleProvider: (() -> Boolean)? = null
+
+    val hasActiveToolbar: Boolean
+        get() = isToolbarVisibleProvider?.invoke() == true
+
+    fun dismissToolbarOnly() {
+        onHideToolbar?.invoke()
+    }
 
     fun dismissAndClearSelection() {
         onHideToolbar?.invoke()
@@ -242,9 +250,13 @@ fun OjoSelectionToolbarHost(
         controller.onClearFocus = {
             runCatching { focusManager.clearFocus(force = true) }
         }
+        controller.isToolbarVisibleProvider = {
+            activeContextSession != null || legacyMenuState != null
+        }
         onDispose {
             controller.onHideToolbar = null
             controller.onClearFocus = null
+            controller.isToolbarVisibleProvider = null
             dismissMenus()
         }
     }
