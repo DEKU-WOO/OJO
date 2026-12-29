@@ -77,3 +77,7 @@
    - **数据与会话解耦：** 微博与阅读锚点存本地 Room，Cookie 过期重登不丢失阅读位置；下拉刷新采用“原地锚定”不跳顶 + 断层加载（Gap Loading）。
    - **功能边界预留：** 当前不做原生发微博/编辑/删除 UI，但底层保留双域名 Cookie、`st` 令牌及全局变更事件流（`postChanges`），确保未来可直接以独立 `compose` 模块接入。
    - **隐私红线：** 备份导出（本地 SAF JSON / 手动 WebDAV）包含 AI 节点与屏蔽词，但**严禁导出微博登录 Cookie**；绝不把真实 Cookie、API Key 或签名密钥硬编码或提交进 Git 仓库。
+
+---
+
+> 参考仓库动态清单与巡检边界见 [`docs/UPSTREAMS.md`](docs/UPSTREAMS.md)（仅限只读参考，严禁添加为 `git remote`）。
