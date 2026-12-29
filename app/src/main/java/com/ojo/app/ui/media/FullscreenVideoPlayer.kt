@@ -6,11 +6,16 @@ import android.content.ContextWrapper
 import android.content.pm.ActivityInfo
 import android.graphics.Color as AndroidColor
 import android.graphics.drawable.ColorDrawable
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
 import android.media.AudioManager
 import android.os.Build
 import android.os.SystemClock
 import android.provider.Settings
 import android.view.HapticFeedbackConstants
+import android.view.Surface
 import android.view.TextureView
 import android.view.View
 import android.view.ViewConfiguration
@@ -135,6 +140,7 @@ import okhttp3.OkHttpClient
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
+import kotlin.math.sqrt
 
 private val PlayerBgBlack = Color(0xFF000000)
 private val PlayerPurpleBright = Color(0xFFD4B8FF)
@@ -165,6 +171,78 @@ private data class BubbleOption(
     val label: String,
     val valueIndex: Int,
 )
+
+/**
+ * Gravity tilt gate adapted from COBO 75f5884:
+ * When manually locking into landscape (`requireMatchedSideBeforeFlip = true`), waits until
+ * the physical accelerometer sample actually aligns with [initialSide] before arming 180°
+ * debounced flipping, preventing lagged opposite-side sensor events from causing a second flip.
+ */
+private class TiltFlipGate(
+    initialSide: Int,
+    requireMatchedSideBeforeFlip: Boolean,
+) {
+    var currentSide: Int = initialSide
+        private set
+    var baselineConfirmed: Boolean = !requireMatchedSideBeforeFlip || initialSide == 0
+        private set
+    private var pendingSide: Int? = null
+    private var pendingSinceMs: Long = 0L
+
+    fun onSample(
+        observedSide: Int?,
+        nowMs: Long,
+        debounceMs: Long,
+    ): Int? {
+        if (!baselineConfirmed) {
+            if (observedSide != null && observedSide == currentSide) {
+                baselineConfirmed = true
+            }
+            pendingSide = null
+            pendingSinceMs = 0L
+            return null
+        }
+        if (observedSide == null || observedSide == currentSide) {
+            pendingSide = null
+            pendingSinceMs = 0L
+            return null
+        }
+        if (pendingSide != observedSide) {
+            pendingSide = observedSide
+            pendingSinceMs = nowMs
+            return null
+        }
+        if (nowMs - pendingSinceMs >= debounceMs) {
+            currentSide = observedSide
+            pendingSide = null
+            pendingSinceMs = 0L
+            return currentSide
+        }
+        return null
+    }
+}
+
+private fun resolveCurrentWindowLandscapeSide(activity: Activity?): Int? {
+    val rotation = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        activity?.display?.rotation
+    } else {
+        @Suppress("DEPRECATION")
+        activity?.windowManager?.defaultDisplay?.rotation
+    } ?: return null
+    return when (rotation) {
+        Surface.ROTATION_90 -> 1
+        Surface.ROTATION_270 -> -1
+        else -> null
+    }
+}
+
+private fun applyFixedLandscapeSide(activity: Activity?, side: Int) {
+    activity?.requestedOrientation = if (side == -1) {
+        ActivityInfo.SCREEN_ORIENTATION_REVERSE_LANDSCAPE
+    } else {
+        ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+    }
+}
 
 private class CrownHapticController(
     private val view: View,
@@ -275,6 +353,7 @@ fun FullscreenVideoPlayer(
                 fallbackWidth = request.media.width,
                 fallbackHeight = request.media.height,
                 restartIfEnded = true,
+                qualityPolicy = qualityConfig.videoQuality,
             )
         } else {
             OjoPlayerPool.triggerRefreshForMissingStream(
@@ -478,8 +557,10 @@ fun FullscreenVideoPlayer(
     var blindTrackTopY by remember { mutableFloatStateOf(0f) }
     var rootSizePx by remember { mutableStateOf(IntSize.Zero) }
 
-    // Orientation tracking
+    // Orientation tracking with TiltFlipGate (prevents opposite-side sensor double-flip)
     var isLandscapeMode by remember { mutableStateOf(false) }
+    var lockedLandscapeSide by remember { mutableIntStateOf(1) }
+    var manualLandscapeLocked by remember { mutableStateOf(false) }
 
     // Brightness cache
     var currentBrightness by remember {
@@ -540,7 +621,10 @@ fun FullscreenVideoPlayer(
                 val dur = player.duration.takeIf { it > 0L }
                     ?: playerState.durationMs.takeIf { it > 0L }
                     ?: (request.media.videoDurationSeconds * 1000L).coerceAtLeast(0L)
-                val pos = if (!initialBindReady && (player.playbackState == Player.STATE_ENDED ||
+                val pendingSeek = OjoPlayerPool.state.value.pendingSeekPositionMs
+                val pos = if (pendingSeek != null && player.playbackState != Player.STATE_READY) {
+                    pendingSeek
+                } else if (!initialBindReady && (player.playbackState == Player.STATE_ENDED ||
                         (dur > 0L && player.currentPosition >= dur - 300L))
                 ) {
                     0L
@@ -559,14 +643,109 @@ fun FullscreenVideoPlayer(
     var savedPrevOrientation by remember { mutableIntStateOf(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED) }
     var isClosingPlayer by remember { mutableStateOf(false) }
 
+    fun restoreOrientationSynchronously() {
+        val act = activity ?: return
+        val wasLandscape = isLandscapeMode || resolveCurrentWindowLandscapeSide(act) != null
+        isLandscapeMode = false
+        manualLandscapeLocked = false
+        if (savedPrevOrientation != ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED) {
+            act.requestedOrientation = savedPrevOrientation
+        } else if (wasLandscape) {
+            // Synchronously snap back to portrait first so underlying detail screen re-measures cleanly
+            act.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+            val autoRotateOn = runCatching {
+                Settings.System.getInt(
+                    context.contentResolver,
+                    Settings.System.ACCELEROMETER_ROTATION,
+                    0,
+                ) == 1
+            }.getOrDefault(false)
+            val releaseDelayMs = if (autoRotateOn) 450L else 0L
+            act.window?.decorView?.postDelayed(
+                {
+                    if (act.requestedOrientation == ActivityInfo.SCREEN_ORIENTATION_PORTRAIT) {
+                        act.requestedOrientation = savedPrevOrientation
+                    }
+                },
+                releaseDelayMs,
+            )
+        } else {
+            act.requestedOrientation = savedPrevOrientation
+        }
+    }
+
+    // Gravity tilt alignment gate while manually locked in landscape: wait until physical tilt
+    // aligns with lockedLandscapeSide before arming 400ms debounced 180° landscape flipping.
+    DisposableEffect(isLandscapeMode, manualLandscapeLocked, lockedLandscapeSide, isClosingPlayer, activity) {
+        if (!isLandscapeMode || isClosingPlayer) {
+            return@DisposableEffect onDispose {}
+        }
+        val sensorManager = context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
+        val accelerometer = sensorManager?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
+        if (sensorManager == null || accelerometer == null) {
+            return@DisposableEffect onDispose {}
+        }
+        val gate = TiltFlipGate(
+            initialSide = lockedLandscapeSide,
+            requireMatchedSideBeforeFlip = manualLandscapeLocked,
+        )
+        val listener = object : SensorEventListener {
+            override fun onSensorChanged(event: SensorEvent) {
+                val values = event.values
+                if (values.size < 3) return
+                val ax = values[0]
+                val ay = values[1]
+                val az = values[2]
+                val total = sqrt(ax * ax + ay * ay + az * az)
+                val observedSide: Int? = if (total < 3f || abs(az) > 8.6f) {
+                    null
+                } else {
+                    val absAx = abs(ax)
+                    val currentSide = gate.currentSide
+                    if (!gate.baselineConfirmed) {
+                        when {
+                            currentSide == 1 && absAx > abs(ay) * 1.45f && ax > 5.0f -> 1
+                            currentSide == -1 && absAx > abs(ay) * 1.45f && ax < -5.0f -> -1
+                            else -> null
+                        }
+                    } else {
+                        when {
+                            currentSide == 1 && absAx > abs(ay) * 1.55f && ax < -5.5f -> -1
+                            currentSide == -1 && absAx > abs(ay) * 1.55f && ax > 5.5f -> 1
+                            else -> currentSide
+                        }
+                    }
+                }
+                val emitted = gate.onSample(
+                    observedSide = observedSide,
+                    nowMs = SystemClock.uptimeMillis(),
+                    debounceMs = 400L,
+                )
+                if (emitted != null && (emitted == 1 || emitted == -1)) {
+                    lockedLandscapeSide = emitted
+                    manualLandscapeLocked = false
+                    applyFixedLandscapeSide(activity, emitted)
+                }
+            }
+
+            override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
+        }
+        sensorManager.registerListener(listener, accelerometer, SensorManager.SENSOR_DELAY_UI)
+        onDispose {
+            sensorManager.unregisterListener(listener)
+        }
+    }
+
     // Single authoritative system bar synchronization delegated to MainActivity (zero multi-writer races)
     DisposableEffect(activity) {
         savedPrevOrientation = activity?.requestedOrientation ?: ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         onFullscreenSystemBarStateChange(true, !controlsVisible)
         onDispose {
-            activity?.requestedOrientation = savedPrevOrientation
-            OjoPlayerPool.setMuted(true)
-            onFullscreenSystemBarStateChange(false, false)
+            if (!isClosingPlayer) {
+                restoreOrientationSynchronously()
+                OjoPlayerPool.setMuted(true)
+                onFullscreenSystemBarStateChange(false, false)
+            }
         }
     }
 
@@ -578,11 +757,16 @@ fun FullscreenVideoPlayer(
 
     val toggleOrientation: () -> Unit = {
         val nextLandscape = !isLandscapeMode
-        isLandscapeMode = nextLandscape
-        activity?.requestedOrientation = if (nextLandscape) {
-            ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        if (nextLandscape) {
+            val initialSide = resolveCurrentWindowLandscapeSide(activity) ?: 1
+            lockedLandscapeSide = initialSide
+            manualLandscapeLocked = true
+            isLandscapeMode = true
+            applyFixedLandscapeSide(activity, initialSide)
         } else {
-            ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+            isLandscapeMode = false
+            manualLandscapeLocked = false
+            activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
         }
         crownHaptic.rowCross()
         showHud(GestureZone.ORIENTATION, if (nextLandscape) "横屏全屏" else "竖屏模式")
@@ -598,7 +782,7 @@ fun FullscreenVideoPlayer(
         if (!isClosingPlayer) {
             isClosingPlayer = true
             // Restore orientation, system bars & theme icon contrast synchronously BEFORE removing fullscreen
-            activity?.requestedOrientation = savedPrevOrientation
+            restoreOrientationSynchronously()
             OjoPlayerPool.setMuted(true)
             onFullscreenSystemBarStateChange(false, false)
             onDismiss()
@@ -614,6 +798,7 @@ fun FullscreenVideoPlayer(
             bubbleSizePx = IntSize.Zero
         } else if (isLandscapeMode) {
             isLandscapeMode = false
+            manualLandscapeLocked = false
             activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
         } else {
             dismissImmediately()
@@ -692,7 +877,10 @@ fun FullscreenVideoPlayer(
     val onSelectQuality: (Int) -> Unit = { idx ->
         val nextVariant = availableVariants.getOrNull(idx)
         if (nextVariant != null) {
-            OjoPlayerPool.switchVariant(nextVariant)
+            val targetPos = (OjoPlayerPool.currentPlayer?.currentPosition?.takeIf { it > 0L } ?: currentPosMs)
+                .coerceAtLeast(0L)
+            currentPosMs = targetPos
+            OjoPlayerPool.switchVariant(nextVariant, targetPositionMs = targetPos)
             showToast("清晰度切换至 ${nextVariant.label}")
         }
         interactionTick++

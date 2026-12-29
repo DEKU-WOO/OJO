@@ -3,6 +3,7 @@ package com.ojo.app.ui.detail
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.res.Configuration
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -25,6 +26,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
+import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -99,6 +101,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
@@ -120,6 +124,7 @@ import androidx.compose.ui.input.pointer.PointerEventTimeoutCancellationExceptio
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -181,6 +186,7 @@ import com.ojo.app.ui.components.WeiboEmojiScrollGuard
 import com.ojo.app.ui.components.WeiboEmojiText
 import com.ojo.app.ui.components.rememberWeiboRichText
 import com.ojo.app.ui.components.rememberDisplayCornerRadius
+import com.ojo.app.ui.media.LocalFullscreenVideoActive
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -193,6 +199,12 @@ private val DetailJson = Json {
 }
 
 private const val DUAL_MODE_LONG_PRESS_MS = 280L
+
+private data class DetailScrollAnchorSnapshot(
+    val firstVisibleItemIndex: Int,
+    val firstVisibleItemScrollOffset: Int,
+    val headerOffsetPx: Float,
+)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -247,6 +259,97 @@ fun PostDetailScreen(
     val statusBarTopDp = rememberStableStatusBarHeight()
     val headerHeightDp = with(density) { headerHeightPx.toDp() }
     val listTopPadding = if (headerHeightPx > 0f) headerHeightDp else statusBarTopDp + 56.dp
+
+    // Protect detail list scroll anchor across fullscreen video / landscape orientation transitions
+    val isFullscreenVideoActive = LocalFullscreenVideoActive.current
+    val currentOrientation = LocalConfiguration.current.orientation
+    var savedAnchorBeforeFullscreen by remember(postId) {
+        mutableStateOf<DetailScrollAnchorSnapshot?>(null)
+    }
+    var lastPortraitAnchor by remember(postId) {
+        mutableStateOf(DetailScrollAnchorSnapshot(0, 0, 0f))
+    }
+    var wasFullscreenVideoActive by remember(postId) { mutableStateOf(false) }
+    var wasLandscapeOrientation by remember(postId) { mutableStateOf(false) }
+    var userDraggedAfterRestore by remember(postId) { mutableStateOf(false) }
+
+    LaunchedEffect(listState, isFullscreenVideoActive, currentOrientation) {
+        if (!isFullscreenVideoActive &&
+            currentOrientation != Configuration.ORIENTATION_LANDSCAPE &&
+            savedAnchorBeforeFullscreen == null
+        ) {
+            snapshotFlow {
+                DetailScrollAnchorSnapshot(
+                    firstVisibleItemIndex = listState.firstVisibleItemIndex,
+                    firstVisibleItemScrollOffset = listState.firstVisibleItemScrollOffset,
+                    headerOffsetPx = headerOffsetPx,
+                )
+            }.collect { snapshot ->
+                lastPortraitAnchor = snapshot
+            }
+        }
+    }
+
+    LaunchedEffect(listState) {
+        listState.interactionSource.interactions.collect { interaction ->
+            if (interaction is DragInteraction.Start) {
+                userDraggedAfterRestore = true
+                savedAnchorBeforeFullscreen = null
+            }
+        }
+    }
+
+    LaunchedEffect(isFullscreenVideoActive, currentOrientation) {
+        val enteringFullscreen = isFullscreenVideoActive && !wasFullscreenVideoActive
+        val exitingFullscreen = !isFullscreenVideoActive && wasFullscreenVideoActive
+        val enteringLandscape = currentOrientation == Configuration.ORIENTATION_LANDSCAPE && !wasLandscapeOrientation
+        val exitingLandscape = currentOrientation != Configuration.ORIENTATION_LANDSCAPE && wasLandscapeOrientation
+
+        if (enteringFullscreen || (enteringLandscape && !isFullscreenVideoActive)) {
+            if (savedAnchorBeforeFullscreen == null) {
+                savedAnchorBeforeFullscreen = if (currentOrientation != Configuration.ORIENTATION_LANDSCAPE) {
+                    DetailScrollAnchorSnapshot(
+                        firstVisibleItemIndex = listState.firstVisibleItemIndex,
+                        firstVisibleItemScrollOffset = listState.firstVisibleItemScrollOffset,
+                        headerOffsetPx = headerOffsetPx,
+                    )
+                } else {
+                    lastPortraitAnchor
+                }
+            }
+            userDraggedAfterRestore = false
+        }
+
+        wasFullscreenVideoActive = isFullscreenVideoActive
+        wasLandscapeOrientation = currentOrientation == Configuration.ORIENTATION_LANDSCAPE
+
+        val pendingAnchor = savedAnchorBeforeFullscreen
+        if (!isFullscreenVideoActive &&
+            currentOrientation != Configuration.ORIENTATION_LANDSCAPE &&
+            pendingAnchor != null &&
+            (exitingFullscreen || exitingLandscape || !userDraggedAfterRestore)
+        ) {
+            repeat(2) { withFrameNanos { } }
+            if (!userDraggedAfterRestore && !isFullscreenVideoActive) {
+                val totalItems = listState.layoutInfo.totalItemsCount
+                if (totalItems > 0) {
+                    val safeIndex = pendingAnchor.firstVisibleItemIndex.coerceIn(0, totalItems - 1)
+                    val safeOffset = pendingAnchor.firstVisibleItemScrollOffset.coerceAtLeast(0)
+                    if (listState.firstVisibleItemIndex != safeIndex ||
+                        listState.firstVisibleItemScrollOffset != safeOffset
+                    ) {
+                        listState.scrollToItem(safeIndex, safeOffset)
+                    }
+                }
+                headerOffsetPx = if (headerHeightPx > 0f) {
+                    pendingAnchor.headerOffsetPx.coerceIn(-headerHeightPx, 0f)
+                } else {
+                    pendingAnchor.headerOffsetPx.coerceAtMost(0f)
+                }
+            }
+            savedAnchorBeforeFullscreen = null
+        }
+    }
 
     val emojiScrollGuard = remember { WeiboEmojiScrollGuard() }
     val detailHeaderScrollConnection = remember(emojiScrollGuard) {
@@ -454,8 +557,8 @@ fun PostDetailScreen(
             total > 0 && lastVisible >= total - 3
         }
     }
-    LaunchedEffect(shouldLoadMore, uiState.activeTab, uiState.commentSortMode) {
-        if (shouldLoadMore) {
+    LaunchedEffect(shouldLoadMore, uiState.activeTab, uiState.commentSortMode, isFullscreenVideoActive) {
+        if (shouldLoadMore && !isFullscreenVideoActive) {
             viewModel.loadMoreActiveTab()
         }
     }

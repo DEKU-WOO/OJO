@@ -29,11 +29,13 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Locale
 
 data class OjoPlayerState(
@@ -52,6 +54,7 @@ data class OjoPlayerState(
     val videoWidth: Int = 0,
     val videoHeight: Int = 0,
     val errorMessage: String? = null,
+    val pendingSeekPositionMs: Long? = null,
 ) {
     val isLandscapeVideo: Boolean
         get() = videoWidth > 0 && videoHeight > 0 && videoWidth > videoHeight
@@ -67,6 +70,7 @@ data class OjoPlayerState(
 object OjoPlayerPool {
 
     private const val TAG = "PlayerPool"
+    private const val STARTUP_QUALITY_MATCH_TIMEOUT_MS = 900L
     private const val HOST_LOCAL_LIMIT = "locallimit.us.sinaimg.cn"
     private const val HOST_WEIBO_CDN_VIDEO = "f.video.weibocdn.com"
     private const val GENERIC_PLAYBACK_ERROR_MSG = "视频播放失败，请稍后重试"
@@ -96,7 +100,10 @@ object OjoPlayerPool {
     // At most 1 silent auto-refresh per postId per app session to prevent retry loops
     private val autoRefreshedPostIds = mutableSetOf<String>()
     private val refreshInFlightPostIds = mutableSetOf<String>()
+    private val menuEnrichedPostIds = mutableSetOf<String>()
     private var activeRefreshJob: Job? = null
+    private var startupMatchJob: Job? = null
+    private var menuEnrichJob: Job? = null
 
     private var refreshScope: CoroutineScope? = null
     private var videoRefresher: (suspend (postId: String) -> PostMediaItem?)? = null
@@ -124,6 +131,7 @@ object OjoPlayerPool {
                 isFirstFrameRendered = true,
                 isRefreshingStream = false,
                 errorMessage = null,
+                pendingSeekPositionMs = null,
             )
         }
 
@@ -134,10 +142,12 @@ object OjoPlayerPool {
         override fun onPlaybackStateChanged(playbackState: Int) {
             val player = exoPlayer
             val duration = player?.duration?.takeIf { it > 0L } ?: _state.value.durationMs
+            val clearPendingSeek = playbackState == Player.STATE_READY || playbackState == Player.STATE_ENDED
             _state.value = _state.value.copy(
                 isBuffering = playbackState == Player.STATE_BUFFERING || _state.value.isRefreshingStream,
                 isEnded = playbackState == Player.STATE_ENDED,
                 durationMs = duration,
+                pendingSeekPositionMs = if (clearPendingSeek) null else _state.value.pendingSeekPositionMs,
             )
         }
 
@@ -200,11 +210,14 @@ object OjoPlayerPool {
                 _state.value = current.copy(
                     activeVariant = fallback,
                     errorMessage = null,
+                    pendingSeekPositionMs = resumePos.takeIf { it > 0L },
                 )
-                player.setMediaItem(MediaItem.fromUri(fallback.url))
-                player.prepare()
-                if (resumePos > 0L) player.seekTo(resumePos)
-                player.playWhenReady = true
+                startPlaybackAtPosition(
+                    player = player,
+                    url = fallback.url,
+                    startPositionMs = resumePos,
+                    playWhenReady = true,
+                )
                 return
             }
 
@@ -225,6 +238,7 @@ object OjoPlayerPool {
                 isBuffering = false,
                 isRefreshingStream = false,
                 errorMessage = diagnosis.userMessage,
+                pendingSeekPositionMs = null,
             )
         }
     }
@@ -344,14 +358,18 @@ object OjoPlayerPool {
                         isBuffering = true,
                         isRefreshingStream = false,
                         errorMessage = null,
+                        pendingSeekPositionMs = pos.takeIf { it > 0L },
                         videoWidth = if (freshMedia.width > 0) freshMedia.width else current.videoWidth,
                         videoHeight = if (freshMedia.height > 0) freshMedia.height else current.videoHeight,
                         durationMs = (freshMedia.videoDurationSeconds * 1000L).takeIf { it > 0L } ?: current.durationMs,
                     )
-                    player.setMediaItem(MediaItem.fromUri(nextPreferred.url))
-                    player.prepare()
-                    if (pos > 0L) player.seekTo(pos)
-                    player.playWhenReady = true
+                    menuEnrichedPostIds += postId
+                    startPlaybackAtPosition(
+                        player = player,
+                        url = nextPreferred.url,
+                        startPositionMs = pos,
+                        playWhenReady = true,
+                    )
                     OjoAppLogger.i(TAG, "视频流刷新成功并重载 -> ${nextPreferred.label} @ ${pos}ms")
                 } else if (fallbackVariantIfFailed != null && fallbackVariantIfFailed.url.isNotBlank() && fallbackVariantIfFailed.url !in failedUrls) {
                     // Refresh failed; still try the provided URL once as last resort
@@ -359,16 +377,21 @@ object OjoPlayerPool {
                         isRefreshingStream = false,
                         isBuffering = true,
                         errorMessage = null,
+                        pendingSeekPositionMs = null,
                     )
-                    player.setMediaItem(MediaItem.fromUri(fallbackVariantIfFailed.url))
-                    player.prepare()
-                    player.playWhenReady = true
+                    startPlaybackAtPosition(
+                        player = player,
+                        url = fallbackVariantIfFailed.url,
+                        startPositionMs = 0L,
+                        playWhenReady = true,
+                    )
                 } else {
                     _state.value = current.copy(
                         isPlaying = false,
                         isBuffering = false,
                         isRefreshingStream = false,
                         errorMessage = fallbackErrorMessage,
+                        pendingSeekPositionMs = null,
                     )
                 }
             }
@@ -568,9 +591,111 @@ object OjoPlayerPool {
         return player
     }
 
+    private fun startPlaybackAtPosition(
+        player: ExoPlayer,
+        url: String,
+        startPositionMs: Long,
+        playWhenReady: Boolean = true,
+    ) {
+        if (url.contains(HOST_LOCAL_LIMIT, ignoreCase = true)) {
+            OjoAppLogger.i(
+                TAG,
+                "视频源命中仅大陆可播域名($HOST_LOCAL_LIMIT): ${sanitizeVideoUrlForLog(url)}",
+            )
+        }
+        val safeStartMs = startPositionMs.coerceAtLeast(0L)
+        val mediaItem = MediaItem.fromUri(url)
+        if (safeStartMs > 0L) {
+            player.setMediaItem(mediaItem, safeStartMs)
+        } else {
+            player.setMediaItem(mediaItem)
+        }
+        player.prepare()
+        player.playWhenReady = playWhenReady
+    }
+
+    private fun mergeVariantsPreservingCurrent(
+        fetchedVariants: List<VideoQualityVariant>,
+        currentVariants: List<VideoQualityVariant>,
+        activeVariant: VideoQualityVariant?,
+    ): Pair<List<VideoQualityVariant>, VideoQualityVariant?> {
+        val combined = buildList {
+            addAll(fetchedVariants)
+            addAll(currentVariants)
+            if (activeVariant != null) add(activeVariant)
+        }.filter { it.url.isNotBlank() }
+        val deduped = WeiboFeedParser.dedupeVideoVariants(combined)
+        if (activeVariant == null) return deduped to null
+        val activeKey = WeiboFeedParser.normalizeVideoDedupeKey(activeVariant.url)
+        val matched = deduped.firstOrNull { it.url == activeVariant.url }
+            ?: deduped.firstOrNull {
+                activeKey.isNotBlank() && WeiboFeedParser.normalizeVideoDedupeKey(it.url) == activeKey
+            }
+            ?: activeVariant
+        return deduped to matched
+    }
+
+    private fun applyBackgroundQualityMenuUpdate(
+        postId: String,
+        freshMedia: PostMediaItem?,
+    ) {
+        menuEnrichedPostIds += postId
+        val freshVariants = freshMedia?.videoVariants
+            ?.let(WeiboFeedParser::dedupeVideoVariants)
+            .orEmpty()
+            .filter { it.url.isNotBlank() }
+        if (freshMedia == null || freshVariants.isEmpty()) return
+
+        val current = _state.value
+        if (current.activePostId != postId) return
+
+        val (mergedVariants, matchedActive) = mergeVariantsPreservingCurrent(
+            fetchedVariants = freshVariants,
+            currentVariants = current.variants,
+            activeVariant = current.activeVariant,
+        )
+        _state.value = current.copy(
+            variants = mergedVariants,
+            activeVariant = matchedActive ?: current.activeVariant,
+            refreshedMedia = freshMedia.copy(videoVariants = mergedVariants),
+            videoWidth = if (current.videoWidth > 0) current.videoWidth else freshMedia.width,
+            videoHeight = if (current.videoHeight > 0) current.videoHeight else freshMedia.height,
+            durationMs = if (current.durationMs > 0L) {
+                current.durationMs
+            } else {
+                (freshMedia.videoDurationSeconds * 1000L).coerceAtLeast(0L)
+            },
+        )
+        OjoAppLogger.i(
+            TAG,
+            "后台补全清晰度菜单完成(不中断当前播放) postId=$postId, variants=${mergedVariants.joinToString { it.label }}",
+        )
+    }
+
+    private fun launchBackgroundMenuEnrichment(postId: String) {
+        val refresher = videoRefresher ?: return
+        if (postId.isBlank() || postId in menuEnrichedPostIds || postId in refreshInFlightPostIds) return
+        menuEnrichedPostIds += postId
+        menuEnrichJob?.cancel()
+        val scope = refreshScope ?: CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        menuEnrichJob = scope.launch {
+            val freshMedia = runCatching { refresher(postId) }.getOrNull()
+            withContext(Dispatchers.Main) {
+                applyBackgroundQualityMenuUpdate(postId, freshMedia)
+            }
+        }
+    }
+
     /**
      * Prepare a video for playback, or seamlessly reuse the active ExoPlayer if the same
      * [postId] is already loaded (used for inline -> fullscreen -> inline handoff).
+     *
+     * Startup quality matching policy:
+     * - Under [VideoQualityPolicy.AUTO] (or same-post handoff), immediately continues playing the
+     *   current direct stream and only enriches the quality menu in the background (no mid-play URL swap).
+     * - Under fixed quality policies ([VideoQualityPolicy.HIGHEST] / [VideoQualityPolicy.DATA_SAVER])
+     *   with an incomplete single-variant list, performs a time-bounded pre-play match (900ms);
+     *   on timeout, starts the direct stream immediately and merges the menu in the background.
      */
     fun prepareOrReuse(
         context: Context,
@@ -581,6 +706,7 @@ object OjoPlayerPool {
         fallbackWidth: Int = 0,
         fallbackHeight: Int = 0,
         restartIfEnded: Boolean = false,
+        qualityPolicy: VideoQualityPolicy = VideoQualityPolicy.AUTO,
     ): ExoPlayer {
         val player = ensurePlayer(context)
         val current = _state.value
@@ -624,17 +750,14 @@ object OjoPlayerPool {
                         isBuffering = true,
                         isEnded = false,
                         errorMessage = null,
+                        pendingSeekPositionMs = resumePos.takeIf { it > 0L },
                     )
-                    if (resolvedPreferred.url.contains(HOST_LOCAL_LIMIT, ignoreCase = true)) {
-                        OjoAppLogger.i(
-                            TAG,
-                            "视频源命中仅大陆可播域名($HOST_LOCAL_LIMIT): ${sanitizeVideoUrlForLog(resolvedPreferred.url)}",
-                        )
-                    }
-                    player.setMediaItem(MediaItem.fromUri(resolvedPreferred.url))
-                    player.prepare()
-                    if (resumePos > 0L) player.seekTo(resumePos)
-                    player.playWhenReady = true
+                    startPlaybackAtPosition(
+                        player = player,
+                        url = resolvedPreferred.url,
+                        startPositionMs = resumePos,
+                        playWhenReady = true,
+                    )
                     player.play()
                     return player
                 } else if (tryAutoRefreshStream(postId, "复播时链接已过期", preservePosition = !shouldRestartFromZero)) {
@@ -646,6 +769,11 @@ object OjoPlayerPool {
                 if (tryAutoRefreshStream(postId, "错误态自动刷新", preservePosition = !shouldRestartFromZero)) {
                     return player
                 }
+            }
+
+            // Enrich single-variant quality menu in background without interrupting active playback
+            if (!current.isRefreshingStream && mergedVariants.size < 2 && activeUrl.isNotBlank() && !activeExpired) {
+                launchBackgroundMenuEnrichment(postId)
             }
 
             if (player.playbackState == Player.STATE_IDLE && !current.isRefreshingStream && activeUrl.isNotBlank()) {
@@ -663,6 +791,9 @@ object OjoPlayerPool {
             return player
         }
 
+        startupMatchJob?.cancel()
+        menuEnrichJob?.cancel()
+        activeRefreshJob?.cancel()
         failedUrls.clear()
         player.stop()
         player.clearMediaItems()
@@ -686,6 +817,7 @@ object OjoPlayerPool {
             videoWidth = fallbackWidth,
             videoHeight = fallbackHeight,
             errorMessage = null,
+            pendingSeekPositionMs = null,
         )
 
         // If URL is expired or quality list missing, silently refresh before hitting dead CDN link
@@ -701,42 +833,135 @@ object OjoPlayerPool {
             return player
         }
 
-        if (resolvedPreferred.url.contains(HOST_LOCAL_LIMIT, ignoreCase = true)) {
-            OjoAppLogger.i(
-                TAG,
-                "视频源命中仅大陆可播域名($HOST_LOCAL_LIMIT): ${sanitizeVideoUrlForLog(resolvedPreferred.url)}",
-            )
+        // Fixed quality policy with incomplete single-variant list: time-bounded pre-play match (900ms)
+        val refresher = videoRefresher
+        val shouldPreMatchStartupQuality = qualityPolicy != VideoQualityPolicy.AUTO &&
+            cleanVariants.size < 2 &&
+            refresher != null &&
+            postId !in menuEnrichedPostIds
+        if (shouldPreMatchStartupQuality) {
+            val scope = refreshScope ?: CoroutineScope(SupervisorJob() + Dispatchers.IO)
+            startupMatchJob = scope.launch {
+                val fetchDeferred = async { runCatching { refresher(postId) }.getOrNull() }
+                var completedInTime = false
+                val inTimeMedia = withTimeoutOrNull(STARTUP_QUALITY_MATCH_TIMEOUT_MS) {
+                    val result = fetchDeferred.await()
+                    completedInTime = true
+                    result
+                }
+
+                if (completedInTime) {
+                    withContext(Dispatchers.Main) {
+                        val latest = _state.value
+                        if (latest.activePostId != postId) return@withContext
+                        val activeExo = exoPlayer ?: return@withContext
+                        menuEnrichedPostIds += postId
+                        val freshVariants = inTimeMedia?.videoVariants
+                            ?.let(WeiboFeedParser::dedupeVideoVariants)
+                            .orEmpty()
+                            .filter { it.url.isNotBlank() }
+                        val (mergedVariants, _) = mergeVariantsPreservingCurrent(
+                            fetchedVariants = freshVariants,
+                            currentVariants = cleanVariants,
+                            activeVariant = resolvedPreferred,
+                        )
+                        val targetVariant = if (freshVariants.isNotEmpty()) {
+                            preferredVariantSelector?.invoke(mergedVariants)
+                                ?: mergedVariants.firstOrNull { !it.isHls }
+                                ?: resolvedPreferred
+                        } else {
+                            resolvedPreferred
+                        }
+                        _state.value = latest.copy(
+                            variants = mergedVariants,
+                            activeVariant = targetVariant,
+                            refreshedMedia = inTimeMedia?.copy(videoVariants = mergedVariants) ?: latest.refreshedMedia,
+                            videoWidth = if (inTimeMedia != null && inTimeMedia.width > 0) inTimeMedia.width else latest.videoWidth,
+                            videoHeight = if (inTimeMedia != null && inTimeMedia.height > 0) inTimeMedia.height else latest.videoHeight,
+                            durationMs = (inTimeMedia?.videoDurationSeconds?.times(1000L))?.takeIf { it > 0L } ?: latest.durationMs,
+                        )
+                        OjoAppLogger.i(
+                            TAG,
+                            "起播前清晰度限时匹配完成 -> ${targetVariant.label} (postId=$postId, variants=${mergedVariants.size})",
+                        )
+                        startPlaybackAtPosition(
+                            player = activeExo,
+                            url = targetVariant.url,
+                            startPositionMs = 0L,
+                            playWhenReady = true,
+                        )
+                    }
+                } else {
+                    withContext(Dispatchers.Main) {
+                        val latest = _state.value
+                        if (latest.activePostId != postId) return@withContext
+                        val activeExo = exoPlayer ?: return@withContext
+                        OjoAppLogger.i(
+                            TAG,
+                            "起播前清晰度匹配超时(${STARTUP_QUALITY_MATCH_TIMEOUT_MS}ms)，立即续播直链并后台补全菜单 (postId=$postId)",
+                        )
+                        startPlaybackAtPosition(
+                            player = activeExo,
+                            url = resolvedPreferred.url,
+                            startPositionMs = 0L,
+                            playWhenReady = true,
+                        )
+                    }
+                    // Continue waiting in background to populate quality menu ONLY (never hot-switch running stream)
+                    val lateMedia = runCatching { fetchDeferred.await() }.getOrNull()
+                    withContext(Dispatchers.Main) {
+                        applyBackgroundQualityMenuUpdate(postId, lateMedia)
+                    }
+                }
+            }
+            return player
         }
 
-        player.setMediaItem(MediaItem.fromUri(resolvedPreferred.url))
-        player.prepare()
-        player.playWhenReady = true
+        // AUTO policy (or already complete quality list): start direct stream immediately & enrich menu in background
+        startPlaybackAtPosition(
+            player = player,
+            url = resolvedPreferred.url,
+            startPositionMs = 0L,
+            playWhenReady = true,
+        )
+        if (cleanVariants.size < 2) {
+            launchBackgroundMenuEnrichment(postId)
+        }
         return player
     }
 
     /**
-     * Switch video quality variant seamlessly while preserving current playback position.
+     * Manually switch video quality variant and start directly at [targetPositionMs]
+     * (via `setMediaItem(item, startPosMs)` before `prepare()`) to avoid 00:00 flashback.
      */
-    fun switchVariant(variant: VideoQualityVariant) {
+    fun switchVariant(
+        variant: VideoQualityVariant,
+        targetPositionMs: Long? = null,
+    ) {
         val player = exoPlayer ?: return
         val current = _state.value
         if (current.activeVariant?.url == variant.url) return
 
-        val resumePos = player.currentPosition.coerceAtLeast(0L)
+        startupMatchJob?.cancel()
+        val resumePos = (targetPositionMs ?: player.currentPosition).coerceAtLeast(0L)
         val wasPlaying = player.playWhenReady && !current.isEnded
         failedUrls.remove(variant.url)
 
         _state.value = current.copy(
             activeVariant = variant,
             isBuffering = true,
+            isEnded = false,
             errorMessage = null,
+            pendingSeekPositionMs = resumePos.takeIf { it > 0L },
         )
 
-        player.setMediaItem(MediaItem.fromUri(variant.url))
-        player.prepare()
-        if (resumePos > 0L) player.seekTo(resumePos)
-        player.playWhenReady = wasPlaying || true
-        OjoAppLogger.i(TAG, "无缝切换清晰度 -> ${variant.label} @ ${resumePos}ms")
+        startPlaybackAtPosition(
+            player = player,
+            url = variant.url,
+            startPositionMs = resumePos,
+            playWhenReady = wasPlaying || true,
+        )
+        OjoAppLogger.i(TAG, "手动切换清晰度直达目标进度 -> ${variant.label} @ ${resumePos}ms")
     }
 
     fun setMuted(muted: Boolean) {
@@ -816,6 +1041,8 @@ object OjoPlayerPool {
 
     fun stopAndClear(onlyIfPostId: String? = null) {
         if (onlyIfPostId != null && _state.value.activePostId != onlyIfPostId) return
+        startupMatchJob?.cancel()
+        menuEnrichJob?.cancel()
         activeRefreshJob?.cancel()
         exoPlayer?.stop()
         exoPlayer?.clearMediaItems()
@@ -824,6 +1051,8 @@ object OjoPlayerPool {
     }
 
     fun release() {
+        startupMatchJob?.cancel()
+        menuEnrichJob?.cancel()
         activeRefreshJob?.cancel()
         exoPlayer?.let { player ->
             runCatching {
@@ -836,6 +1065,7 @@ object OjoPlayerPool {
         failedUrls.clear()
         autoRefreshedPostIds.clear()
         refreshInFlightPostIds.clear()
+        menuEnrichedPostIds.clear()
         _state.value = OjoPlayerState()
     }
 }
